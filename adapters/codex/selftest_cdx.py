@@ -15,7 +15,7 @@ import cdxdw
 import cdx_hook
 import desktop
 from cdx_review import review_connections
-from cdx_setup import EVENTS, INSTALLED_SKILL
+from cdx_setup import EVENTS, INSTALLED_SKILL, PROFILE
 from runtime import HERE, ROOT, Refused, git, run, tool
 
 spec = importlib.util.spec_from_file_location("dw_test_fixtures", ROOT / "tools" / "selftest.py")
@@ -44,8 +44,11 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("Traceback", process.stderr)
         return process.stdout + process.stderr
 
-    def install(self, mode="general"):
-        self.assertIn("CDX_INSTALL: APPLIED", self.cli("install", "--mode", mode, "--execute"))
+    def install(self, mode="general", hooks=None):
+        options = ("--hooks", hooks) if hooks else ()
+        output = self.cli("install", "--mode", mode, *options, "--execute")
+        self.assertIn("CDX_INSTALL: APPLIED", output)
+        return output
 
     def brief(self, change=lambda text: text):
         (self.director / "BRIEF.md").write_text(change(base.HANDOFF_BRIEF_300), encoding="utf-8")
@@ -73,14 +76,15 @@ class AdapterTest(unittest.TestCase):
         self.assertFalse(self.director.exists())
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
 
-    def test_beginner_install_and_idempotent_hook(self):
+    def test_beginner_install_preserves_other_hooks_and_is_idempotent(self):
         agents = self.repo / "AGENTS.md"
         agents.write_bytes(b"# Existing rules\n")
         settings = self.repo / ".codex" / "hooks.json"
         settings.parent.mkdir()
         user_hook = {"type": "command", "command": "echo existing"}
         settings.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [user_hook]}]}}), encoding="utf-8")
-        self.install("beginner")
+        self.assertIn("hooks=off", self.install("beginner"))
+        self.assertEqual(json.loads(settings.read_bytes()), {"hooks": {"SessionStart": [{"hooks": [user_hook]}]}})
         initial = agents.read_bytes(), settings.read_bytes()
         self.install("beginner")
         self.assertEqual(initial, (agents.read_bytes(), settings.read_bytes()))
@@ -99,9 +103,63 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(git(self.repo, "check-ignore", "DIRECTOR/INDEX.md"), "DIRECTOR/INDEX.md")
         self.assertEqual(git(self.repo, "check-ignore", INSTALLED_SKILL), INSTALLED_SKILL)
         self.assertIn("DIRECTOR/INDEX.md", (self.repo / INSTALLED_SKILL).read_text(encoding="utf-8"))
-        self.assertIn("CONFIGURED", self.cli("doctor"))
+        self.assertIn("CDX_DOCTOR: PASS hooks=off", self.cli("doctor"))
+        self.assertIn("CDX_DOCTOR: PASS hooks=off", self.cli("doctor", "--live", "--codex", "unused-executable"))
         (self.director / "adapters/codex/cdx_hook.py").unlink()
         self.assertIn("本機轉接檔缺失", self.cli("doctor", expected=2))
+
+    def test_beginner_legacy_upgrade_preserves_state_and_removes_only_managed_hooks(self):
+        self.install("beginner", "on")
+        (self.director / PROFILE).unlink()
+        hooks = self.repo / ".codex" / "hooks.json"
+        config = json.loads(hooks.read_bytes())
+        user_hook = {"type": "command", "command": "echo user", "statusMessage": "cdxdw SessionStart"}
+        config["hooks"]["SessionStart"][0]["hooks"].insert(0, user_hook)
+        hooks.write_text(json.dumps(config), encoding="utf-8")
+        self.approve()
+        state = {name: (self.director / name).read_bytes() for name in ("INDEX.md", "BRIEF.md", "PO_PENDING.md")}
+        self.assertIn("hooks=off", self.cli("install", "--execute"))
+        self.assertEqual(self.cli("spec-check").splitlines()[-1].split()[1], "PASS")
+        migrated = json.loads(hooks.read_bytes())["hooks"]
+        self.assertEqual(list(migrated), ["SessionStart"])
+        self.assertEqual(migrated["SessionStart"][0]["hooks"], [user_hook])
+        for name, contents in state.items():
+            self.assertEqual((self.director / name).read_bytes(), contents)
+        self.assertIn("CDX_DOCTOR: PASS hooks=off", self.cli("doctor", "--live"))
+        self.assertIn("hooks=on", self.cli("install", "--hooks", "on", "--execute"))
+        self.assertIn("CDX_DOCTOR: CONFIGURED hooks=on", self.cli("doctor"))
+        self.assertIn("hooks=on", self.install("beginner"))
+
+    def test_beginner_does_not_need_hook_config_for_dispatch_worktree_or_handoff(self):
+        self.install("beginner")
+        self.assertFalse((self.repo / ".codex" / "hooks.json").exists())
+        order = self.director / "orders" / "WO-001.md"
+        order.write_text(base.ORDER.format(base=self.initial), encoding="utf-8")
+        args = ("prepare", "--order", "WO-001", "--root", self.root / "workers")
+        self.assertIn("SPEC_GATE", self.cli("dispatch", order.name, expected=2))
+        self.assertIn("SPEC_GATE", self.cli(*args, expected=2))
+        worker = self.root / "workers" / "WO-001"
+        self.assertFalse(worker.exists())
+        self.approve()
+        self.assertIn("DISPATCH WO-001 rev=", self.cli("dispatch", order.name))
+        self.assertIn("WORKER_WORKTREE:", self.cli(*args))
+        self.assertFalse((worker / ".codex" / "hooks.json").exists())
+        process = tool("handoff", "export", "--director", self.director, "--repo", self.repo)
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        result = json.loads(self.cli("attach", "--worktree", worker, "--candidate", self.initial))
+        self.assertEqual(result["candidate"], self.initial)
+        self.assertFalse((worker / ".codex" / "hooks.json").exists())
+        self.assertTrue((worker / INSTALLED_SKILL).is_file())
+        self.assertIn("CDX_DOCTOR: PASS hooks=off", self.cli("doctor", "--live", repo=worker))
+
+    def test_beginner_leaves_tracked_project_hooks_alone(self):
+        hooks = self.repo / ".codex" / "hooks.json"
+        hooks.parent.mkdir()
+        original = b'{"hooks": {}}\n'
+        hooks.write_bytes(original)
+        git(self.repo, "add", ".codex/hooks.json")
+        self.assertIn("hooks=off", self.install("beginner"))
+        self.assertEqual(hooks.read_bytes(), original)
 
     def test_missing_and_incomplete_spec_all_profiles(self):
         self.install()
@@ -133,7 +191,7 @@ class AdapterTest(unittest.TestCase):
         self.assertIn("INDEX.md", self.hook(None, {}, kind="PostCompact")["systemMessage"])
 
     def test_hook_blocks_product_worktree_dispatch_until_approval_and_reblocks_changed_brief(self):
-        self.install("beginner")
+        self.install("beginner", "on")
         calls = [("apply_patch", {"command": "*** Add File: product.md\n+fixture"}),
                  ("Bash", {"command": "git worktree add ../worker"}),
                  ("Bash", {"command": "git branch topic"}),

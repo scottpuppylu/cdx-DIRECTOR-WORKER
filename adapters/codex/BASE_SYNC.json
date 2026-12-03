@@ -12,8 +12,12 @@
       "base_sha256": "75f71e10d130fbd1bd69a12c2b7996d411f9bdacf7e6c4ace16853850b7bfcbe"
     },
     "VERSION": {
-      "why": "Codex variant version with the serial continued from cdx.10",
+      "why": "Codex variant version with the serial continued from cdx.11",
       "base_sha256": "2985be8b28d3ade858e8d8fb4bc22f565b1bf6020dff982dce141f7721b9999c"
+    },
+    "tools/selftest.py": {
+      "why": "Portable selftest fixtures for POSIX anchored paths and non-UTF-8 diagnostic streams",
+      "base_sha256": "775bdb5fb602ce596e27539adc9c014634b6fe65b18f6f684206ecb82bb502d0"
     }
   },
   "not_ported": {},
@@ -24,7 +28,7 @@
     ".github/workflows/codex-adapter.yml": "Test the Codex adapter and frozen base sync on Windows and Ubuntu"
   },
   "variant_rules": {
-    "beginner fast path": "Install the Codex PreToolUse hook before the first requirements question as in the Claude adapter",
+    "beginner fast path": "Install project tools in the current turn; beginner mode defaults to tool checks without a host Hook",
     "PO decisions": "Keep the canonical local pending page and get answers in Codex chat"
   }
 }

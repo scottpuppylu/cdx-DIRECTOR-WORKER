@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 
 from cdx_rpc import AppServer
-from cdx_setup import enable_hooks, path_at
+from cdx_setup import configure_worktree, path_at
 from runtime import (SHA, THREAD_ID, Refused, base_common, checkout, git, primary, require, specification, tool)
 
 
@@ -41,7 +41,7 @@ def attach(repo, director, destination, candidate, thread=None, executable=None)
     if (manifest.read_bytes() != before or git(worktree, "rev-parse", "HEAD") != candidate
             or git(worktree, "status", "--porcelain", "--untracked-files=all")):
         raise Refused("驗證時交接清單或候選已變更")
-    enable_hooks(worktree, director)
+    configure_worktree(worktree, director)
     result = {"checkout": str(worktree), "candidate": candidate, "thread": thread,
               "manifest_sha256": hashlib.sha256(before).hexdigest(), "index": str(director / "INDEX.md")}
     destination = path_at(director, "codex-desktop", hashlib.sha256(str(worktree).encode()).hexdigest() + ".json")

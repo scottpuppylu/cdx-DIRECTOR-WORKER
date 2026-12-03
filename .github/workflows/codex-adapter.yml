@@ -19,7 +19,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
@@ -31,6 +30,9 @@ jobs:
         run: |
           $frozen = (Get-Content adapters/codex/BASE_SYNC.json -Raw | ConvertFrom-Json).base_commit
           $base = Join-Path $env:RUNNER_TEMP 'dw-frozen-base'
-          git worktree add --detach $base $frozen
+          $tag = 'v' + (Get-Content BASE_VERSION -Raw).Trim()
+          git clone --quiet --depth 1 --branch $tag https://github.com/scottpuppylu/DIRECTOR-WORK.git $base
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $head = (git -C $base rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -ne $frozen) { throw "Frozen base mismatch: $head, expected $frozen" }
           python -I -B -X utf8 tools/base_sync_check.py --base $base

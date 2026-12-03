@@ -10587,7 +10587,7 @@ def guarded(test, *args):
 # -I ignores PYTHONIOENCODING, so the streams are re-wrapped here.
 HELP_CP1252 = ("import io, os, runpy, sys; tool = sys.argv[1]; sys.path.insert(0, os.path.dirname(tool)); "
                "sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='cp1252'); "
-               "sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='cp1252'); "
+               "sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='cp1252', errors='backslashreplace'); "
                "sys.argv = [tool, '--help']; runpy.run_path(tool, run_name='__main__')")
 
 
@@ -15375,6 +15375,9 @@ def test_bootstrap_add_paths_300(tmp):
            0, "--repo", repo, "--add", inside, says="DONE  /.claude/hooks/z.py: added; git check-ignore confirms")
     check("bootstrap B13: ... and git ignores it", ignored(".claude/hooks/z.py"))
     outside = str(tmp / "bootstrap_add_300" / "elsewhere" / "x.py")
+    if os.name != "nt":
+        # Single-slash POSIX entries may be anchored Git patterns. Use the explicit filesystem path form.
+        outside = "/" + outside
     expect("bootstrap B13: an absolute path outside the project is a usage error", "bootstrap_repo.py", 2, "--repo",
            repo, "--add", outside, says=["BOOTSTRAP_REPO: FAIL input: --add", "is outside the project"])
     if os.name == "nt":

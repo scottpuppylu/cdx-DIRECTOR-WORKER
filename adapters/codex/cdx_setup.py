@@ -12,6 +12,7 @@ from runtime import HERE, ROOT, Refused, base_common, git, require, run, tool
 EVENTS = {"PreToolUse": ".*", "SessionStart": "^(startup|resume|clear|compact|fork)$", "PostCompact": "^(manual|auto)$"}
 BEGIN = "<!-- cdxdw:begin -->"
 END = "<!-- cdxdw:end -->"
+PROFILE = "adapters/codex/SETUP.json"
 SKILL = "skills/cdx-resume/SKILL.md"
 INSTALLED_SKILL = ".agents/" + SKILL
 ADAPTER_FILES = (SKILL, "artifacts.py", "cdx_usage.py", "runtime.py", "cdxdw.py", "cdx_setup.py", "cdx_hook.py", "cdx_rpc.py", "cdx_review.py",
@@ -25,35 +26,94 @@ def path_at(root, *parts):
     return path
 
 
-def settings(work, director):
-    path = path_at(work, ".codex", "hooks.json")
-    if git(work, "ls-files", "--", ".codex/hooks.json"):
-        raise Refused("已追蹤的 .codex/hooks.json 需要由操作者設定本機 Hook")
-    data = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
-    if not isinstance(data, dict) or not isinstance(data.setdefault("hooks", {}), dict):
-        raise Refused(".codex/hooks.json 需要 hooks 物件")
+def hook_commands(director):
     hook = director / "adapters" / "codex" / "cdx_hook.py"
-    argv = [sys.executable, "-I", "-B", "-X", "utf8", str(hook), "--director", str(director)]
-    if os.name == "nt" and any(any(c in arg for c in "\r\n`") for arg in argv):
-        raise Refused("Hook 路徑含控制字元")
-    # Codex uses PowerShell on Windows and the default POSIX shell on other platforms.
-    win = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
-    regular = win if os.name == "nt" else shlex.join(argv)
+    return ("-I", "-B", "-X", "utf8", str(hook), "--director", str(director))
+
+
+def windows_quote(argv):
+    return " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
+
+
+def managed_hook(item, event, suffixes):
+    return (isinstance(item, dict) and item.get("statusMessage") == f"cdxdw {event}"
+            and any(isinstance(item.get(key), str) and item[key].endswith(suffixes)
+                    for key in ("command", "commandWindows")))
+
+
+def settings(work, director, enabled=True):
+    path = work / ".codex" / "hooks.json"
+    if not enabled and (not path.is_file() or path != path.resolve()
+                        or git(work, "ls-files", "--", ".codex/hooks.json")):
+        return None
+    path_at(work, ".codex", "hooks.json")
+    if enabled and git(work, "ls-files", "--", ".codex/hooks.json"):
+        raise Refused("已追蹤的 .codex/hooks.json 需要由操作者設定本機 Hook")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {"hooks": {}}
+    except (OSError, ValueError):
+        if enabled:
+            raise
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
+        if enabled:
+            raise Refused(".codex/hooks.json 需要 hooks 物件")
+        return None
+
+    tail = hook_commands(director)
+    suffixes = (" " + windows_quote(tail), " " + shlex.join(tail))
+    if enabled:
+        argv = (sys.executable, *tail)
+        if os.name == "nt" and any(any(c in arg for c in "\r\n`") for arg in argv):
+            raise Refused("Hook 路徑含控制字元")
+        win = "& " + windows_quote(argv)
+        regular = win if os.name == "nt" else shlex.join(argv)
+    hooks = data.setdefault("hooks", {})
+    changed = False
     for event, matcher in EVENTS.items():
-        label = f"cdxdw {event}"
-        groups = data["hooks"].setdefault(event, [])
+        groups = hooks.get(event, [])
         if not isinstance(groups, list) or any(not isinstance(group, dict) or
                                                not isinstance(group.get("hooks"), list) for group in groups):
-            raise Refused(f"{event} 的 Hook 格式有誤")
+            if enabled:
+                raise Refused(f"{event} 的 Hook 格式有誤")
+            continue
         retained = []
         for group in groups:
-            handlers = [item for item in group["hooks"] if not isinstance(item, dict) or item.get("statusMessage") != label]
-            if handlers:
+            handlers = [item for item in group["hooks"] if not managed_hook(item, event, suffixes)]
+            if len(handlers) == len(group["hooks"]):
+                retained.append(group)
+            elif handlers:
                 retained.append(dict(group, hooks=handlers))
-        retained.append({"matcher": matcher, "hooks": [{"type": "command", "command": regular,
-                             "commandWindows": win, "statusMessage": label, "timeout": 12}]})
-        data["hooks"][event] = retained
-    return path, data
+        if enabled:
+            retained.append({"matcher": matcher, "hooks": [{"type": "command", "command": regular,
+                             "commandWindows": win, "statusMessage": f"cdxdw {event}", "timeout": 12}]})
+        if retained != groups:
+            changed = True
+            if retained:
+                hooks[event] = retained
+            else:
+                hooks.pop(event, None)
+    return (path, data) if enabled or changed else None
+
+
+def director_config(director):
+    state = path_at(director, "director_work.json")
+    if not state.is_file():
+        return None
+    value = json.loads(state.read_text(encoding="utf-8-sig"))
+    if not isinstance(value, dict):
+        raise Refused("director_work.json 需要 JSON 物件")
+    return value
+
+
+def hooks_enabled(director):
+    profile = path_at(director, PROFILE)
+    if profile.is_file():
+        value = json.loads(profile.read_text(encoding="utf-8-sig"))
+        if not isinstance(value, dict) or type(value.get("hooks")) is not bool:
+            raise Refused("Codex 安裝設定中的 hooks 值不正確")
+        return value["hooks"]
+    return (director_config(director) or {}).get("mode") != "beginner"
 
 
 def skill_plan(work):
@@ -66,11 +126,7 @@ def skill_plan(work):
     return destination, payload
 
 
-def hook_ready(work, director):
-    path, wanted = settings(work, director)
-    if not path.is_file() or json.loads(path.read_text(encoding="utf-8-sig")) != wanted:
-        raise Refused("專案 Hook 設定尚未安裝或已變更")
-
+def setup_ready(work, director):
     skill, payload = skill_plan(work)
     if not skill.is_file() or skill.read_bytes() != payload:
         raise Refused("Codex 續接技能尚未安裝")
@@ -81,20 +137,37 @@ def hook_ready(work, director):
         if HERE != script and (script / name).read_bytes() != (HERE / name).read_bytes():
             raise Refused(f"本機轉接檔已變更或需要更新：{name}")
     require(tool("install", "check", "--to", director / "tools"), "共用工具驗證", "INSTALL_CHECK: PASS")
-    return path
+    enabled = hooks_enabled(director)
+    if enabled:
+        path, wanted = settings(work, director)
+        if not path.is_file() or json.loads(path.read_text(encoding="utf-8-sig")) != wanted:
+            raise Refused("專案 Hook 設定尚未安裝或已變更")
+    elif settings(work, director, enabled=False):
+        raise Refused("仍有舊版 cdxdw Hook，請重新執行小白模式安裝")
+    return enabled
 
 
-def enable_hooks(work, director, plan=None):
-    path, data = plan or settings(work, director)
+def configure_worktree(work, director, enabled=None):
+    if enabled is None:
+        enabled = hooks_enabled(director)
+    settings(work, director, enabled)
     skill, payload = skill_plan(work)
-    result = tool("bootstrap_repo", "--repo", work, "--add", "/.codex/hooks.json", "--add", "/" + INSTALLED_SKILL)
-    require(result, "本機 Hook 忽略規則", "BOOTSTRAP_REPO: DONE")
-    require(tool_git_ignore(work, ".codex/hooks.json"), "Hook 必須是本機檔案")
+    ignore = ["--add", "/" + INSTALLED_SKILL]
+    if enabled:
+        ignore += ["--add", "/.codex/hooks.json"]
+    result = tool("bootstrap_repo", "--repo", work, *ignore)
+    require(result, "本機設定忽略規則", "BOOTSTRAP_REPO: DONE")
+    if enabled:
+        require(tool_git_ignore(work, ".codex/hooks.json"), "Hook 必須是本機檔案")
     require(tool_git_ignore(work, INSTALLED_SKILL), "續接技能必須是本機檔案")
     common = base_common()
-    common.write_bytes_atomic(skill, payload)
-    common.write_json_atomic(path, data)
-    return path
+    if read_existing(skill) != payload:
+        common.write_bytes_atomic(skill, payload)
+    plan = settings(work, director, enabled)
+    if plan:
+        path, data = plan
+        if not path.is_file() or json.loads(path.read_text(encoding="utf-8-sig")) != data:
+            common.write_json_atomic(path, data)
 
 
 def tool_git_ignore(work, path):
@@ -126,11 +199,20 @@ def project_agents(repo):
     return path, original + (b"\n\n" if original else b"") + block
 
 
-def install(repo, director, mode, execute):
+def install(repo, director, mode, execute, hooks=None):
     director = path_at(repo, "DIRECTOR")
     if git(repo, "ls-files", "--", "DIRECTOR"):
         raise Refused("DIRECTOR 已被 Git 追蹤，請先處理這份紀錄的保存方式")
-    hook_plan = settings(repo, director)
+    config = director_config(director)
+    previous_mode = (config or {}).get("mode", "general")
+    effective_mode = mode or previous_mode
+    if hooks is not None:
+        enabled = hooks
+    elif effective_mode != previous_mode:
+        enabled = effective_mode == "general"
+    else:
+        enabled = hooks_enabled(director)
+    settings(repo, director, enabled)
     skill_plan(repo)
     agents, rules = project_agents(repo)
     ignore = path_at(repo, ".gitignore")
@@ -144,7 +226,8 @@ def install(repo, director, mode, execute):
         raise Refused("共用工具安裝預覽沒有結論")
     if not execute:
         print(text.splitlines()[-1])
-        print(f"CDX_INSTALL: PLAN mode={mode} DIRECTOR/ AGENTS.md .gitignore .codex/hooks.json")
+        hook_mode = "on" if enabled else "off"
+        print(f"CDX_INSTALL: PLAN mode={effective_mode} hooks={hook_mode} DIRECTOR/ AGENTS.md .gitignore")
         return
     common = base_common()
     common.write_bytes_atomic(ignore, raw)
@@ -157,10 +240,13 @@ def install(repo, director, mode, execute):
     for name in ADAPTER_FILES:
         common.write_bytes_atomic(path_at(deployed, name), (HERE / name).read_bytes())
     state = path_at(director, "director_work.json")
-    if not state.exists():
+    if config is None:
         config = json.loads((ROOT / "director_work.example.json").read_text(encoding="utf-8-sig"))
-        config["mode"] = mode
+        config["mode"] = effective_mode
         config.pop("strength", None)
+        common.write_json_atomic(state, config)
+    elif mode is not None and config.get("mode") != mode:
+        config["mode"] = mode
         common.write_json_atomic(state, config)
     templates = ROOT / "templates"
     contents = {name: (templates / name).read_bytes()
@@ -180,5 +266,9 @@ def install(repo, director, mode, execute):
             common.write_bytes_atomic(target, payload)
     path_at(director, "orders").mkdir(exist_ok=True)
     common.write_bytes_atomic(agents, rules)
-    enable_hooks(repo, director, hook_plan)
-    print("CDX_INSTALL: APPLIED (請在 Codex 載入並信任專案 Hook)")
+    configure_worktree(repo, director, enabled)
+    common.write_json_atomic(path_at(director, PROFILE), {"hooks": enabled})
+    if enabled:
+        print("CDX_INSTALL: APPLIED hooks=on (選用 Hook 需由使用者信任)")
+    else:
+        print("CDX_INSTALL: APPLIED hooks=off (可直接繼續，派工由規格關卡驗證)")

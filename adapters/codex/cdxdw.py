@@ -16,7 +16,7 @@ from artifacts import check_assets
 from cdx_usage import usage_report
 from cdx_review import review_server, review_turn
 from cdx_rpc import AppServer
-from cdx_setup import EVENTS, enable_hooks, hook_ready, install, path_at
+from cdx_setup import EVENTS, configure_worktree, install, path_at, setup_ready
 from desktop import attach
 from runtime import HERE, ROOT, SHA, Refused, base_common, checkout, git, primary, require, specification, tool
 
@@ -50,7 +50,7 @@ def prepare(repo, director, args):
     output = require(tool("worktree", *argv), "開工作樹")
     if "WORKER_WORKTREE: " not in output or "隔離 worktree" not in output:
         raise Refused("基板未確認工作樹已建立")
-    enable_hooks(checkout(parent / args.order), director)
+    configure_worktree(checkout(parent / args.order), director)
     print(output)
 
 
@@ -154,7 +154,8 @@ def main(argv=None):
     parser.add_argument("--repo", default=".")
     actions = parser.add_subparsers(dest="action", required=True)
     setup = actions.add_parser("install")
-    setup.add_argument("--mode", choices=("general", "beginner"), default="general")
+    setup.add_argument("--mode", choices=("general", "beginner"))
+    setup.add_argument("--hooks", choices=("on", "off"))
     setup.add_argument("--execute", action="store_true")
     doctor = actions.add_parser("doctor")
     doctor.add_argument("--live", action="store_true")
@@ -201,12 +202,16 @@ def main(argv=None):
         if args.action == "install":
             if work != repo:
                 raise Refused("在主要工作目錄安裝，再到隔離工作樹交接")
-            install(repo, director, args.mode, args.execute)
+            install(repo, director, args.mode, args.execute,
+                    hooks=None if args.hooks is None else args.hooks == "on")
         elif args.action == "doctor":
-            hook_ready(work, director)
-            if args.live:
+            if not setup_ready(work, director):
+                print("CDX_DOCTOR: PASS hooks=off (tool gates)")
+            elif args.live:
                 live_hooks(work, args.codex)
-            print("CDX_DOCTOR: " + ("PASS (host trust confirmed)" if args.live else "CONFIGURED (host trust untested)"))
+                print("CDX_DOCTOR: PASS hooks=on (host trust confirmed)")
+            else:
+                print("CDX_DOCTOR: CONFIGURED hooks=on (host trust untested)")
         elif args.action == "spec-check":
             print(specification(director))
         elif args.action == "prepare":
