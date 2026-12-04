@@ -5,14 +5,16 @@
 **Desktop 小白模式**在使用者交代導入後，由總監從規則包執行：
 
 ```text
-python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT install --mode beginner --execute
+python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT onboard --execute
 ```
 
-如需預覽，省略 `--execute`。看到 `CDX_INSTALL: APPLIED hooks=off` 就繼續談需求或從 `DIRECTOR/INDEX.md` 接手。升級 .11 已安裝的專案用同一命令，安裝器只撤下它能辨認的舊 cdxdw 專案 Hook。其他 Hook 設定及原有初衷、工單和待決事項保留。小白模式的 `doctor --live` 只檢查本機安裝，宿主信任不是前置條件。
+如需預覽，總監省略 `--execute`。獲准導入後直接執行。工具裝好並驗證後回傳 `CDX_ONBOARD: READY gate=tools`，總監同一輪談需求或讀 `DIRECTOR/INDEX.md` 接手。使用者只需在聊天交代導入，不用操作信任介面或終端機。
 
-**一般模式與選用 Hook** 使用 `--mode general` 時沿用 Hook 路線。兩種模式都能以 `--hooks on` 或 `--hooks off` 明確選擇。啟用時由使用者檢閱並信任專案 Hook，再由總監跑 `doctor --live` 查核。CLI 用 `/hooks`。Desktop 用程式提供的 Hook 信任介面。
+舊專案重新用小白模式導入時，保留初衷、工單、待決和交接紀錄。代裝只更新工作檔，專案原有 Hook 登記保留。更新後的 cdxdw Hook 依小白安裝狀態直接返回，總監仍可用工具關卡續接。小白模式把續接技能裝在 `DIRECTOR/adapters/codex/skills/`。總監照專案規則讀 INDEX 和技能檔，初次導入可在工作區寫入沙箱完成。
 
-**核准與開工** 在小白預設路線，PO 在聊天中確認初衷後，由總監照原話與時間填入 `BRIEF.md`，執行共用 `spec_gate.py approve` 存快照。啟用 Hook 時沿用由操作者執行核准命令的流程。只有在明確取得開工同意後才施工。直接寫產品前用 `spec-check`，開工單工作樹用 `prepare`，開工作者前用 `dispatch`。派工和開工作樹的工具各自查規格。
+**原生 Hook 選項** 由總監用 `install --mode general --execute` 安裝，保留既存專案的 Hook 選項，一般模式的新專案預設開啟。要明確啟用並等待信任，可用 `onboard --hooks on --execute`。這時才依 `REVIEW_REQUIRED` 確認。Desktop 用 **Review hooks**，CLI 用 `/hooks`。程序預設等候 120 秒，可設 `--wait` 為 0 到 300 秒。逾時回傳 `WAITING_FOR_TRUST` 和結束碼 3，總監可再用 `doctor --live` 核對。 [Codex Hooks 官方文件](https://learn.chatgpt.com/docs/hooks)
+
+**核准與開工** PO 在聊天中確認初衷，總監保存原話與時間。小白模式由總監執行 `spec_gate.py approve` 存快照。Hook 啟用時由操作者執行此核准命令。只有在明確取得開工同意後才施工。直接寫產品前用 `spec-check`，開工單工作樹用 `prepare`，開工作者前用 `dispatch`。派工和開工作樹的工具各自查規格。
 
 `VARIANT.json` 集中登記預設強度 `standard` 和規則來源 `AGENTS.md`。既有專案明寫的強度沿用。安裝時由基板跳過標成 Claude 選用的工具。既有工具由基板安裝器備份後再換版。
 
@@ -20,7 +22,7 @@ python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT install --mode begin
 
 | 功能 | 操作 | 判定 |
 |---|---|---|
-| 專案安裝 | `cdxdw.py --repo PROJECT install --mode beginner --execute` | 寫本機工具、AGENTS 規則和續接技能，保留既有紀錄 |
+| 小白導入 | `cdxdw.py --repo PROJECT onboard --execute` | 代裝並驗證工具、規則與技能，同一輪接手 |
 | 安裝檢查 | `cdxdw.py --repo PROJECT doctor` | 工具關卡模式只查安裝。啟用 Hook 時可加 `--live` 查信任 |
 | 派工 | PO 確認後執行 `DIRECTOR/tools/spec_gate.py approve --brief DIRECTOR/BRIEF.md`，再用 `cdxdw.py --repo PROJECT prepare --order WO-001 --base HEAD` 及 `dispatch WO-001.md` | 開工作樹和印派工紀錄前都要查到核准快照，採工單已有的基板規則 |
 | Desktop 接手 | 在 Desktop 先選隔離工作樹，原總監用共用 `handoff.py export`，接手用 `attach --worktree PATH --candidate FULL_SHA`，加 `--chat UUID` 可由宿主核對對話位置與閒置狀態 | 只登記同專案的乾淨工作樹，先驗交接清單與 SHA，再在 Desktop 開相同工作樹，貼 README 的接手句。工作樹沿用專案的 Hook 選項 |

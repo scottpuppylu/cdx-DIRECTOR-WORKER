@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -16,7 +17,7 @@ from artifacts import check_assets
 from cdx_usage import usage_report
 from cdx_review import review_server, review_turn
 from cdx_rpc import AppServer
-from cdx_setup import EVENTS, configure_worktree, install, path_at, setup_ready
+from cdx_setup import EVENTS, configure_worktree, doctor_command, hook_handler, install, path_at, setup_ready
 from desktop import attach
 from runtime import HERE, ROOT, SHA, Refused, base_common, checkout, git, primary, require, specification, tool
 
@@ -28,16 +29,67 @@ def host_binary(value):
     return result
 
 
-def live_hooks(work, executable):
+def pending_hooks(server, work, director, timeout):
+    reply = server.call("hooks/list", {"cwds": [str(work)]}, timeout=timeout)
+    rows = reply.get("data") if isinstance(reply, dict) else None
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise Refused("宿主沒有回覆這個工作目錄的 Hook 清單")
+    row = rows[0]
+    entries = row.get("hooks")
+    if (Path(row.get("cwd") or ".").resolve() != work or not isinstance(entries, list)
+            or any(not isinstance(hook, dict) for hook in entries)):
+        raise Refused("宿主的 Hook 清單格式不符")
+    source = work / ".codex" / "hooks.json"
+    hooks = [hook for hook in entries if Path(hook.get("sourcePath") or ".").resolve() == source]
+    pending = []
+    for event, matcher in EVENTS.items():
+        handler = hook_handler(director, event)
+        selected = [hook for hook in hooks if hook.get("statusMessage") == handler["statusMessage"]]
+        if len(selected) != 1:
+            raise Refused(f"Codex 尚未載入唯一的專案 Hook：{event}。請檢查宿主及專案設定")
+        hook = selected[0]
+        if (hook.get("eventName") != event[0].lower() + event[1:] or hook.get("matcher") != matcher
+                or hook.get("handlerType") != "command" or hook.get("command") != handler["command"]
+                or hook.get("timeoutSec") != handler["timeout"] or hook.get("async") is not False):
+            raise Refused(f"Codex 載入的專案 Hook 定義不符：{event}")
+        if hook.get("enabled") is not True:
+            raise Refused(f"Codex 宿主已停用專案 Hook：{event}")
+        status = hook.get("trustStatus")
+        if status in ("untrusted", "modified"):
+            pending.append(event)
+        elif status != "trusted":
+            raise Refused(f"Codex 未提供可確認的信任狀態：{event}")
+    return pending
+
+
+def live_hooks(work, director, executable, wait=0, label="CDX_DOCTOR"):
+    requested = False
     with AppServer(host_binary(executable), work) as server:
-        rows = server.call("hooks/list", {"cwds": [str(work)]}).get("data")
-        if not isinstance(rows, list):
-            raise Refused("宿主沒有回覆 Hook 清單")
-        hooks = [hook for row in rows for hook in row.get("hooks", [])]
-        for event in EVENTS:
-            selected = [hook for hook in hooks if hook.get("statusMessage") == f"cdxdw {event}"]
-            if len(selected) != 1 or selected[0].get("trustStatus") != "trusted":
-                raise Refused(f"Codex 尚未確認 cdxdw {event} 已信任")
+        deadline = time.monotonic() + wait
+        while True:
+            remaining = deadline - time.monotonic()
+            if requested and remaining <= 0:
+                break
+            pending = pending_hooks(server, work, director, min(10, max(1, remaining)) if wait else 10)
+            if not pending:
+                return True
+            if not requested:
+                print(f"{label}: REVIEW_REQUIRED source={work / '.codex' / 'hooks.json'} "
+                      f"events={','.join(pending)}", flush=True)
+                print(f"自動重查命令（由總監執行）：{doctor_command(work, director)}", flush=True)
+                requested = True
+            if not wait:
+                break
+            time.sleep(min(3, max(0, deadline - time.monotonic())))
+    print(f"{label}: WAITING_FOR_TRUST")
+    return False
+
+
+def hook_wait(value):
+    seconds = int(value)
+    if not 0 <= seconds <= 300:
+        raise argparse.ArgumentTypeError("用 0 到 300 秒")
+    return seconds
 
 
 def prepare(repo, director, args):
@@ -157,6 +209,11 @@ def main(argv=None):
     setup.add_argument("--mode", choices=("general", "beginner"))
     setup.add_argument("--hooks", choices=("on", "off"))
     setup.add_argument("--execute", action="store_true")
+    onboarding = actions.add_parser("onboard")
+    onboarding.add_argument("--execute", action="store_true")
+    onboarding.add_argument("--hooks", choices=("on", "off"), default="off")
+    onboarding.add_argument("--wait", type=hook_wait, default=120)
+    onboarding.add_argument("--codex")
     doctor = actions.add_parser("doctor")
     doctor.add_argument("--live", action="store_true")
     doctor.add_argument("--codex")
@@ -199,16 +256,28 @@ def main(argv=None):
             raise Refused("請從 Codex 規則包的正確 checkout 執行發版檢查")
         repo = work if args.action == "release-check" and work == ROOT else primary(work)
         director = path_at(repo, "DIRECTOR")
-        if args.action == "install":
+        if args.action in ("install", "onboard"):
             if work != repo:
                 raise Refused("在主要工作目錄安裝，再到隔離工作樹交接")
-            install(repo, director, args.mode, args.execute,
-                    hooks=None if args.hooks is None else args.hooks == "on")
+            if args.action == "onboard":
+                enabled = args.hooks == "on"
+                install(repo, director, "beginner", args.execute, hooks=enabled, configure_host=enabled)
+                if args.execute:
+                    if setup_ready(work, director):
+                        if not live_hooks(work, director, args.codex, args.wait, "CDX_ONBOARD"):
+                            return 3
+                        print("CDX_ONBOARD: READY hooks=on (host trust confirmed)")
+                    else:
+                        print("CDX_ONBOARD: READY gate=tools (local setup verified)")
+            else:
+                install(repo, director, args.mode, args.execute,
+                        hooks=None if args.hooks is None else args.hooks == "on")
         elif args.action == "doctor":
             if not setup_ready(work, director):
                 print("CDX_DOCTOR: PASS hooks=off (tool gates)")
             elif args.live:
-                live_hooks(work, args.codex)
+                if not live_hooks(work, director, args.codex):
+                    return 3
                 print("CDX_DOCTOR: PASS hooks=on (host trust confirmed)")
             else:
                 print("CDX_DOCTOR: CONFIGURED hooks=on (host trust untested)")

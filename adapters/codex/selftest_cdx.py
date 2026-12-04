@@ -15,7 +15,7 @@ import cdxdw
 import cdx_hook
 import desktop
 from cdx_review import review_connections
-from cdx_setup import EVENTS, INSTALLED_SKILL, PROFILE
+from cdx_setup import EVENTS, INSTALLED_SKILL, PROFILE, SKILL, doctor_command, hook_handler
 from runtime import HERE, ROOT, Refused, git, run, tool
 
 spec = importlib.util.spec_from_file_location("dw_test_fixtures", ROOT / "tools" / "selftest.py")
@@ -83,10 +83,11 @@ class AdapterTest(unittest.TestCase):
         settings.parent.mkdir()
         user_hook = {"type": "command", "command": "echo existing"}
         settings.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [user_hook]}]}}), encoding="utf-8")
-        self.assertIn("hooks=off", self.install("beginner"))
-        self.assertEqual(json.loads(settings.read_bytes()), {"hooks": {"SessionStart": [{"hooks": [user_hook]}]}})
+        exclude = self.repo / ".git" / "info" / "exclude"
+        before_exclude = exclude.read_bytes() if exclude.exists() else None
+        self.assertIn("CDX_ONBOARD: READY gate=tools", self.cli("onboard", "--execute", "--codex", "unused"))
         initial = agents.read_bytes(), settings.read_bytes()
-        self.install("beginner")
+        self.cli("onboard", "--execute", "--codex", "unused")
         self.assertEqual(initial, (agents.read_bytes(), settings.read_bytes()))
         self.assertTrue(initial[0].startswith(b"# Existing rules\n"))
         self.assertIn(user_hook, json.loads(initial[1])["hooks"]["SessionStart"][0]["hooks"])
@@ -101,38 +102,54 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(strength.returncode, 0, strength.stdout + strength.stderr)
         self.assertIn("default strength standard from adapters/codex/VARIANT.json", strength.stdout)
         self.assertEqual(git(self.repo, "check-ignore", "DIRECTOR/INDEX.md"), "DIRECTOR/INDEX.md")
-        self.assertEqual(git(self.repo, "check-ignore", INSTALLED_SKILL), INSTALLED_SKILL)
-        self.assertIn("DIRECTOR/INDEX.md", (self.repo / INSTALLED_SKILL).read_text(encoding="utf-8"))
+        self.assertEqual(exclude.read_bytes() if exclude.exists() else None, before_exclude)
+        self.assertFalse((self.repo / ".agents").exists())
+        self.assertIn("DIRECTOR/INDEX.md", (self.director / "adapters" / "codex" / SKILL).read_text(encoding="utf-8"))
         self.assertIn("CDX_DOCTOR: PASS hooks=off", self.cli("doctor"))
-        self.assertIn("CDX_DOCTOR: PASS hooks=off", self.cli("doctor", "--live", "--codex", "unused-executable"))
         (self.director / "adapters/codex/cdx_hook.py").unlink()
         self.assertIn("本機轉接檔缺失", self.cli("doctor", expected=2))
 
-    def test_beginner_legacy_upgrade_preserves_state_and_removes_only_managed_hooks(self):
-        self.install("beginner", "on")
-        (self.director / PROFILE).unlink()
+    def test_onboarding_upgrades_old_beginner_profile_without_replacing_project_state(self):
+        self.install("beginner", "off")
+        self.assertEqual(json.loads((self.director / PROFILE).read_bytes()), {"hooks": False})
         hooks = self.repo / ".codex" / "hooks.json"
-        config = json.loads(hooks.read_bytes())
-        user_hook = {"type": "command", "command": "echo user", "statusMessage": "cdxdw SessionStart"}
-        config["hooks"]["SessionStart"][0]["hooks"].insert(0, user_hook)
-        hooks.write_text(json.dumps(config), encoding="utf-8")
+        hooks.parent.mkdir()
+        user_hook = {"type": "command", "command": "echo user"}
+        contents = {"hooks": {"SessionStart": [{"hooks": [user_hook]}]}}
+        hooks.write_text(json.dumps(contents), encoding="utf-8")
         self.approve()
         state = {name: (self.director / name).read_bytes() for name in ("INDEX.md", "BRIEF.md", "PO_PENDING.md")}
         self.assertIn("hooks=off", self.cli("install", "--execute"))
+        self.assertIn("hooks=on", self.cli("onboard", "--hooks", "on"))
+        self.assertEqual(json.loads(hooks.read_bytes()), contents)
+        with patch.object(cdxdw, "AppServer") as rpc:
+            rpc.return_value.__enter__.return_value.call.return_value = self.inventory("trusted")
+            self.assertEqual(cdxdw.main(["--repo", str(self.repo), "onboard", "--hooks", "on", "--execute",
+                                         "--codex", "fixture-codex"]), 0)
         self.assertEqual(self.cli("spec-check").splitlines()[-1].split()[1], "PASS")
         migrated = json.loads(hooks.read_bytes())["hooks"]
-        self.assertEqual(list(migrated), ["SessionStart"])
+        self.assertEqual(set(migrated), set(EVENTS))
         self.assertEqual(migrated["SessionStart"][0]["hooks"], [user_hook])
-        for name, contents in state.items():
-            self.assertEqual((self.director / name).read_bytes(), contents)
-        self.assertIn("CDX_DOCTOR: PASS hooks=off", self.cli("doctor", "--live"))
-        self.assertIn("hooks=on", self.cli("install", "--hooks", "on", "--execute"))
+        for name, payload in state.items():
+            self.assertEqual((self.director / name).read_bytes(), payload)
         self.assertIn("CDX_DOCTOR: CONFIGURED hooks=on", self.cli("doctor"))
         self.assertIn("hooks=on", self.install("beginner"))
 
-    def test_beginner_does_not_need_hook_config_for_dispatch_worktree_or_handoff(self):
-        self.install("beginner")
-        self.assertFalse((self.repo / ".codex" / "hooks.json").exists())
+    def test_zero_click_onboarding_preserves_tool_gates_and_existing_resume(self):
+        self.install("beginner", "on")
+        hooks = self.repo / ".codex" / "hooks.json"
+        before = hooks.read_bytes()
+        pending = self.director / "PO_PENDING.md"
+        pending.write_text("# Existing PO decisions\n", encoding="utf-8")
+        resume = self.director / "RESUME_STATE.md"
+        resume.write_text("# Existing resume\n", encoding="utf-8")
+        original = pending.read_bytes(), resume.read_bytes()
+        result = self.cli("onboard", "--execute", "--codex", "unused")
+        self.assertIn("CDX_ONBOARD: READY gate=tools", result)
+        self.assertNotIn("REVIEW_REQUIRED", result)
+        self.assertEqual((pending.read_bytes(), resume.read_bytes()), original)
+        self.assertEqual(json.loads((self.director / PROFILE).read_bytes()), {"hooks": False})
+        self.assertEqual(hooks.read_bytes(), before)
         order = self.director / "orders" / "WO-001.md"
         order.write_text(base.ORDER.format(base=self.initial), encoding="utf-8")
         args = ("prepare", "--order", "WO-001", "--root", self.root / "workers")
@@ -158,8 +175,21 @@ class AdapterTest(unittest.TestCase):
         original = b'{"hooks": {}}\n'
         hooks.write_bytes(original)
         git(self.repo, "add", ".codex/hooks.json")
-        self.assertIn("hooks=off", self.install("beginner"))
+        self.assertIn("已追蹤", self.cli("onboard", "--hooks", "on", "--execute", expected=2))
+        self.assertFalse(self.director.exists())
+        self.assertIn("CDX_ONBOARD: READY gate=tools", self.cli("onboard", "--execute"))
         self.assertEqual(hooks.read_bytes(), original)
+
+    def test_beginner_migration_leaves_protected_legacy_registration_inert(self):
+        self.install("beginner", "on")
+        hooks = self.repo / ".codex" / "hooks.json"
+        original = hooks.read_bytes()
+        with patch("cdx_setup.settings", side_effect=AssertionError("protected workspace path")):
+            self.assertEqual(cdxdw.main(["--repo", str(self.repo), "onboard", "--execute"]), 0)
+        self.assertEqual(hooks.read_bytes(), original)
+        self.assertEqual(self.hook(None, {}, kind="SessionStart"), {})
+        self.assertEqual(self.hook("Bash", {"command": "git status"}), {})
+        self.assertIn("SPEC_GATE", self.cli("spec-check", expected=2))
 
     def test_missing_and_incomplete_spec_all_profiles(self):
         self.install()
@@ -189,6 +219,15 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.hook("apply_patch", apply), {})
         self.assertIn("INDEX.md", json.dumps(self.hook(None, {}, kind="SessionStart")))
         self.assertIn("INDEX.md", self.hook(None, {}, kind="PostCompact")["systemMessage"])
+
+    def test_hook_allows_only_the_exact_installed_live_doctor_before_approval(self):
+        self.install()
+        diagnostic = doctor_command(self.repo, self.director)
+        self.assertEqual(self.hook("Bash", {"command": diagnostic}), {})
+        for command in (diagnostic + " --codex arbitrary", diagnostic + "; git status",
+                        diagnostic.replace("doctor", "install"),
+                        doctor_command(self.root, self.director)):
+            self.assertDenied(self.hook("Bash", {"command": command}))
 
     def test_hook_blocks_product_worktree_dispatch_until_approval_and_reblocks_changed_brief(self):
         self.install("beginner", "on")
@@ -356,14 +395,41 @@ class AdapterTest(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "未證實唯讀沙箱"):
             cdxdw.review_sandbox(host, self.repo)
 
-    def test_live_doctor_requires_trusted_event_inventory(self):
-        rows = [{"statusMessage": f"cdxdw {event}", "trustStatus": "trusted"} for event in EVENTS]
+    def inventory(self, status):
+        hooks = []
+        for event, matcher in EVENTS.items():
+            handler = hook_handler(self.director, event)
+            hooks.append({"statusMessage": handler["statusMessage"], "eventName": event[0].lower() + event[1:],
+                          "sourcePath": str(self.repo / ".codex" / "hooks.json"), "trustStatus": status,
+                          "enabled": True, "command": handler["command"], "matcher": matcher,
+                          "handlerType": "command", "async": False, "timeoutSec": 12})
+        return {"data": [{"cwd": str(self.repo), "hooks": hooks}]}
+
+    def test_live_doctor_validates_source_command_and_enabled_status(self):
         with patch.object(cdxdw, "AppServer") as rpc:
-            rpc.return_value.__enter__.return_value.call.return_value = {"data": [{"hooks": rows}]}
-            cdxdw.live_hooks(self.repo, "fixture-codex")
-            rows[0]["trustStatus"] = "untrusted"
-            with self.assertRaises(Refused):
-                cdxdw.live_hooks(self.repo, "fixture-codex")
+            call = rpc.return_value.__enter__.return_value.call
+            call.return_value = self.inventory("trusted")
+            self.assertTrue(cdxdw.live_hooks(self.repo, self.director, "fixture-codex"))
+            call.return_value = self.inventory("untrusted")
+            self.assertFalse(cdxdw.live_hooks(self.repo, self.director, "fixture-codex"))
+            for field, value in (("sourcePath", str(self.root / "hooks.json")), ("enabled", False),
+                                 ("command", "other"), ("trustStatus", "unknown")):
+                with self.subTest(field=field):
+                    call.return_value = self.inventory("trusted")
+                    call.return_value["data"][0]["hooks"][0][field] = value
+                    with self.assertRaises(Refused):
+                        cdxdw.live_hooks(self.repo, self.director, "fixture-codex")
+
+    def test_onboarding_rechecks_without_user_chat_and_does_not_mark_pending_ready(self):
+        with patch.object(cdxdw, "AppServer") as rpc, patch.object(cdxdw.time, "sleep"):
+            call = rpc.return_value.__enter__.return_value.call
+            args = ["--repo", str(self.repo), "onboard", "--hooks", "on", "--execute", "--codex", "fixture-codex"]
+            call.side_effect = [self.inventory("modified"), self.inventory("trusted")]
+            self.assertEqual(cdxdw.main(args), 0)
+            self.assertEqual(call.call_count, 2)
+            call.side_effect = None
+            call.return_value = self.inventory("untrusted")
+            self.assertEqual(cdxdw.main(args + ["--wait", "0"]), 3)
 
 
 if __name__ == "__main__":

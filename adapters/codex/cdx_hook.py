@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cdx_setup import doctor_command, hooks_enabled
 from runtime import Refused, checkout, contained, primary, specification
 
 PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Delete File|Update File|Move to): (.+)$", re.M)
@@ -83,6 +84,8 @@ def check_tool(call, director, work):
             return {}
     elif name == "Bash":
         command = data.get("command")
+        if command == doctor_command(work, director):
+            return {}
         words = command_words(command)
         if readonly(words):
             return {}
@@ -101,6 +104,8 @@ def respond(call, director):
     work = checkout(call["cwd"], timeout=2)
     if primary(work, timeout=2) != director.parent or director.name != "DIRECTOR":
         raise Refused("這個 Hook 和目前專案的 DIRECTOR 不相符")
+    if not hooks_enabled(director):
+        return {}
     if event == "PreToolUse":
         return check_tool(call, director, work)
     message = f"讀 {director / 'INDEX.md'}，照它接手，不要重問已確認的需求。"
