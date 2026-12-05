@@ -17,7 +17,7 @@ from artifacts import check_assets
 from cdx_usage import quota_snapshot, usage_report
 from cdx_lifecycle import language_line, pre_tool, record_rules, stopping
 from cdx_review import review_server, review_turn
-from cdx_rpc import AppServer
+from cdx_rpc import AppServer, RPCError
 from cdx_setup import EVENTS, configure_worktree, doctor_command, hook_handler, install, path_at, setup_ready
 from desktop import attach
 from runtime import HERE, ROOT, SHA, Refused, base_common, checkout, git, primary, require, specification, tool
@@ -30,7 +30,7 @@ def host_binary(value):
     return result
 
 
-def pending_hooks(server, work, director, timeout):
+def hook_entries(server, work, timeout):
     reply = server.call("hooks/list", {"cwds": [str(work)]}, timeout=timeout)
     rows = reply.get("data") if isinstance(reply, dict) else None
     if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
@@ -40,9 +40,14 @@ def pending_hooks(server, work, director, timeout):
     if (Path(row.get("cwd") or ".").resolve() != work or not isinstance(entries, list)
             or any(not isinstance(hook, dict) for hook in entries)):
         raise Refused("宿主的 Hook 清單格式不符")
+    return entries
+
+
+def package_hooks(entries, work, director):
+    """Return {event: hook} for the hooks this package installed, checked field by field."""
     source = work / ".codex" / "hooks.json"
     hooks = [hook for hook in entries if Path(hook.get("sourcePath") or ".").resolve() == source]
-    pending = []
+    found = {}
     for event, matcher in EVENTS.items():
         handler = hook_handler(director, event)
         selected = [hook for hook in hooks if hook.get("statusMessage") == handler["statusMessage"]]
@@ -55,12 +60,99 @@ def pending_hooks(server, work, director, timeout):
             raise Refused(f"Codex 載入的專案 Hook 定義不符：{event}")
         if hook.get("enabled") is not True:
             raise Refused(f"Codex 宿主已停用專案 Hook：{event}")
+        found[event] = hook
+    return found
+
+
+def pending_hooks(server, work, director, timeout):
+    pending = []
+    for event, hook in package_hooks(hook_entries(server, work, timeout), work, director).items():
         status = hook.get("trustStatus")
         if status in ("untrusted", "modified"):
             pending.append(event)
         elif status != "trusted":
             raise Refused(f"Codex 未提供可確認的信任狀態：{event}")
     return pending
+
+
+def backup_config(target):
+    data = target.read_bytes()
+    stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{time.time_ns() // 1000 % 1000000:06d}"
+    backup = target.with_name(f"{target.name}.cdxdw-trust-{stamp}.bak")
+    with open(backup, "xb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    if backup.read_bytes() != data:
+        raise Refused("設定檔備份與原檔不符")
+    return backup
+
+
+def user_layer(reply):
+    layers = reply.get("layers") if isinstance(reply, dict) else None
+    users = [layer for layer in layers or () if isinstance(layer, dict) and isinstance(layer.get("name"), dict)
+             and layer["name"].get("type") == "user" and layer["name"].get("profile") is None]
+    if len(users) != 1 or not isinstance(users[0]["name"].get("file"), str) or not isinstance(
+            users[0].get("version"), str):
+        raise Refused("宿主沒有回覆唯一的使用者層設定檔")
+    target = Path(users[0]["name"]["file"])
+    if not target.is_file():
+        raise Refused("使用者層設定檔不存在，無法先備份")
+    return target, users[0]["version"]
+
+
+def trust_hooks(work, director, executable, timeout=15):
+    """Trust only this package's own project hooks; never touch any other hook."""
+    executable = host_binary(executable)
+    with AppServer(executable, work) as server:
+        entries = hook_entries(server, work, timeout)
+        source = work / ".codex" / "hooks.json"
+        if not any(Path(hook.get("sourcePath") or ".").resolve() == source for hook in entries):
+            raise Refused("Codex 沒有載入本專案的 Hook（這個專案資料夾可能還沒在 Codex 設為信任）")
+        ours = package_hooks(entries, work, director)
+        chosen = {id(hook) for hook in ours.values()}
+        for hook in entries:
+            if id(hook) not in chosen:
+                print(f"CDX_HOOK_TRUST: UNTOUCHED key={hook.get('key')} source={hook.get('source')} "
+                      f"status={hook.get('trustStatus')}", flush=True)
+        edits = {}
+        for event, hook in ours.items():
+            key, digest, status = hook.get("key"), hook.get("currentHash"), hook.get("trustStatus")
+            if (hook.get("source") != "project" or hook.get("isManaged") is not False or hook.get("pluginId")
+                    or not isinstance(key, str) or not isinstance(digest, str) or not digest
+                    or not key.startswith(str(hook.get("sourcePath")) + ":")):
+                raise Refused(f"Hook 來源無法確認是本套件安裝的：{event}")
+            if status == "modified":
+                raise Refused(f"本套件的 Hook 是 modified（信任後被改過），不自動信任：{event}")
+            if status == "untrusted":
+                edits[key] = {"trusted_hash": digest}
+            elif status != "trusted":
+                raise Refused(f"Codex 未提供可確認的信任狀態：{event}")
+        backup = None
+        if edits:
+            target, version = user_layer(server.call("config/read", {"includeLayers": True, "cwd": str(work)},
+                                                     timeout=timeout))
+            backup = backup_config(target)
+            reply = server.call("config/batchWrite", {
+                "edits": [{"keyPath": "hooks.state", "mergeStrategy": "upsert", "value": edits}],
+                "expectedVersion": version, "reloadUserConfig": True}, timeout=timeout)
+            if (not isinstance(reply, dict) or reply.get("status") != "ok"
+                    or Path(str(reply.get("filePath") or ".")).resolve() != target.resolve()):
+                raise Refused("宿主沒有確認信任已寫入使用者層設定")
+    # A fresh host must read the same trust back from disk.
+    with AppServer(executable, work) as server:
+        again = package_hooks(hook_entries(server, work, timeout), work, director)
+        for event, hook in ours.items():
+            if (again[event].get("trustStatus") != "trusted" or again[event].get("key") != hook.get("key")
+                    or again[event].get("currentHash") != hook.get("currentHash")):
+                raise Refused(f"重新開啟宿主後 Hook 仍未信任：{event}")
+    return len(edits), backup
+
+
+def trust_failure(error):
+    if isinstance(error, RPCError) and error.code == -32601:
+        return "這版 Codex 不支援自動信任所需的介面"
+    return str(error) or type(error).__name__
 
 
 def live_hooks(work, director, executable, wait=0, label="CDX_DOCTOR"):
@@ -259,7 +351,9 @@ def main(argv=None):
     onboarding = actions.add_parser("onboard")
     onboarding.add_argument("--execute", action="store_true")
     onboarding.add_argument("--hooks", choices=("on", "off"), default="on")
-    onboarding.add_argument("--wait", type=hook_wait, default=120)
+    onboarding.add_argument("--wait", type=hook_wait, default=120, help="只用於 --no-auto-trust")
+    onboarding.add_argument("--no-auto-trust", action="store_true",
+                            help="不自動信任本套件的 Hook，改等使用者在 Codex 確認")
     onboarding.add_argument("--codex")
     doctor = actions.add_parser("doctor")
     doctor.add_argument("--live", action="store_true")
@@ -319,7 +413,21 @@ def main(argv=None):
                 enabled = args.hooks == "on"
                 install(repo, director, "beginner", args.execute, hooks=enabled, configure_host=enabled)
                 if args.execute:
-                    if setup_ready(work, director):
+                    if setup_ready(work, director) and not args.no_auto_trust:
+                        try:
+                            count, backup = trust_hooks(work, director, args.codex)
+                        except (OSError, ValueError, RuntimeError, KeyError, TypeError,
+                                subprocess.SubprocessError) as error:
+                            print(f"CDX_HOOK_TRUST: FAILED reason={trust_failure(error)}", flush=True)
+                            print("CDX_HOOK_TRUST: FALLBACK hooks=off (改用工具閘門)", flush=True)
+                            install(repo, director, "beginner", True, hooks=False)
+                            if setup_ready(work, director):
+                                raise Refused("改用工具閘門後仍是 Hook 設定")
+                            print("CDX_ONBOARD: READY gate=tools (auto-trust unavailable; local setup verified)")
+                            return 0
+                        print(f"CDX_HOOK_TRUST: TRUSTED n={count} backup={backup or 'none'}")
+                        print("CDX_ONBOARD: READY hooks=on (host trust confirmed)")
+                    elif setup_ready(work, director):
                         if not live_hooks(work, director, args.codex, args.wait, "CDX_ONBOARD"):
                             return 3
                         print("CDX_ONBOARD: READY hooks=on (host trust confirmed)")

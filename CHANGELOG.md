@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 4.0.0+cdx.15 — 2026-12-05
+
+- 小白導入不再要使用者自己確認 Hook：`onboard --execute` 經 Codex App Server（`hooks/list`、`config/batchWrite`）自動信任本套件自己裝在本專案 `.codex/hooks.json`、定義和套件一致、狀態是 `untrusted` 的 Hook。寫之前先把使用者層 `config.toml` 備份成 `config.toml.cdxdw-trust-<時間>.bak`，寫完開新的 App Server 再確認，印 `CDX_HOOK_TRUST: TRUSTED n=<數量> backup=<路徑>`。使用者自己的、外掛的、`modified` 的 Hook 一律不動，逐筆印 `CDX_HOOK_TRUST: UNTOUCHED`。
+- 自動信任不成時（App Server 起不來、這版 Codex 不支援、寫入被拒、本套件的 Hook 是 `modified`、專案資料夾還沒在 Codex 設為信任），印 `CDX_HOOK_TRUST: FAILED reason=…`，自動改走工具關卡（同 `--hooks off`），印 `CDX_ONBOARD: READY gate=tools`。
+- 新增 `onboard --no-auto-trust`：退回 cdx.14 的做法，由使用者在 Desktop **Review hooks**（CLI `/hooks`）確認。
+- 開始提示詞寫明「同意代理信任本套件自己安裝的 Hook（只限這些，寫前先備份設定）」，這句就是同意，不再另外問；指令由代理自己跑。README 和 Codex 轉接說明裡要使用者開終端機、自己拆命令或手動續接的句子，改成代理自己做；做不到的（發布、推送、核准快照）在對話裡說明，由使用者本人處理。
+- Hook 拒絕複合命令時的訊息改成「請拆成單一命令分次執行」，和發布、管理類指令的訊息分開。
+- `BASE_SYNC.json` 的 `base_commit` 和 `VARIANT_SYNC.md` 的 `BASE_COMMIT` 改成公開基板標籤 `v4.0.0` 指向的發版 commit `a046408`（內容和 `80942a9` 相同），CI「Check frozen base」不再因 commit 不同而失敗。
+- 自動信任只用隔離的 `CODEX_HOME` 和合成的 App Server 驗過；真實 Desktop 會話（含工作區沙箱能不能寫使用者層設定）未實測。
+
+對齊初衷：使用者最多在對話裡回一句「好」，其餘由代理做完。
+
+### 升級
+
+- 已導入的專案重跑 `onboard --execute` 即可，會自動信任還沒信任的本套件 Hook，並先備份設定；不要自動信任就加 `--no-auto-trust`。
+
 ## 4.0.0+cdx.14 — 2026-12-05
 
 - 合入 DIRECTOR-WORK 4.0.0 凍結基板 `80942a9`（含 B9a～B9e 的防護、搶鎖、worktree、stop_gate、worker_clone 匯入修正，以及 git 失敗不再被當成答案、不再用可能被重用的 PID 結束程序，見 `CHANGELOG-upstream.md`）。依基板遷移指引升級既有工單及語言設定。

@@ -148,8 +148,10 @@ def check_tool(call, director, work):
         words = command_words(command)
         if readonly(words):
             return {}
-        if not words or operator_only(words):
-            return denial("請由操作者在終端機完成發布、管理指令或複合命令。")
+        if not words:
+            return denial("看不出實際動作的複合命令：請拆成單一命令分次執行。")
+        if operator_only(words):
+            return denial("發布、管理指令和核准快照不由代理執行：在對話裡說明要做什麼，由使用者本人處理。")
     elif name not in ("Agent", "spawn_agent", "send_input", "EnterWorktree", "create_worktree"):
         return denial("這個工具的寫入範圍未登記。")
     specification(director, timeout=STEP_TIMEOUT)

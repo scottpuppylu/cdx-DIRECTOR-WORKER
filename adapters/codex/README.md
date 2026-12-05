@@ -2,19 +2,21 @@
 
 ## 安裝
 
-**Desktop 小白模式**在使用者交代導入後，由總監從規則包執行：
+**Desktop 小白模式**在使用者交代導入後，由總監從規則包執行，使用者不必開終端機或點選：
 
 ```text
 python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT onboard --execute
 ```
 
-如需預覽，省略 `--execute`。預設代裝專案 Hook 並查信任。看到 `REVIEW_REQUIRED` 時，Desktop 到 **Review hooks**，CLI 用 `/hooks`。核對專案來源後由使用者確認，總監會自動重查。預設等 120 秒，逾時由總監再跑 `doctor --live`。要沿用 3.0 的零點擊入口，明確用 `onboard --hooks off --execute`，看到 `CDX_ONBOARD: READY gate=tools` 就讀 INDEX 接手。 [Codex Hooks](https://learn.chatgpt.com/docs/hooks)
+如需預覽，省略 `--execute`。預設代裝專案 Hook，接著經 Codex App Server 自動信任：只挑本專案 `.codex/hooks.json` 裡本套件自己裝、定義和套件一致、狀態是 `untrusted` 的 Hook。寫入前先把使用者層 `config.toml` 備份成同資料夾的 `config.toml.cdxdw-trust-<時間>.bak`，再寫 `hooks.state` 的 `trusted_hash`，然後開新的 App Server 確認已信任，印 `CDX_HOOK_TRUST: TRUSTED n=<數量> backup=<路徑>`（不用寫時是 `n=0 backup=none`）。使用者自己的、外掛的、`modified` 的 Hook 一律不動，逐筆印 `CDX_HOOK_TRUST: UNTOUCHED`。啟動提示詞裡「同意代理信任本套件自己安裝的 Hook（只限這些，寫前先備份設定）」就是使用者的同意，不再另外問。
 
-舊專案保留初衷、工單、待決、交接紀錄和已設定的語言。更新使用者層級前須另問使用者，預設不裝。Codex 的專案登記綁定這個 checkout 和 DIRECTOR，未提供可安全套用到所有專案的使用者層安裝器。只用工具的路徑保留舊 Hook 登記，更新後的 cdxdw handler 依安裝狀態直接返回。續接技能仍可從 `DIRECTOR/adapters/codex/skills/` 讀取。
+自動信任不成時（App Server 起不來、這版 Codex 不支援、寫入被拒、本套件的 Hook 是 `modified`、專案資料夾還沒在 Codex 設為信任所以沒載入專案 Hook），印 `CDX_HOOK_TRUST: FAILED reason=…`，自動改走工具關卡（同 `--hooks off`），看到 `CDX_ONBOARD: READY gate=tools` 就讀 INDEX 接手，不叫使用者去點。專案資料夾的信任不在這句同意內，所以不代設。要退回舊做法（使用者在 Desktop **Review hooks** 或 CLI `/hooks` 確認），明確加 `--no-auto-trust`，這時預設等 120 秒（`--wait`），逾時由總監再跑 `doctor --live`。要直接用 3.0 的零點擊入口，用 `onboard --hooks off --execute`。 [Codex Hooks](https://learn.chatgpt.com/docs/hooks)
 
-一般安裝用 `install --mode general --execute`，保留已設定的 Hook 選項。專案使用工作區沙箱且寫入宿主設定被擋時，由操作者核對並裝好專案 Hook，或選工具路徑。
+舊專案保留初衷、工單、待決、交接紀錄和已設定的語言。除上述 Hook 信任外，更新使用者層級前須另問使用者，預設不裝。Codex 的專案登記綁定這個 checkout 和 DIRECTOR，未提供可安全套用到所有專案的使用者層安裝器。只用工具的路徑保留舊 Hook 登記，更新後的 cdxdw handler 依安裝狀態直接返回。續接技能仍可從 `DIRECTOR/adapters/codex/skills/` 讀取。
 
-**核准與開工** PO 在聊天中確認初衷，由操作者保存原話、時間及 `spec_gate.py approve` 快照。總監只讀、派工與審查。取得開工同意後，工作者用 `spec-check` 查規格再施工，總監用 `prepare` 與 `dispatch` 交辦。這兩個入口各自查規格。
+一般安裝用 `install --mode general --execute`，保留已設定的 Hook 選項。專案使用工作區沙箱且寫入宿主設定被擋時，自動信任失敗，照上面改走工具路徑。
+
+**核准與開工** PO 在聊天中確認初衷。原話、時間及 `spec_gate.py approve` 快照是真正的安全關卡：Hook 會擋下代理自己跑 `approve`，所以啟用 Hook 時這一步仍由 PO 本人執行；工具路徑由總監照 PO 在對話裡的原話執行。總監只讀、派工與審查。取得開工同意後，工作者用 `spec-check` 查規格再施工，總監用 `prepare` 與 `dispatch` 交辦。這兩個入口各自查規格。
 
 `VARIANT.json` 集中登記預設強度 `standard` 和規則來源 `AGENTS.md`。既有專案明寫的強度沿用。Hook 會呼叫基板 `hook_guard.py`，安裝時不要加 `--skip-optional`。既有工具由基板安裝器備份後再換版。
 
@@ -22,10 +24,10 @@ python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT onboard --execute
 
 - **P-LANG、P-PLAIN**。專案 `Stop` 接 `lang_check.py --hook stop`。預設使用基板 `po_error`，同一輪先擋一次，接著只提醒。 `UserPromptSubmit` 把宿主的上一則回覆轉成基板能讀的格式，接 `--hook prompt`，只提醒。派工輸出的第一行是 `LANG:`，整段帶給子代理或新對話；`SessionStart`、`SubagentStart` 和 `PostCompact` 也帶語言行。工具路徑用 `lang_check.py --po --config DIRECTOR/director_work.json <回報檔>`，白話用 `--plain`。
 - **R-13、N3**。 `quota` 從 App Server 的 `account/rateLimits/read` 讀 `codex` 額度桶，或相容欄位 `rateLimits`。按 `primary/secondary.windowDurationMins` 的 300 或 10080 分成 5 小時與週，`resetsAt` 是 Unix 秒。這是已登入 ChatGPT 的 Codex 額度，API key 模式不當成有同樣視窗。新對話開工與每次醒來用 `quota --write` 重讀。 `PreToolUse` 用基板 `usage_line.py`，80% 提醒，85% 擋設定中的新重工作。缺欄位只報 UNKNOWN。 [Codex App Server](https://learn.chatgpt.com/docs/app-server)
-- **N10、N11**。共通規則只放 Codex 原生的 `AGENTS.md`。Codex 提供開始事件，沒有可核對到特定規則檔已載入的事件。開始事件只用 `doctor --rules-load-record` 記 session／子代理識別，不能充當已讀。每個工作線實讀 AGENTS.md 後，由操作者或獲准的記錄工具執行 `rules-loaded --session ID [--agent ID]`，再用 `doctor.py --rules-load --config DIRECTOR/director_work.json` 查漏。未取得的子代理 ID 不捏造。
-- **DW6、N7**。總監使用 Codex 唯讀權限（CLI 可用 `--sandbox read-only`），並以操作者設定之 `DW_SESSION_ROLE=director` 或 `runtime.roles.director_sessions` 辨識。 `PreToolUse` 接基板 `hook_guard.py --hook pre-tool`，攔 D01–D06 與總監寫入。安裝加上 Codex 使用者設定的路徑規則。 `apply_patch` 沒有路徑欄位，所以 Hook 會拆出補丁裡每個檔案（`Add`／`Update`／`Delete File` 和 `Move to`），各自帶 `path` 交給 `hook_guard`，任一個被擋就整筆擋。總監只能寫 `runtime.roles.director_may_write` 列出的路徑，產品檔照擋。相對路徑以 Hook 輸入的 `cwd` 解析，沒有 `cwd` 才用專案根目錄。工具路徑用 `check-tool` 吃同款 JSON、拒絕時 exit 2。交付再用基板 `gate_check --final` 驗證獨立審查。原生 Hook 不能代替唯讀沙箱。
-- **N1、N18**。Codex 事件沒有安全的整樹停止介面。只登記自己的子程序，使用基板 `pause_ctl.py stop --root PID`，重啟使用 `pause_ctl.py restart` 並查正在執行的工作和輸入狀態；讀不到 Desktop 真實輸入狀態時由操作者確認。效能測試用 `dwlock.py run --class PERF`，功能測試用 FUNC，可依基板上限並行。
-- **N2、N13、N16、N17**。 `Stop` 接基板 `stop_gate.py`，一次擋下未附輸出、仍有可做項目或缺下次喚醒的回報，重新觸發時提醒。沒有 Hook 時用 `check-stop`，stdin 含 session_id 和 last_assistant_message，拒絕時 exit 2。 `quota --wake` 讀新快照，讓基板寫下一次查核時間。讀不到或時間已過就記 `RESET_AT: UNKNOWN` 並在 30 分鐘後輪詢。Desktop 支援同一聊天的排程任務，但獨立 Hook 沒有能替目前聊天設定一次性排程的介面。經授權，在 Desktop 內排程或由操作者按紀錄手動續接。CLI 用 `codex resume`，每次續接都重讀並重排。檔案中的 `WAKE_AT` 是查核計畫。 [Desktop 排程文件](https://learn.chatgpt.com/docs/automations)
+- **N10、N11**。共通規則只放 Codex 原生的 `AGENTS.md`。Codex 提供開始事件，沒有可核對到特定規則檔已載入的事件。開始事件只用 `doctor --rules-load-record` 記 session／子代理識別，不能充當已讀。每個工作線實讀 AGENTS.md 後，由該工作線自己執行 `rules-loaded --session ID [--agent ID]`，再用 `doctor.py --rules-load --config DIRECTOR/director_work.json` 查漏。未取得的子代理 ID 不捏造。
+- **DW6、N7**。總監使用 Codex 唯讀權限（CLI 可用 `--sandbox read-only`），並以 `DW_SESSION_ROLE=director` 或 `runtime.roles.director_sessions`（總監把自己的 session 寫入）辨識。 `PreToolUse` 接基板 `hook_guard.py --hook pre-tool`，攔 D01–D06 與總監寫入。安裝加上 Codex 使用者設定的路徑規則。 `apply_patch` 沒有路徑欄位，所以 Hook 會拆出補丁裡每個檔案（`Add`／`Update`／`Delete File` 和 `Move to`），各自帶 `path` 交給 `hook_guard`，任一個被擋就整筆擋。總監只能寫 `runtime.roles.director_may_write` 列出的路徑，產品檔照擋。相對路徑以 Hook 輸入的 `cwd` 解析，沒有 `cwd` 才用專案根目錄。工具路徑用 `check-tool` 吃同款 JSON、拒絕時 exit 2。交付再用基板 `gate_check --final` 驗證獨立審查。原生 Hook 不能代替唯讀沙箱。
+- **N1、N18**。Codex 事件沒有安全的整樹停止介面。只登記自己的子程序，使用基板 `pause_ctl.py stop --root PID`，重啟使用 `pause_ctl.py restart` 並查正在執行的工作和輸入狀態；讀不到 Desktop 真實輸入狀態時，總監在對話裡請使用者回一句確認。效能測試用 `dwlock.py run --class PERF`，功能測試用 FUNC，可依基板上限並行。
+- **N2、N13、N16、N17**。 `Stop` 接基板 `stop_gate.py`，一次擋下未附輸出、仍有可做項目或缺下次喚醒的回報，重新觸發時提醒。沒有 Hook 時用 `check-stop`，stdin 含 session_id 和 last_assistant_message，拒絕時 exit 2。 `quota --wake` 讀新快照，讓基板寫下一次查核時間。讀不到或時間已過就記 `RESET_AT: UNKNOWN` 並在 30 分鐘後輪詢。Desktop 支援同一聊天的排程任務，但獨立 Hook 沒有能替目前聊天設定一次性排程的介面。經授權，總監自己在 Desktop 內排程續接；排不了才在對話裡請使用者回一句（例如「繼續」）。CLI 沒有排程，要使用者開回同一對話（`codex resume`），每次續接都重讀並重排。檔案中的 `WAKE_AT` 是查核計畫。 [Desktop 排程文件](https://learn.chatgpt.com/docs/automations)
 - **N13 和 Codex 回合紀錄**。Codex 的回合紀錄（rollout JSONL）和 Claude Code 的格式不同，`Stop` Hook 先轉換再交給 `stop_gate`。這一輪從 `task_started` 起算，Hook 有帶 `turn_id` 就找同一輪的。只有工具真正的輸出算成看過的輸出：`function_call_output`、`custom_tool_call_output`、指令執行結果、MCP 結果、改檔輸出。助理自己寫的文字和程式碼區塊、推理、工具呼叫的參數都不算。轉換依本機 `~/.codex/sessions/` rollout 檔的欄位結構實作，最多讀最後 8 MiB。真實會話的 `Stop` Hook 會不會帶 `transcript_path`，留待交接實測確認。沒帶路徑時，`stop_gate` 退回自己的做法：最近 `output_fresh_s` 秒內寫過的檔案算輸出，任何 ``` 區塊也算。要完整檢查，就改用 `check-stop`，在 stdin 帶上 `transcript_path`（該會話 rollout 檔的路徑）。
 
 ## 新增
@@ -43,13 +45,13 @@ python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT onboard --execute
 
 各例使用 `python -I -B -X utf8` 執行。安裝後除安裝與規則包發版檢查，其餘動作可由 `DIRECTOR/adapters/codex/cdxdw.py` 執行。交接前如有兩套工作目錄，請核對 Git 共用目錄及當前 SHA。跨獨立 clone 依基板的 `handoff.py verify` 搬移證據與 refs，再開同名工單續作。
 
-R6 核准前可讀與研究，可經明確路徑在 `DIRECTOR/` 寫需求與進度。核准前，Hook 會對收到的產品寫入、開工作樹與派工呼叫查規格。核准後，命令攔截依指定規則，受保護路徑的檢查仍有效。其他 Git 操作由 `AGENTS.md` 與操作者把關。放行與拒絕結果用合成事件驗過。使用 Hook 路線時，先核對專案的信任狀態。Codex 宿主可能在 Hook 無法啟動或逾時時放行，見 [Codex Hooks](https://learn.chatgpt.com/docs/hooks)。受管派工、工作樹及發版檢查的工具本身取得失敗或缺失的結果時一律拒絕。
+R6 核准前可讀與研究，可經明確路徑在 `DIRECTOR/` 寫需求與進度。核准前，Hook 會對收到的產品寫入、開工作樹與派工呼叫查規格。核准後，命令攔截依指定規則，受保護路徑的檢查仍有效。其他 Git 操作由 `AGENTS.md` 把關。放行與拒絕結果用合成事件驗過。使用 Hook 路線時，`onboard` 和 `doctor --live` 會核對信任狀態。Codex 宿主可能在 Hook 無法啟動或逾時時放行，見 [Codex Hooks](https://learn.chatgpt.com/docs/hooks)。受管派工、工作樹及發版檢查的工具本身取得失敗或缺失的結果時一律拒絕。
 
-Hook 的 `timeout` 是 40 秒，大於內部逾時的最壞加總（`PreToolUse` 24 秒：補丁各路徑的 `hook_guard` 合計最多 10 秒，`Stop` 14 秒），所以宿主不會在檢查做完前因逾時放行。讀取類工具（`Read`、`Glob`、`Grep`、`WebSearch`、`WebFetch`、`web_search`、`view_image`、`update_plan`、`request_user_input`）照跑基板 `hook_guard`，不查用量線和規格關卡。MCP 工具（`mcp__...`）的名稱看不出會不會寫入，一律保守拒絕；要用時由操作者核對後改走工具路徑或手動執行。
+Hook 的 `timeout` 是 40 秒，大於內部逾時的最壞加總（`PreToolUse` 24 秒：補丁各路徑的 `hook_guard` 合計最多 10 秒，`Stop` 14 秒），所以宿主不會在檢查做完前因逾時放行。讀取類工具（`Read`、`Glob`、`Grep`、`WebSearch`、`WebFetch`、`web_search`、`view_image`、`update_plan`、`request_user_input`）照跑基板 `hook_guard`，不查用量線和規格關卡。MCP 工具（`mcp__...`）的名稱看不出會不會寫入，一律保守拒絕；要用時總監在對話裡說明用途，使用者回一句同意後改走工具路徑。
 
-發布、管理類命令只看命令本身：程式名、git 子命令、`npm run` 之類跑的腳本名和 `--force`／`--hard` 旗標，不看引號內文字，所以 `git commit -m "release notes"` 放行，`git push`、`git -C . tag v1`、`npm publish` 拒絕。複合命令（`;`、`&&`、`|`、重導向、換行）和含 `$` 的 PowerShell 一律拒絕，因為 Hook 無法可靠拆出每段真正執行的命令，寧可多擋。繞法：拆成單一命令分次執行，或由操作者在終端機執行。
+發布、管理類命令只看命令本身：程式名、git 子命令、`npm run` 之類跑的腳本名和 `--force`／`--hard` 旗標，不看引號內文字，所以 `git commit -m "release notes"` 放行，`git push`、`git -C . tag v1`、`npm publish` 拒絕。複合命令（`;`、`&&`、`|`、重導向、換行）和含 `$` 的 PowerShell 一律拒絕，因為 Hook 無法可靠拆出每段真正執行的命令，寧可多擋。繞法：代理自己拆成單一命令分次執行，不叫使用者開終端機。
 
-`git stash`、`git tag`、`git config`、`git clean` 改照基板 `hook_guard` 的判斷（`git_change`）：基板判定不改動倉庫的寫法放行，例如 `git stash list`、`git tag -l`、`git config --get user.name`、`git clean -n`。寫入的寫法（`git stash push`／`pop`／`drop`、`git tag v1`、`git config KEY VALUE`、`git clean -f`）照樣交給操作者。`git push --dry-run` 也照樣交給操作者，因為它還是會用使用者的憑證連到遠端。
+`git stash`、`git tag`、`git config`、`git clean` 改照基板 `hook_guard` 的判斷（`git_change`）：基板判定不改動倉庫的寫法放行，例如 `git stash list`、`git tag -l`、`git config --get user.name`、`git clean -n`。寫入的寫法（`git stash push`／`pop`／`drop`、`git tag v1`、`git config KEY VALUE`、`git clean -f`）照樣擋下。`git push --dry-run` 也照樣擋下，因為它還是會用使用者的憑證連到遠端。這些在 Hook 路線仍由使用者本人執行（Codex Hook 沒有對話內核准的介面），總監先在對話裡說明要做什麼。
 
 ## 沿用上游
 
@@ -64,7 +66,7 @@ Hook 的 `timeout` 是 40 秒，大於內部逾時的最壞加總（`PreToolUse`
 | Claude 的私有頁面、模型設定、Hook 安裝 | 在 Codex 用 `PO_PENDING.md`、聊天、Codex 專案 Hook 與原生 Review |
 | cdx.10 的 C1／C2／C3／C4／C7 副本 | 核准、交付、匯出／驗證和工具安裝已由基板提供 |
 | cdx.10 的 GitHub CI 綁定收據和多工單整合狀態機 | 基板將 C5／C6 延後。總監可先合併進隔離工作樹，照實際交付組合跑驗收 |
-| cdx.10 的 GUI 自動搬移、私有 thread 續接和舊狀態遷移 | Desktop 選擇工作樹後按清單接手。現有資料先備份，手動挑選可核對的紀錄帶入 |
+| cdx.10 的 GUI 自動搬移、私有 thread 續接和舊狀態遷移 | Desktop 選擇工作樹後按清單接手。現有資料先備份，總監挑可核對的紀錄帶入 |
 | cdx.10 專用 Compact、用量和發版入口 | 交接狀態用 RESUME_STATE；原生日誌用 `usage` 讀取與換算；發版走共用審查及隱私流程 |
 
 ## 跨變體借用

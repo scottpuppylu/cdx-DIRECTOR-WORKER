@@ -1,7 +1,9 @@
 """Exercise the Codex boundary in synthetic checkouts; no account or network required."""
 
+from contextlib import redirect_stdout
 import datetime
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -10,7 +12,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cdxdw
@@ -632,8 +634,8 @@ class AdapterTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertDenied(self.hook("Bash", {"command": command}))
         wide = self.mutant("cdx_hook", [(
-            "        if not words or operator_only(words):",
-            "        if not words or re.search(r'(?i)\\b(?:push|publish|deploy|release|clean|stash|rm|del)\\b', command):")])
+            "        if operator_only(words):",
+            "        if re.search(r'(?i)\\b(?:push|publish|deploy|release|clean|stash|rm|del)\\b', command):")])
         self.assertDenied(wide.check_tool(self.event("Bash", {"command": allowed[0]}), self.director, self.repo))
 
     def test_git_read_forms_follow_the_base_reading(self):
@@ -768,11 +770,14 @@ class AdapterTest(unittest.TestCase):
 
     def inventory(self, status):
         hooks = []
+        source = str(self.repo / ".codex" / "hooks.json")
         for event, matcher in EVENTS.items():
             handler = hook_handler(self.director, event)
+            snake = "".join("_" + c.lower() if c.isupper() else c for c in event).lstrip("_")
             hooks.append({"statusMessage": handler["statusMessage"], "eventName": event[0].lower() + event[1:],
-                          "sourcePath": str(self.repo / ".codex" / "hooks.json"), "trustStatus": status,
-                          "enabled": True, "command": handler["command"], "matcher": matcher,
+                          "sourcePath": source, "trustStatus": status, "key": f"{source}:{snake}:0:0",
+                          "currentHash": f"sha256:{snake}", "source": "project", "isManaged": False,
+                          "pluginId": None, "enabled": True, "command": handler["command"], "matcher": matcher,
                           "handlerType": "command", "async": False, "timeoutSec": handler["timeout"]})
         return {"data": [{"cwd": str(self.repo), "hooks": hooks}]}
 
@@ -794,13 +799,152 @@ class AdapterTest(unittest.TestCase):
     def test_onboarding_rechecks_without_user_chat_and_does_not_mark_pending_ready(self):
         with patch.object(cdxdw, "AppServer") as rpc, patch.object(cdxdw.time, "sleep"):
             call = rpc.return_value.__enter__.return_value.call
-            args = ["--repo", str(self.repo), "onboard", "--hooks", "on", "--execute", "--codex", "fixture-codex"]
+            args = ["--repo", str(self.repo), "onboard", "--hooks", "on", "--execute", "--codex", "fixture-codex",
+                    "--no-auto-trust"]
             call.side_effect = [self.inventory("modified"), self.inventory("trusted")]
             self.assertEqual(cdxdw.main(args), 0)
             self.assertEqual(call.call_count, 2)
             call.side_effect = None
             call.return_value = self.inventory("untrusted")
             self.assertEqual(cdxdw.main(args + ["--wait", "0"]), 3)
+
+
+    # cdx.15: onboarding trusts only this package's own hooks through the host, after a backup; anything else
+    # stays as it is, and any failure falls back to the tool gates instead of asking the user to click.
+    def fake_host(self, failures=None):
+        home = self.root / "codex-home"
+        home.mkdir(exist_ok=True)
+        config = home / "config.toml"
+        config.write_text("# user comment\nmodel = \"keep\"\n", encoding="utf-8")
+        source = str(self.repo / ".codex" / "hooks.json")
+        foreign = [
+            {"key": f"{home / 'hooks.json'}:stop:0:0", "source": "user", "sourcePath": str(home / "hooks.json"),
+             "currentHash": "sha256:user", "statusMessage": "user level", "isManaged": False, "enabled": True},
+            {"key": "plugin:x:stop:0:0", "source": "plugin", "sourcePath": "plugin", "pluginId": "x",
+             "currentHash": "sha256:plugin", "statusMessage": "cdxdw Stop", "isManaged": False, "enabled": True},
+            {"key": f"{source}:stop:0:0", "source": "project", "sourcePath": source, "currentHash": "sha256:own",
+             "statusMessage": "my own stop", "isManaged": False, "enabled": True},
+            {"key": f"{source}:stop:2:0", "source": "project", "sourcePath": source, "currentHash": "sha256:new",
+             "statusMessage": "changed by someone", "isManaged": False, "enabled": True}]
+        host = SimpleNamespace(state={foreign[3]["key"]: "sha256:old"}, calls=[], backups=None, config=config,
+                               failures=failures or {}, hooks=self.inventory("untrusted")["data"][0]["hooks"] + foreign)
+
+        def call(method, params, timeout=35):
+            host.calls.append((method, params))
+            if method in host.failures:
+                raise host.failures[method]
+            if method == "hooks/list":
+                listed = []
+                for hook in host.hooks:
+                    trusted = host.state.get(hook["key"])
+                    status = ("untrusted" if trusted is None else
+                              "trusted" if trusted == hook["currentHash"] else "modified")
+                    listed.append(dict(hook, trustStatus=status))
+                return {"data": [{"cwd": params["cwds"][0], "hooks": listed}]}
+            if method == "config/read":
+                return {"layers": [{"name": {"type": "project", "dotCodexFolder": source}, "version": "sha256:p"},
+                                   {"name": {"type": "user", "file": str(config), "profile": None},
+                                    "version": "sha256:v1"}]}
+            self.assertEqual(method, "config/batchWrite")
+            host.backups = {path: path.read_bytes() for path in home.glob("config.toml.cdxdw-trust-*.bak")}
+            for key, value in params["edits"][0]["value"].items():
+                host.state[key] = value["trusted_hash"]
+            with config.open("a", encoding="utf-8") as handle:
+                handle.write("[hooks.state]\n")
+            return {"status": "ok", "version": "sha256:v2", "filePath": str(config)}
+
+        server = SimpleNamespace(call=call)
+        factory = MagicMock()
+        factory.return_value.__enter__.return_value = server
+        return host, factory
+
+    def onboard(self, factory, *extra):
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")  # main() reconfigures stdout
+        with patch.object(cdxdw, "AppServer", factory), patch.object(cdxdw.time, "sleep"), redirect_stdout(out):
+            code = cdxdw.main(["--repo", str(self.repo), "onboard", "--execute", "--codex", "fixture-codex", *extra])
+        out.flush()
+        return code, out.buffer.getvalue().decode("utf-8")
+
+    def test_auto_trust_writes_only_package_hooks_after_a_backup(self):
+        host, factory = self.fake_host()
+        before = host.config.read_bytes()
+        code, out = self.onboard(factory)
+        self.assertEqual(code, 0, out)
+        ours = {hook["key"]: hook["currentHash"] for hook in self.inventory("x")["data"][0]["hooks"]}
+        writes = [params for method, params in host.calls if method == "config/batchWrite"]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]["edits"], [{"keyPath": "hooks.state", "mergeStrategy": "upsert",
+                                               "value": {key: {"trusted_hash": value} for key, value in ours.items()}}])
+        self.assertEqual(writes[0]["expectedVersion"], "sha256:v1")
+        self.assertEqual(list(host.backups.values()), [before])  # the backup existed, byte for byte, before the write
+        backup = next(iter(host.backups))
+        self.assertIn(f"CDX_HOOK_TRUST: TRUSTED n={len(ours)} backup={backup}", out)
+        self.assertIn("CDX_ONBOARD: READY hooks=on (host trust confirmed)", out)
+        for hook in host.hooks[len(ours):]:
+            self.assertIn(f"CDX_HOOK_TRUST: UNTOUCHED key={hook['key']} source={hook['source']}", out)
+        self.assertEqual(set(host.state), set(ours) | {host.hooks[-1]["key"]})
+        self.assertEqual(host.state[host.hooks[-1]["key"]], "sha256:old")  # the modified stranger stays modified
+        host.calls.clear()
+        code, out = self.onboard(factory)  # nothing left to trust: no read, no backup, no write
+        self.assertEqual(code, 0, out)
+        self.assertIn("CDX_HOOK_TRUST: TRUSTED n=0 backup=none", out)
+        self.assertEqual({method for method, _ in host.calls}, {"hooks/list"})
+        self.assertEqual(len(list(host.config.parent.glob("*.bak"))), 1)
+
+    def test_auto_trust_refuses_modified_or_lookalike_hooks(self):
+        self.install("beginner", "on")
+        for field, value in (("trustStatus", "modified"), ("source", "user"), ("isManaged", True),
+                             ("pluginId", "x"), ("key", "elsewhere:pre_tool_use:0:0"), ("currentHash", "")):
+            with self.subTest(field=field):
+                host, factory = self.fake_host()
+                dw = host.hooks[0]
+                if field == "trustStatus":
+                    host.state[dw["key"]] = "sha256:earlier"  # trusted once, then changed
+                else:
+                    dw[field] = value
+                with patch.object(cdxdw, "AppServer", factory), redirect_stdout(io.StringIO()):
+                    with self.assertRaises(Refused):
+                        cdxdw.trust_hooks(self.repo, self.director, "fixture-codex")
+                self.assertEqual([m for m, _ in host.calls if m != "hooks/list"], [])
+                self.assertEqual(list(host.config.parent.glob("*.bak")), [])
+        code, out = self.onboard(factory)  # the onboarding path turns that refusal into the tool-gate route
+        self.assertEqual(code, 0, out)
+        self.assertIn("CDX_HOOK_TRUST: FAILED reason=", out)
+        self.assertIn("CDX_ONBOARD: READY gate=tools", out)
+
+    def test_auto_trust_failure_falls_back_to_tool_gates(self):
+        hooks = self.repo / ".codex" / "hooks.json"
+        for method, failure in (("config/batchWrite", cdxdw.RPCError("config/batchWrite", {"code": -32600})),
+                                ("hooks/list", cdxdw.RPCError("hooks/list", {"code": -32601})),
+                                ("initialize", FileNotFoundError("codex"))):
+            with self.subTest(method=method):
+                host, factory = self.fake_host({method: failure})
+                if isinstance(failure, OSError):
+                    factory.return_value.__enter__.side_effect = failure  # the host does not start
+                code, out = self.onboard(factory)
+                self.assertEqual(code, 0, out)
+                self.assertIn("CDX_HOOK_TRUST: FAILED reason=", out)
+                self.assertIn("CDX_HOOK_TRUST: FALLBACK hooks=off", out)
+                self.assertIn("CDX_ONBOARD: READY gate=tools", out)
+                self.assertNotIn("Review hooks", out)
+                self.assertNotIn("REVIEW_REQUIRED", out)
+                self.assertEqual(json.loads((self.director / PROFILE).read_bytes()), {"hooks": False})
+                self.assertNotIn("cdxdw", hooks.read_text(encoding="utf-8"))
+                self.assertIn("CDX_DOCTOR: PASS hooks=off", self.cli("doctor"))
+        self.assertIn("不支援", cdxdw.trust_failure(cdxdw.RPCError("hooks/list", {"code": -32601})))
+
+    def test_no_auto_trust_keeps_the_review_flow(self):
+        host, factory = self.fake_host()
+        before = host.config.read_bytes()
+        code, out = self.onboard(factory, "--no-auto-trust", "--wait", "0")
+        self.assertEqual(code, 3, out)
+        self.assertIn("CDX_ONBOARD: REVIEW_REQUIRED", out)
+        self.assertIn("CDX_ONBOARD: WAITING_FOR_TRUST", out)
+        self.assertNotIn("CDX_HOOK_TRUST", out)
+        self.assertEqual({method for method, _ in host.calls}, {"hooks/list"})
+        self.assertEqual(host.config.read_bytes(), before)
+        self.assertEqual(list(host.config.parent.glob("*.bak")), [])
+        self.assertEqual(json.loads((self.director / PROFILE).read_bytes()), {"hooks": True})
 
 
 if __name__ == "__main__":
