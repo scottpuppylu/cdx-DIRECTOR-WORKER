@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 4.0.1+cdx.16 — 2026-12-05
+
+- 跟上基板 4.0.1（PATCH，公開發版 commit `6ed4b2d`，標籤 `v4.0.1`）：基板 4.0.1 的 `tools/selftest.py`、`tools/container/run_worker.sh`、`tools/container/worker_clone.sh` 逐位元組帶進來，CI 修正還沒發版時暫時加的這三個覆寫拿掉，現在和基板相同。4.0.0+cdx.15 的基板共用測試流程在 GitHub 的 Windows 測試機上失敗（Codex adapter 流程是綠的，本機全過），就是這三檔修好的；修了什麼見 `CHANGELOG-upstream.md` 的 4.0.1 一節：Git Bash 暫存資料夾改用 `cygpath -m "$TEMP"`、container 測試用 `os.path.samefile` 比資料夾、B8g 突變測試只在 PATH 找程式、dns_allow 要 UDP 和 TCP 都綁得到。
+- `BASE_VERSION` 改成 4.0.1；`BASE_SYNC.json` 的 `base_commit` 和 `VARIANT_SYNC.md` 的 `BASE_COMMIT` 改成公開基板標籤 `v4.0.1` 指向的發版 commit `6ed4b2d`；`CHANGELOG-upstream.md` 換成基板 4.0.1 的；`README.md`、`CHANGELOG.md`、`VERSION` 三個覆寫照基板 4.0.1 重審（基板只改了版號、系列表和 CHANGELOG），`base_sha256` 換新。
+- 根目錄 README 系列表改成目前版號：基板 `4.0.1`、cld `4.0.1+cld.4`、dsh `4.0.1+ds.10`、cdx `4.0.1+cdx.16`、agy `4.0.1+agy.9`。
+- 免手動已在 4.0.0+cdx.15 發過，這一版沒有新的改動。
+
+對齊初衷：成品要真的對（初衷 5），測試在 GitHub 自動測試和本機都要真的測到，不放寬比對。
+
+### 升級
+
+- 從 4.0.0+cdx.15 升上來：基板 4.0.1 不用做任何事（見 `CHANGELOG-upstream.md` 的 4.0.1「遷移」）；cdx 也沒有要做的。
+
 ## 4.0.0+cdx.15 — 2026-12-05
 
 - 小白導入不再要使用者自己確認 Hook：`onboard --execute` 經 Codex App Server（`hooks/list`、`config/batchWrite`）自動信任本套件自己裝在本專案 `.codex/hooks.json`、定義和套件一致、狀態是 `untrusted` 的 Hook。寫之前先把使用者層 `config.toml` 備份成 `config.toml.cdxdw-trust-<時間>.bak`，寫完開新的 App Server 再確認，印 `CDX_HOOK_TRUST: TRUSTED n=<數量> backup=<路徑>`。使用者自己的、外掛的、`modified` 的 Hook 一律不動，逐筆印 `CDX_HOOK_TRUST: UNTOUCHED`。
