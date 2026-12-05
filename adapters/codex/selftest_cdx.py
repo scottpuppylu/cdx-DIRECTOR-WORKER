@@ -1,7 +1,9 @@
 """Exercise the Codex boundary in synthetic checkouts; no account or network required."""
 
+import datetime
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,9 +15,12 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cdxdw
 import cdx_hook
+import cdx_lifecycle
 import desktop
+import runtime
 from cdx_review import review_connections
 from cdx_setup import EVENTS, INSTALLED_SKILL, PROFILE, SKILL, doctor_command, hook_handler
+from cdx_usage import quota_snapshot
 from runtime import HERE, ROOT, Refused, git, run, tool
 
 spec = importlib.util.spec_from_file_location("dw_test_fixtures", ROOT / "tools" / "selftest.py")
@@ -48,7 +53,12 @@ class AdapterTest(unittest.TestCase):
         options = ("--hooks", hooks) if hooks else ()
         output = self.cli("install", "--mode", mode, *options, "--execute")
         self.assertIn("CDX_INSTALL: APPLIED", output)
+        self.write_usage(0)
         return output
+
+    def write_usage(self, pct):
+        state = self.director / "usage.json"
+        state.write_text(json.dumps({"rate_limits": {"five_hour": {"used_percentage": pct}}}), encoding="utf-8")
 
     def brief(self, change=lambda text: text):
         (self.director / "BRIEF.md").write_text(change(base.HANDOFF_BRIEF_300), encoding="utf-8")
@@ -85,9 +95,9 @@ class AdapterTest(unittest.TestCase):
         settings.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [user_hook]}]}}), encoding="utf-8")
         exclude = self.repo / ".git" / "info" / "exclude"
         before_exclude = exclude.read_bytes() if exclude.exists() else None
-        self.assertIn("CDX_ONBOARD: READY gate=tools", self.cli("onboard", "--execute", "--codex", "unused"))
+        self.assertIn("CDX_ONBOARD: READY gate=tools", self.cli("onboard", "--hooks", "off", "--execute", "--codex", "unused"))
         initial = agents.read_bytes(), settings.read_bytes()
-        self.cli("onboard", "--execute", "--codex", "unused")
+        self.cli("onboard", "--hooks", "off", "--execute", "--codex", "unused")
         self.assertEqual(initial, (agents.read_bytes(), settings.read_bytes()))
         self.assertTrue(initial[0].startswith(b"# Existing rules\n"))
         self.assertIn(user_hook, json.loads(initial[1])["hooks"]["SessionStart"][0]["hooks"])
@@ -96,7 +106,7 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("strength", config)
         self.assertEqual(json.loads((self.director / "adapters/codex/VARIANT.json").read_bytes()),
                          {"default_strength": "standard", "rules_section": "AGENTS.md"})
-        self.assertFalse((self.director / "tools/hook_guard.py").exists())
+        self.assertTrue((self.director / "tools/hook_guard.py").is_file())
         self.assertTrue((self.director / "tools/setup_project_settings.py").is_file())
         strength = run(sys.executable, "-I", "-B", "-X", "utf8", self.director / "tools/safety_gate.py", "--show")
         self.assertEqual(strength.returncode, 0, strength.stdout + strength.stderr)
@@ -120,7 +130,7 @@ class AdapterTest(unittest.TestCase):
         self.approve()
         state = {name: (self.director / name).read_bytes() for name in ("INDEX.md", "BRIEF.md", "PO_PENDING.md")}
         self.assertIn("hooks=off", self.cli("install", "--execute"))
-        self.assertIn("hooks=on", self.cli("onboard", "--hooks", "on"))
+        self.assertIn("hooks=on", self.cli("onboard"))
         self.assertEqual(json.loads(hooks.read_bytes()), contents)
         with patch.object(cdxdw, "AppServer") as rpc:
             rpc.return_value.__enter__.return_value.call.return_value = self.inventory("trusted")
@@ -144,7 +154,7 @@ class AdapterTest(unittest.TestCase):
         resume = self.director / "RESUME_STATE.md"
         resume.write_text("# Existing resume\n", encoding="utf-8")
         original = pending.read_bytes(), resume.read_bytes()
-        result = self.cli("onboard", "--execute", "--codex", "unused")
+        result = self.cli("onboard", "--hooks", "off", "--execute", "--codex", "unused")
         self.assertIn("CDX_ONBOARD: READY gate=tools", result)
         self.assertNotIn("REVIEW_REQUIRED", result)
         self.assertEqual((pending.read_bytes(), resume.read_bytes()), original)
@@ -177,7 +187,7 @@ class AdapterTest(unittest.TestCase):
         git(self.repo, "add", ".codex/hooks.json")
         self.assertIn("已追蹤", self.cli("onboard", "--hooks", "on", "--execute", expected=2))
         self.assertFalse(self.director.exists())
-        self.assertIn("CDX_ONBOARD: READY gate=tools", self.cli("onboard", "--execute"))
+        self.assertIn("CDX_ONBOARD: READY gate=tools", self.cli("onboard", "--hooks", "off", "--execute"))
         self.assertEqual(hooks.read_bytes(), original)
 
     def test_beginner_migration_leaves_protected_legacy_registration_inert(self):
@@ -185,7 +195,7 @@ class AdapterTest(unittest.TestCase):
         hooks = self.repo / ".codex" / "hooks.json"
         original = hooks.read_bytes()
         with patch("cdx_setup.settings", side_effect=AssertionError("protected workspace path")):
-            self.assertEqual(cdxdw.main(["--repo", str(self.repo), "onboard", "--execute"]), 0)
+            self.assertEqual(cdxdw.main(["--repo", str(self.repo), "onboard", "--hooks", "off", "--execute"]), 0)
         self.assertEqual(hooks.read_bytes(), original)
         self.assertEqual(self.hook(None, {}, kind="SessionStart"), {})
         self.assertEqual(self.hook("Bash", {"command": "git status"}), {})
@@ -219,6 +229,77 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.hook("apply_patch", apply), {})
         self.assertIn("INDEX.md", json.dumps(self.hook(None, {}, kind="SessionStart")))
         self.assertIn("INDEX.md", self.hook(None, {}, kind="PostCompact")["systemMessage"])
+
+    def test_v4_pre_tool_calls_common_role_danger_and_usage_checks(self):
+        self.install()
+        config = self.director / "director_work.json"
+        data = json.loads(config.read_bytes())
+        data["runtime"]["roles"] = {"director_sessions": ["director-test"]}
+        config.write_text(json.dumps(data), encoding="utf-8")
+        change = {"command": "*** Begin Patch\n*** Add File: DIRECTOR/research.md\n+notes\n*** End Patch"}
+        call = dict(self.event("apply_patch", change), session_id="director-test")
+        self.assertIn("DIRECTOR_WRITE_BLOCKED", json.dumps(cdx_hook.respond(call, self.director)))
+        self.assertIn("DANGER_BLOCKED", json.dumps(self.hook("Bash", {"command": "git reset --hard"})))
+        write = ("Set-Content -Path ~/.codex/config.toml -Value fixture" if sys.platform == "win32"
+                 else "touch ~/.codex/config.toml")
+        self.assertIn("CDX_USER_SETTINGS", json.dumps(self.hook("Bash", {"command": write})))
+        self.write_usage(80)
+        self.assertIn("80", self.hook("Bash", {"command": "git status"})["systemMessage"])
+        self.write_usage(85)
+        self.assertDenied(self.hook("Bash", {"command": "pytest -q"}))
+
+    def test_v4_language_stop_prompt_and_rules_records(self):
+        self.install()
+        foreign = "Please review the project status and read the engineering evidence carefully before giving me your response. " * 3
+        call = dict(self.event(None, {}, "Stop"), last_assistant_message=foreign, session_id="language-test")
+        result = cdx_hook.respond(call, self.director)
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("LANG_DRIFT", result["reason"])
+        self.assertIn("systemMessage", cdx_hook.respond(dict(call, stop_hook_active=True), self.director))
+        transcript = self.root / "rollout.jsonl"
+        transcript.write_text(json.dumps({"type": "response_item", "payload": {"type": "message",
+                              "role": "assistant", "content": [{"type": "output_text", "text": foreign}]}}),
+                              encoding="utf-8")
+        prompt = cdx_hook.respond(dict(call, hook_event_name="UserPromptSubmit", transcript_path=str(transcript)),
+                                  self.director)
+        self.assertIn("LANG_DRIFT", prompt["hookSpecificOutput"]["additionalContext"])
+        start = cdx_hook.respond(dict(call, hook_event_name="SubagentStart", agent_id="worker-test"), self.director)
+        self.assertTrue(start["hookSpecificOutput"]["additionalContext"].startswith("LANG: zh-Hant-TW"))
+        config = self.director / "director_work.json"
+        absent = tool("doctor", "--rules-load", "--config", config)
+        self.assertIn("RULES_LOAD: UNKNOWN", absent.stdout)
+        self.cli("rules-loaded", "--session", "language-test", "--agent", "worker-test")
+        verified = tool("doctor", "--rules-load", "--config", config)
+        self.assertIn("RULES_LOAD: OK", verified.stdout)
+        cdx_hook.respond(dict(call, hook_event_name="SubagentStart", agent_id="unread-test"), self.director)
+        missing = tool("doctor", "--rules-load", "--config", config)
+        self.assertIn("RULES_LOAD: MISSING", missing.stdout)
+
+    def test_v4_stop_checks_unfinished_work_and_missing_output(self):
+        self.install()
+        resume = self.director / "RESUME_STATE.md"
+        resume.write_text("## TODO\n- [ ] 尚有一項可做的工作\n", encoding="utf-8")
+        call = dict(self.event(None, {}, "Stop"), last_assistant_message="先暫停這個工作。", session_id="stop-test")
+        self.assertIn("N16", cdx_hook.respond(call, self.director)["reason"])
+        self.assertIn("REMIND", cdx_hook.respond(dict(call, stop_hook_active=True), self.director)["systemMessage"])
+        resume.write_text("## TODO\n- [x] 完成\n", encoding="utf-8")
+        self.assertIn("N13", cdx_hook.respond(dict(call, last_assistant_message="完成了。"), self.director)["reason"])
+
+    def test_v4_quota_uses_durations_and_falls_back_when_host_is_unavailable(self):
+        row = {"rateLimits": {"primary": {"windowDurationMins": 10080, "usedPercent": 84,
+                                          "resetsAt": 2000000100},
+                             "secondary": {"windowDurationMins": 300, "usedPercent": 26,
+                                            "resetsAt": None}}}
+        self.assertEqual(quota_snapshot(row), {"rate_limits": {
+            "seven_day": {"used_percentage": 84, "resets_at": 2000000100},
+            "five_hour": {"used_percentage": 26}}})
+        other = dict(row["rateLimits"], limitId="other")
+        self.assertEqual(quota_snapshot({"rateLimits": other}), {"rate_limits": {}})
+        self.assertEqual(quota_snapshot({"rateLimits": other, "rateLimitsByLimitId": {"codex": row["rateLimits"]}}),
+                         quota_snapshot(row))
+        self.install()
+        self.assertIn("RESET_AT: UNKNOWN window=5h", self.cli("quota", "--codex", "unused", "--wake"))
+        self.assertIn("poll=30m", (self.director / "RESUME_STATE.md").read_text(encoding="utf-8"))
 
     def test_hook_allows_only_the_exact_installed_live_doctor_before_approval(self):
         self.install()
@@ -395,6 +476,296 @@ class AdapterTest(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "未證實唯讀沙箱"):
             cdxdw.review_sandbox(host, self.repo)
 
+    def mutant(self, name, swaps):
+        """A copy of an adapter module with one check taken out (mutation test, as tools/selftest.py does it):
+        each anchor must occur exactly once, so a moved anchor fails instead of testing nothing."""
+        path = HERE / f"{name}.py"
+        source = path.read_text(encoding="utf-8")
+        for old, new in swaps:
+            self.assertEqual(source.count(old), 1, f"mutation anchor in {name}.py: {old!r}")
+            source = source.replace(old, new)
+        module = type(sys)(f"mutant_{name}")
+        module.__file__ = str(path)
+        exec(compile(source, str(path), "exec"), module.__dict__)
+        return module
+
+    def set_roles(self, **roles):
+        config = self.director / "director_work.json"
+        data = json.loads(config.read_bytes())
+        data["runtime"]["roles"] = roles
+        config.write_text(json.dumps(data), encoding="utf-8")
+
+    @staticmethod
+    def patch_text(*paths):
+        return "*** Begin Patch\n" + "".join(f"*** Add File: {path}\n+fixture\n" for path in paths) + "*** End Patch"
+
+    def test_director_patch_is_checked_per_path_against_director_may_write(self):
+        # P1-3: apply_patch carries no path field; each patch path goes to hook_guard as its own call with `path`.
+        self.install()
+        self.approve()
+        self.set_roles(director_sessions=["director-test"], director_may_write=["**/DIRECTOR/**"])
+
+        def call(*paths):
+            return dict(self.event("apply_patch", {"command": self.patch_text(*paths)}), session_id="director-test")
+
+        state, product = call("DIRECTOR/RESUME_STATE.md"), call("product.md")
+        mixed = call("DIRECTOR/RESUME_STATE.md", "product.md")
+        moved = dict(call(), tool_input={"command": "*** Begin Patch\n*** Update File: DIRECTOR/RESUME_STATE.md\n"
+                                                    "*** Move to: product.md\n*** End Patch"})
+        self.assertEqual(cdx_hook.respond(state, self.director), {})
+        for blocked in (product, mixed, moved):
+            reply = json.dumps(cdx_hook.respond(blocked, self.director), ensure_ascii=False)
+            self.assertIn("DIRECTOR_WRITE_BLOCKED", reply)
+            self.assertIn("product.md", reply)
+        worker = dict(mixed, session_id="worker-test")
+        self.assertEqual(cdx_hook.respond(worker, self.director), {})
+        whole = self.mutant("cdx_lifecycle", [(
+            '    return [dict(call, tool_input={"path": path}) for path in targets] or [call]', "    return [call]")])
+        first = self.mutant("cdx_lifecycle", [("    for each in guard_calls(call, director):",
+                                               "    for each in guard_calls(call, director)[:1]:")])
+        with patch.object(cdx_hook, "pre_tool", whole.pre_tool):
+            self.assertIn("DIRECTOR_WRITE_BLOCKED", json.dumps(cdx_hook.respond(state, self.director)))
+        with patch.object(cdx_hook, "pre_tool", first.pre_tool):
+            self.assertEqual(cdx_hook.respond(mixed, self.director), {})
+
+    def test_hook_timeout_covers_the_worst_case_of_its_inner_timeouts(self):
+        # P2-1: every subprocess is assumed to use its whole timeout; one hook run must still end inside the
+        # host's limit with at least 10 s to spare for Python start-up.
+        self.install()
+        self.approve()
+        limit = hook_handler(self.director, "PreToolUse")["timeout"]
+        self.assertEqual({hook_handler(self.director, event)["timeout"] for event in EVENTS}, {limit})
+        clock = [0.0]
+        real = runtime.run
+
+        def worst(*args, timeout=45, **options):
+            result = real(*args, timeout=timeout, **options)
+            clock[0] += timeout
+            return result
+
+        stop = dict(self.event(None, {}, "Stop"), last_assistant_message="完成了。", session_id="timeout-test")
+        calls = [self.event("Bash", {"command": "pytest -q"}), self.event("Read", {"file_path": "product.txt"}),
+                 self.event("apply_patch", {"command": self.patch_text("a.md", "b.md")}),
+                 self.event("apply_patch", {"command": self.patch_text("a.md", "b.md", "c.md", "d.md")}),
+                 stop, dict(stop, hook_event_name="SessionStart"), dict(stop, hook_event_name="UserPromptSubmit")]
+
+        def spent(module):
+            used = []
+            with patch.object(runtime, "run", worst), patch.object(module, "monotonic", lambda: clock[0]), \
+                    patch.object(cdx_hook, "pre_tool", module.pre_tool):
+                for call in calls:
+                    clock[0] = 0.0
+                    try:
+                        cdx_hook.respond(call, self.director)
+                    except Refused:
+                        pass
+                    used.append(clock[0])
+            return used
+
+        used = spent(cdx_lifecycle)
+        self.assertGreaterEqual(max(used), 19, used)
+        self.assertLessEqual(max(used) + 10, limit, used)
+        unbounded = self.mutant("cdx_lifecycle", [("        if left <= 0:", "        if False:"),
+                                                  ("timeout=min(STEP_TIMEOUT, left))", "timeout=GUARD_BUDGET)")])
+        self.assertGreater(max(spent(unbounded)) + 10, limit)
+
+    def test_reading_tools_keep_hook_guard_and_skip_usage_and_spec(self):
+        self.install()
+        self.write_usage(85)
+        seen = []
+
+        def spy_on(module):
+            real = module.common_check
+
+            def spy(name, *args, **options):
+                seen.append(name)
+                return real(name, *args, **options)
+            return patch.object(module, "common_check", spy)
+
+        reads = (("Read", {"file_path": "product.txt"}), ("view_image", {"path": "product.txt"}))
+        with spy_on(cdx_lifecycle), patch.object(cdx_hook, "specification") as gate:
+            for name, arg in reads:
+                seen.clear()
+                self.assertEqual(cdx_hook.respond(self.event(name, arg), self.director), {})
+                self.assertEqual(seen, ["hook_guard"])
+            gate.assert_not_called()
+            seen.clear()
+            cdx_hook.respond(self.event("Bash", {"command": "git status"}), self.director)
+            self.assertEqual(seen, ["hook_guard", "usage_line"])
+        self.assertDenied(self.hook("mcp__files__read_file", {"path": "product.txt"}))
+        skipped = self.mutant("cdx_lifecycle", [(
+            "    for each in guard_calls(call, director):",
+            "    for each in ([] if call.get('tool_name') in READ_TOOLS else guard_calls(call, director)):")])
+        with spy_on(skipped), patch.object(cdx_hook, "pre_tool", skipped.pre_tool):
+            seen.clear()
+            cdx_hook.respond(self.event(*reads[0]), self.director)
+            self.assertNotIn("hook_guard", seen)
+
+    def test_rules_loaded_refuses_when_the_record_is_not_written(self):
+        # P2-2: the base recorder exits 0 with a WARN; the manual command must not print RECORDED then.
+        self.install()
+        config = json.loads((self.director / "director_work.json").read_bytes())
+        target = self.director / config["runtime"]["rules_load"]["log"]
+        if target.exists():
+            target.unlink()
+        target.mkdir(parents=True)
+        output = self.cli("rules-loaded", "--session", "unwritten-test", expected=2)
+        self.assertIn("RULES_LOAD_RECORD not written", output)
+        self.assertNotIn("CDX_RULES: RECORDED", output)
+        lenient = self.mutant("cdx_lifecycle", [('    if strict and "RULES_LOAD_RECORD not written"',
+                                                 '    if False and "RULES_LOAD_RECORD not written"')])
+        with patch.object(cdxdw, "record_rules", lenient.record_rules):
+            self.assertEqual(cdxdw.main(["--repo", str(self.repo), "rules-loaded", "--session", "unwritten-test"]), 0)
+
+    def test_operator_only_reads_the_command_not_quoted_text(self):
+        # P2-6: only the program, its subcommand, a `run` script and its flags count.
+        self.install()
+        self.approve()
+        allowed = ('git commit -m "release notes"', 'git commit -m "push the --hard case"',
+                   'python tools/report.py --title "deploy plan"')
+        for command in allowed:
+            with self.subTest(command=command):
+                self.assertEqual(self.hook("Bash", {"command": command}), {})
+        for command in ("git -C . push origin topic", "npm publish", "npm run deploy", "Remove-Item notes.txt",
+                        "git -c core.pager=cat tag v1", "git push --force-with-lease",
+                        "python tools/spec_gate.py approve --brief DIRECTOR/BRIEF.md", "git tag v1"):
+            with self.subTest(command=command):
+                self.assertDenied(self.hook("Bash", {"command": command}))
+        wide = self.mutant("cdx_hook", [(
+            "        if not words or operator_only(words):",
+            "        if not words or re.search(r'(?i)\\b(?:push|publish|deploy|release|clean|stash|rm|del)\\b', command):")])
+        self.assertDenied(wide.check_tool(self.event("Bash", {"command": allowed[0]}), self.director, self.repo))
+
+    def test_git_read_forms_follow_the_base_reading(self):
+        # cdx.14 (總監 1205 item 1): a git stash / tag / config / clean form the base hook_guard reads as not changing
+        # the repository (B9a git_change) is not operator-only; every write form still goes to the operator.
+        self.install()
+        self.approve()
+        reads = ("git stash list", "git stash show -p", "git tag", "git tag -l fixture*", "git tag --contains HEAD",
+                 "git -C . config --get user.name", "git config --list", "git config user.name", "git clean -n")
+        writes = ("git stash", "git stash push -m fixture", "git stash pop", "git stash drop", "git tag v1",
+                  "git tag -d v1", "git config user.name fixture", "git config --unset user.name",
+                  "git config set user.name fixture", "git clean -fd", "git push --dry-run origin topic")
+        for command in reads:
+            with self.subTest(command=command):
+                self.assertEqual(self.hook("Bash", {"command": command}), {})
+        for command in writes:
+            with self.subTest(command=command):
+                self.assertDenied(self.hook("Bash", {"command": command}))
+        dropped = self.mutant("cdx_hook", [('        if not (head == "git" and git_reads(words)):', "        if True:")])
+        self.assertDenied(dropped.check_tool(self.event("Bash", {"command": reads[0]}), self.director, self.repo))
+        loose = self.mutant("cdx_hook", [("    return sub in GIT_READ_FORMS and not guard.git_change(sub, args)",
+                                          "    return sub in GIT_READ_FORMS")])
+        self.assertEqual(loose.check_tool(self.event("Bash", {"command": writes[1]}), self.director, self.repo), {})
+
+    def codex_rollout(self, now):
+        """A synthetic Codex rollout in the field structure of local rollout files (no real content): an older turn,
+        then this turn (task_started 120 s ago) with real tool output and the assistant's own text."""
+        def entry(seconds, kind, **payload):
+            stamp = (now + datetime.timedelta(seconds=seconds)).isoformat(timespec="milliseconds")
+            return {"timestamp": stamp.replace("+00:00", "Z"), "type": kind, "payload": payload, "ordinal": 0}
+        text = {"invented": "fixture invented line 0471", "ran": "fixture command line 0472",
+                "called": "fixture argument line 0473", "exec": "fixture exec line 0474",
+                "function": "fixture function line 0475", "mcp": "fixture mcp line 0476"}
+        rows = [
+            entry(-900, "event_msg", type="task_started", turn_id="turn-old"),
+            entry(-899, "response_item", type="message", role="user", content=[{"type": "input_text", "text": "舊需求"}]),
+            entry(-120, "event_msg", type="task_started", turn_id="turn-now"),
+            entry(-119, "turn_context", turn_id="turn-now", cwd=str(self.repo)),
+            entry(-118, "response_item", type="message", role="developer",
+                  content=[{"type": "input_text", "text": text["invented"]}]),
+            entry(-117, "response_item", type="message", role="user", content=[{"type": "input_text", "text": "這輪需求"}]),
+            entry(-100, "response_item", type="custom_tool_call", name="exec", call_id="c1", input="echo " + text["called"]),
+            entry(-99, "response_item", type="function_call", name="exec", call_id="c2",
+                  arguments=json.dumps({"cmd": text["called"]})),
+            entry(-90, "response_item", type="custom_tool_call_output", call_id="c1",
+                  output=[{"type": "input_text", "text": text["exec"]}]),
+            entry(-80, "response_item", type="function_call_output", call_id="c2", output=text["function"]),
+            entry(-70, "event_msg", type="item_completed", turn_id="turn-now",
+                  item={"type": "CommandExecution", "aggregated_output": text["ran"], "command": ["echo"], "exit_code": 0,
+                        "status": "completed"}),
+            entry(-65, "event_msg", type="item_completed", turn_id="turn-now",
+                  item={"type": "McpToolCall", "arguments": {"q": text["called"]},
+                        "result": {"content": [{"type": "text", "text": text["mcp"]}], "isError": False}}),
+            entry(-60, "response_item", type="reasoning", summary=[{"type": "summary_text", "text": text["invented"]}]),
+            entry(-50, "response_item", type="message", role="assistant", phase="commentary",
+                  content=[{"type": "output_text", "text": "```\n" + text["invented"] + "\n```"}]),
+            entry(-45, "response_item", type="agent_message", author="worker", recipient="main",
+                  content=[{"type": "input_text", "text": text["invented"]}]),
+            entry(-40, "event_msg", type="item_completed", turn_id="turn-now",
+                  item={"type": "AgentMessage", "phase": "final_answer", "content": [{"type": "Text", "text": text["invented"]}]}),
+        ]
+        path = self.root / "rollout-fixture.jsonl"
+        path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        return path, text
+
+    def test_n13_reads_codex_rollout_turn_start_and_tool_output(self):
+        # cdx.14 (總監 1205 item 2): stop_gate gets the Codex rollout as rows it reads. This turn starts at its
+        # task_started; only real tool output (function / custom tool output, command, MCP and file-change results)
+        # is seen output; the assistant's text, reasoning, tool input and developer / agent messages never are.
+        self.install()
+        (self.director / "RESUME_STATE.md").write_text("## TODO\n- [x] 完成\n", encoding="utf-8")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        path, text = self.codex_rollout(now)
+        rows = cdx_lifecycle.codex_stop_transcript(str(path), "turn-now")
+        self.assertEqual(rows[0]["timestamp"], (now - datetime.timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(rows[0]["message"], {"role": "user", "content": ""})
+        seen = json.dumps(rows[1:], ensure_ascii=False)
+        for key in ("ran", "exec", "function", "mcp"):
+            self.assertIn(text[key], seen)
+        for key in ("invented", "called"):
+            self.assertNotIn(text[key], seen)
+        self.assertIsNone(cdx_lifecycle.codex_stop_transcript(str(self.root / "missing.jsonl")))
+        call = dict(self.event(None, {}, "Stop"), session_id="codex-n13", transcript_path=str(path), turn_id="turn-now")
+
+        def closing(body):
+            return dict(call, last_assistant_message="完成了。結果如下：\n```\n" + body + "\n```\n")
+        for key in ("invented", "called"):
+            with self.subTest(fake=key):
+                self.assertIn("N13", cdx_hook.respond(closing(text[key]), self.director).get("reason", ""))
+        for key in ("ran", "exec", "function", "mcp"):
+            with self.subTest(real=key):
+                self.assertNotIn("decision", cdx_hook.respond(closing(text[key]), self.director))
+        report = self.director / "codex-fixture-report.md"
+        report.write_text("fixture\n", encoding="utf-8")
+        named = dict(call, last_assistant_message="完成了。結果在 codex-fixture-report.md 。")
+        os.utime(report, (now.timestamp() - 600,) * 2)  # after the old turn, before this turn's task_started
+        self.assertIn("N13", cdx_hook.respond(named, self.director).get("reason", ""))
+        os.utime(report, (now.timestamp() - 60,) * 2)
+        self.assertNotIn("decision", cdx_hook.respond(named, self.director))
+        os.utime(report, (now.timestamp() - 600,) * 2)
+        # mutations: no conversion (raw rollout to stop_gate), assistant messages counted, turn start dropped
+        raw = self.mutant("cdx_lifecycle", [(
+            '    rows = codex_stop_transcript(transcript, call.get("turn_id")) if isinstance(transcript, str) and '
+            'transcript else None', "    rows = None")])
+        self.assertEqual(raw.stopping(closing(text["invented"]), self.director)[0], "")
+        chatty = self.mutant("cdx_lifecycle", [
+            ('        elif kind[0] == "response_item" and kind[1] in TOOL_OUTPUTS:',
+             '        elif kind[0] == "response_item" and kind[1] in TOOL_OUTPUTS | {"message"}:'),
+            ('            text = tool_text(item.get("output"))',
+             '            text = tool_text(item.get("output") or item.get("content"))')])
+        self.assertEqual(chatty.stopping(closing(text["invented"]), self.director)[0], "")
+        startless = self.mutant("cdx_lifecycle", [("    if stamp:", "    if False:")])
+        self.assertEqual(startless.stopping(named, self.director)[0], "")
+        # fallback when Codex gives no transcript path: stop_gate's own window, and any ``` block counts
+        bare = {key: value for key, value in closing(text["invented"]).items() if key != "transcript_path"}
+        self.assertNotIn("decision", cdx_hook.respond(bare, self.director))
+
+    def test_patch_paths_are_relative_to_the_hook_cwd(self):
+        # P2-6: a relative apply_patch path is taken from the hook's cwd; the checkout root only without one.
+        self.install()
+        notes = {"command": self.patch_text("research.md")}
+        inside = dict(self.event("apply_patch", notes), cwd=str(self.director))
+        self.assertEqual(cdx_hook.respond(inside, self.director), {})
+        for product in (dict(inside, cwd=str(self.repo)), {"tool_name": "apply_patch", "tool_input": notes}):
+            with self.assertRaisesRegex(Refused, "規格關卡"):  # a product file before approval
+                cdx_hook.check_tool(product, self.director, self.repo)
+        rooted = self.mutant("cdx_lifecycle", [('    origin = Path(call.get("cwd") or fallback)',
+                                                "    origin = Path(fallback)")])
+        with patch.object(cdx_hook, "patch_targets", rooted.patch_targets):
+            with self.assertRaisesRegex(Refused, "規格關卡"):
+                cdx_hook.respond(inside, self.director)
+
     def inventory(self, status):
         hooks = []
         for event, matcher in EVENTS.items():
@@ -402,7 +773,7 @@ class AdapterTest(unittest.TestCase):
             hooks.append({"statusMessage": handler["statusMessage"], "eventName": event[0].lower() + event[1:],
                           "sourcePath": str(self.repo / ".codex" / "hooks.json"), "trustStatus": status,
                           "enabled": True, "command": handler["command"], "matcher": matcher,
-                          "handlerType": "command", "async": False, "timeoutSec": 12})
+                          "handlerType": "command", "async": False, "timeoutSec": handler["timeout"]})
         return {"data": [{"cwd": str(self.repo), "hooks": hooks}]}
 
     def test_live_doctor_validates_source_command_and_enabled_status(self):

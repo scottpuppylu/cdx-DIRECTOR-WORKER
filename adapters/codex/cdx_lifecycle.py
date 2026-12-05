@@ -1,0 +1,248 @@
+"""Translate Codex lifecycle events into the common DW runtime checks."""
+
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from time import monotonic
+
+from cdx_setup import director_config, language_settings
+from runtime import Refused, require, tool
+
+PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Delete File|Update File|Move to): (.+)$", re.M)
+PATCH_TOOLS = ("apply_patch", "Edit", "Write")
+PATH_FIELDS = ("file_path", "notebook_path", "path")
+# Reading tools skip the specification gate and the usage line; the base hook_guard still runs for them.
+# MCP tools (mcp__...) are not listed: the hook cannot tell whether one writes, so they stay refused.
+READ_TOOLS = {"Read", "Glob", "Grep", "WebSearch", "WebFetch", "update_plan", "view_image", "web_search",
+              "request_user_input", "request_user_input_async"}
+STEP_TIMEOUT = 5   # one base check: hook_guard (per patch path), usage_line, stop_gate, lang_check, spec_gate
+GUARD_BUDGET = 10  # every hook_guard call of one tool call together (one per patch path)
+STOP_TAIL = 8 << 20  # the base stop_gate reads the last 8 MiB of a transcript as well
+# 4.0.0 cdx.14 (N13): the parts of a Codex rollout that hold real tool output, taken from the field structure of local
+# rollout files (~/.codex/sessions). response_item payloads: function_call_output / custom_tool_call_output (`output`:
+# text, or a list of {type, text} parts). event_msg item_completed items: CommandExecution `aggregated_output`,
+# McpToolCall `result`, FileChange `stdout` / `stderr`. Assistant messages, reasoning, agent messages and the tool call
+# itself (its arguments / input are written by the assistant) are never output.
+TOOL_OUTPUTS = {"function_call_output", "custom_tool_call_output"}
+ITEM_OUTPUTS = {"CommandExecution": ("aggregated_output",), "McpToolCall": ("result",),
+                "FileChange": ("stdout", "stderr")}
+CODEX_KINDS = {"response_item", "event_msg", "turn_context", "session_meta"}
+STAMP = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)?")
+
+
+def patch_targets(call, fallback):
+    """The paths of an apply_patch body; a relative one is taken from the hook's cwd, else from fallback."""
+    data = call.get("tool_input")
+    patch = data.get("command") if isinstance(data, dict) else None
+    names = PATCH_PATH.findall(patch) if isinstance(patch, str) else []
+    origin = Path(call.get("cwd") or fallback)
+    return [origin / name for name in names]
+
+
+def guard_calls(call, director):
+    """A patch has no path field: one call per patch path, each with `path`, so hook_guard can apply
+    director_may_write (DW6) and the user-settings paths. Any other call goes through unchanged."""
+    data = call.get("tool_input")
+    if (call.get("tool_name") not in PATCH_TOOLS or not isinstance(data, dict)
+            or any(isinstance(data.get(field), str) for field in PATH_FIELDS)):
+        return [call]
+    targets = dict.fromkeys(str(path) for path in patch_targets(call, director.parent))
+    return [dict(call, tool_input={"path": path}) for path in targets] or [call]
+
+
+def common_check(name, args, call, director, timeout=STEP_TIMEOUT):
+    result = tool(name, *args, "--config", director / "director_work.json",
+                  cwd=call.get("cwd") or director.parent, timeout=timeout,
+                  input_text=json.dumps(call, ensure_ascii=False))
+    if result.returncode not in (0, 2):
+        raise Refused(f"{name} 未回覆有效的檢查結果")
+    if result.returncode == 2:
+        if not result.stderr.strip():
+            raise Refused(f"{name} 未提供拒絕原因")
+        return result.stderr.strip(), ""
+    return "", result.stdout.strip()
+
+
+def pre_tool(call, director):
+    if os.name == "nt" and call.get("tool_name") == "Bash":
+        # Codex calls the shell tool Bash even when the Windows host uses PowerShell.
+        data = call.get("tool_input")
+        if isinstance(data, dict) and not str(data.get("shell", "")).lower().endswith(("bash", "bash.exe")):
+            call = dict(call, tool_name="PowerShell")
+    notes = []
+    deadline = monotonic() + GUARD_BUDGET
+    for each in guard_calls(call, director):
+        left = deadline - monotonic()
+        if left <= 0:
+            raise Refused("呼叫前檢查逾時，先停下這個動作")
+        blocked, note = common_check("hook_guard", ("--hook", "pre-tool"), each, director,
+                                     timeout=min(STEP_TIMEOUT, left))
+        if blocked:
+            return blocked, ""
+        if note and note not in notes:
+            notes.append(note)
+    if call.get("tool_name") not in READ_TOOLS:
+        blocked, note = common_check("usage_line", ("--hook", "pre-tool"), call, director)
+        if blocked:
+            return blocked, ""
+        if note:
+            notes.append(note)
+    return "", "\n".join(notes)
+
+
+def codex_transcript(path):
+    """Return a short normalized transcript for the base language checker."""
+    rows = []
+    try:
+        with Path(path).open("rb") as source:
+            source.seek(max(0, os.fstat(source.fileno()).st_size - 2_000_000))
+            tail = source.read(2_000_000)
+    except (OSError, ValueError, TypeError):
+        return rows
+    for line in tail.decode("utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        item = event.get("payload")
+        if event.get("type") == "response_item" and isinstance(item, dict):
+            role, content = item.get("role"), item.get("content")
+            if item.get("type") != "message" or role not in ("assistant", "user") or item.get("phase") == "commentary":
+                continue
+            if isinstance(content, list):
+                content = [dict(part, type="text") for part in content if isinstance(part, dict)
+                           and part.get("type") in ("input_text", "output_text", "text")]
+            rows.append({"role": role, "content": content})
+        elif event.get("role") in ("assistant", "user"):
+            rows.append(event)
+    return rows
+
+
+def tool_text(value):
+    """The text of one tool output: a string, the strings of a part list or an MCP result (`type` names skipped)."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(filter(None, (tool_text(part) for part in value)))
+    if isinstance(value, dict):
+        return "\n".join(filter(None, (tool_text(part) for key, part in value.items() if key != "type")))
+    return ""
+
+
+def codex_stop_transcript(path, turn=None):
+    """4.0.0 cdx.14 (N13): the Codex rollout at PATH as rows the base stop_gate reads (the Claude Code form), or None
+    when PATH is unreadable or holds no Codex entry. One row marks the start of this turn: the event_msg task_started of
+    TURN (the hook's turn_id, when Codex gives one), else the last task_started, else the last user message. Every
+    other row is one real tool output (TOOL_OUTPUTS, ITEM_OUTPUTS) as a tool_result; nothing the assistant wrote."""
+    try:
+        with Path(path).open("rb") as source:
+            source.seek(max(0, os.fstat(source.fileno()).st_size - STOP_TAIL))
+            tail = source.read(STOP_TAIL)
+    except (OSError, ValueError, TypeError):
+        return None
+    rows, codex, matched, started, prompt = [], False, None, None, None
+    for line in tail.decode("utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") not in CODEX_KINDS:
+            continue
+        codex = True
+        item = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        kind, text = (event["type"], item.get("type")), ""
+        if kind == ("event_msg", "task_started"):
+            started = event.get("timestamp")
+            if turn and item.get("turn_id") == turn:
+                matched = started
+        elif kind == ("response_item", "message") and item.get("role") == "user":
+            prompt = event.get("timestamp")
+        elif kind[0] == "response_item" and kind[1] in TOOL_OUTPUTS:
+            text = tool_text(item.get("output"))
+        elif kind == ("event_msg", "item_completed") and isinstance(item.get("item"), dict):
+            done = item["item"]
+            fields = ITEM_OUTPUTS.get(done.get("type"), ())
+            text = "\n".join(filter(None, (tool_text(done.get(field)) for field in fields)))
+        if text.strip():
+            rows.append({"type": "user", "message": {"role": "user",
+                                                     "content": [{"type": "tool_result", "content": text}]}})
+    if not codex:
+        return None
+    stamp = STAMP.fullmatch(str(matched or started or prompt or ""))
+    if stamp:
+        rows.insert(0, {"type": "user", "timestamp": stamp.group(1) + (stamp.group(2) or "Z"),
+                        "message": {"role": "user", "content": ""}})
+    return rows
+
+
+def stop_check(call, director):
+    """stop_gate on the Stop call; a Codex rollout is first turned into rows it reads (codex_stop_transcript). Without a
+    transcript path, or with one that is not a Codex rollout, the call goes through unchanged: stop_gate then counts a
+    file written in the last output_fresh_s seconds and any ``` block (its own fallback)."""
+    transcript = call.get("transcript_path")
+    rows = codex_stop_transcript(transcript, call.get("turn_id")) if isinstance(transcript, str) and transcript else None
+    if rows is None:
+        return common_check("stop_gate", ("--hook", "stop"), call, director)
+    with tempfile.TemporaryDirectory(prefix="cdxdw-stop-") as scratch:
+        normalized = Path(scratch) / "transcript.jsonl"
+        normalized.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        return common_check("stop_gate", ("--hook", "stop"), dict(call, transcript_path=str(normalized)), director)
+
+
+def language(call, director, phase):
+    args = ("--hook", phase)
+    if phase == "stop":
+        args += ("--state", director / ".dw_state" / "codex-language.json")
+    transcript = call.get("transcript_path")
+    needs_transcript = phase == "prompt" or not call.get("last_assistant_message")
+    if isinstance(transcript, str) and transcript and needs_transcript:
+        with tempfile.TemporaryDirectory(prefix="cdxdw-language-") as scratch:
+            normalized = Path(scratch) / "transcript.jsonl"
+            rows = codex_transcript(transcript)
+            normalized.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            return common_check("lang_check", args, dict(call, transcript_path=str(normalized)), director)[1]
+    return common_check("lang_check", args, call, director)[1]
+
+
+def stopping(call, director):
+    blocked, note = stop_check(call, director)
+    note = "\n".join(line for line in note.splitlines() if not line.startswith("STOP_GATE: PASS"))
+    output = language(call, director, "stop")
+    result = json.loads(output) if output else {}
+    if result.get("decision") == "block":
+        blocked = "\n".join(filter(None, (blocked, result["reason"])))
+    reminder = "\n".join(filter(None, (note, result.get("systemMessage"))))
+    return blocked, reminder
+
+
+def language_line(director):
+    return "LANG: " + language_settings(director_config(director) or {})["user"]
+
+
+def record_rules(director, session, agent=None, *, read=False, strict=False):
+    """Keep observed sessions separate from an explicit file-read record. The base recorder never fails a hook (exit 0
+    and a WARN when the log cannot be written); strict (the manual rules-loaded command) refuses on that WARN."""
+    if not isinstance(session, str) or not session:
+        raise Refused("需要真實 Codex session ID")
+    config = director_config(director) or {}
+    runtime = config.get("runtime") or {}
+    settings = runtime.get("rules_load") or {}
+    fields = settings.get("fields") or {}
+    key = "log" if read else "sessions_log"
+    target = settings.get(key)
+    if not target:
+        return False
+    row = {fields.get("session", "session_id"): session}
+    if isinstance(agent, str) and agent:
+        row[fields.get("agent", "agent_id")] = agent
+    if read:
+        row[fields.get("file", "file_path")] = "AGENTS.md"
+    result = tool("doctor", "--rules-load-record", director / target, timeout=STEP_TIMEOUT, input_text=json.dumps(row))
+    require(result, "規則載入紀錄")
+    if strict and "RULES_LOAD_RECORD not written" in (result.stderr or ""):
+        raise Refused(f"規則載入紀錄沒有寫入：{result.stderr.strip()[-600:]}")
+    return True

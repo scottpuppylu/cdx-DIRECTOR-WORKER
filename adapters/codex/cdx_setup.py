@@ -6,17 +6,22 @@ from pathlib import Path
 import shlex
 import sys
 
-from runtime import HERE, ROOT, Refused, base_common, git, require, run, tool
+from runtime import HERE, ROOT, Refused, base_common, base_module, git, require, run, tool
 
 
-EVENTS = {"PreToolUse": ".*", "SessionStart": "^(startup|resume|clear|compact|fork)$", "PostCompact": "^(manual|auto)$"}
+EVENTS = {"PreToolUse": ".*", "SessionStart": "^(startup|resume|clear|compact|fork)$",
+          "PostCompact": "^(manual|auto)$", "SubagentStart": ".*", "UserPromptSubmit": None, "Stop": None}
 BEGIN = "<!-- cdxdw:begin -->"
 END = "<!-- cdxdw:end -->"
 PROFILE = "adapters/codex/SETUP.json"
 SKILL = "skills/cdx-resume/SKILL.md"
 INSTALLED_SKILL = ".agents/" + SKILL
+# The host's limit for one hook run. It must stay above the worst case of the timeouts inside one run (PreToolUse:
+# checkout 2 + primary 2 + hook_guard 10 + usage_line 5 + spec_gate 5 = 24 s; Stop: 2 + 2 + 5 + 5 = 14 s), with room
+# for Python start-up; selftest_cdx locks this.
+HOOK_TIMEOUT = 40
 ADAPTER_FILES = (SKILL, "artifacts.py", "cdx_usage.py", "runtime.py", "cdxdw.py", "cdx_setup.py", "cdx_hook.py", "cdx_rpc.py", "cdx_review.py",
-                 "desktop.py", "BASE_SYNC.json", "VARIANT.json")
+                 "desktop.py", "cdx_lifecycle.py", "BASE_SYNC.json", "VARIANT.json")
 
 
 def path_at(root, *parts):
@@ -50,7 +55,7 @@ def hook_handler(director, event):
     if os.name == "nt" and any(any(c in arg for c in "\r\n`") for arg in argv):
         raise Refused("Hook 路徑含控制字元")
     return {"type": "command", "command": shell_command(argv), "commandWindows": "& " + windows_quote(argv),
-            "statusMessage": f"cdxdw {event}", "timeout": 12}
+            "statusMessage": f"cdxdw {event}", "timeout": HOOK_TIMEOUT}
 
 
 def managed_hook(item, event, suffixes):
@@ -97,7 +102,10 @@ def settings(work, director, enabled=True):
             elif handlers:
                 retained.append(dict(group, hooks=handlers))
         if enabled:
-            retained.append({"matcher": matcher, "hooks": [hook_handler(director, event)]})
+            group = {"hooks": [hook_handler(director, event)]}
+            if matcher is not None:
+                group["matcher"] = matcher
+            retained.append(group)
         if retained != groups:
             changed = True
             if retained:
@@ -117,16 +125,14 @@ def director_config(director):
     return value
 
 
-def hooks_enabled(director, default=None):
+def hooks_enabled(director):
     profile = path_at(director, PROFILE)
     if profile.is_file():
         value = json.loads(profile.read_text(encoding="utf-8-sig"))
         if not isinstance(value, dict) or type(value.get("hooks")) is not bool:
             raise Refused("Codex 安裝設定中的 hooks 值不正確")
         return value["hooks"]
-    if default is not None:
-        return default
-    return (director_config(director) or {}).get("mode") != "beginner"
+    return True
 
 
 def skill_plan(work):
@@ -191,7 +197,19 @@ def read_existing(path):
     return path.read_bytes() if path.is_file() else b""
 
 
-def project_agents(repo):
+def language_settings(config):
+    base = base_module("lang_check")
+    settings, problems = base.settings_from(config)
+    if settings is None and not problems:
+        settings, problems = base.settings_from({"language": {}})
+    if problems:
+        raise Refused("專案語言設定有誤：" + "，".join(problems))
+    if any("\n" in settings[key] or "\r" in settings[key] for key in ("user", "label")):
+        raise Refused("語言設定必須在同一行")
+    return settings
+
+
+def project_agents(repo, language):
     path = path_at(repo, "AGENTS.md")
     original = read_existing(path)
     variant = json.loads((HERE / "VARIANT.json").read_text(encoding="utf-8"))
@@ -199,7 +217,7 @@ def project_agents(repo):
     if source.is_absolute() or ".." in source.parts:
         raise Refused("VARIANT.json 的 rules_section 必須是規則包內的相對路徑")
     rule = path_at(ROOT, *source.parts).read_text(encoding="utf-8")
-    block = f"{BEGIN}\n{rule.rstrip()}\n{END}\n".encode()
+    block = f"{BEGIN}\n{rule.rstrip()}\n\n- 語言：{language['label']}\n{END}\n".encode()
     start, finish = BEGIN.encode(), END.encode()
     if original.count(start) != original.count(finish) or original.count(start) > 1:
         raise Refused("AGENTS.md 有不完整的 cdxdw 標記")
@@ -219,17 +237,46 @@ def install(repo, director, mode, execute, hooks=None, *, configure_host=True):
     config = director_config(director)
     previous_mode = (config or {}).get("mode", "general")
     effective_mode = mode or previous_mode
-    enabled = hooks_enabled(director, default=effective_mode != "beginner") if hooks is None else hooks
+    enabled = hooks_enabled(director) if hooks is None else hooks
     if configure_host:
         settings(repo, director, enabled)
         if enabled:
             skill_plan(repo)
-    agents, rules = project_agents(repo)
+    defaults = json.loads((ROOT / "director_work.example.json").read_text(encoding="utf-8-sig"))
+    if config is None:
+        config = defaults.copy()
+        config.pop("strength", None)
+    config["mode"] = effective_mode
+    config.setdefault("language", defaults["language"])
+    language = language_settings(config)
+    runtime = config.setdefault("runtime", {})
+    if not isinstance(runtime, dict):
+        raise Refused("runtime 需要 JSON 物件")
+    usage = runtime.setdefault("usage", {})
+    rules_load = runtime.setdefault("rules_load", {})
+    danger = runtime.setdefault("danger", {})
+    if not all(isinstance(block, dict) for block in (usage, rules_load, danger)):
+        raise Refused("runtime 的 usage、rules_load 與 danger 需要 JSON 物件")
+    platform_rules = danger.setdefault("extra_rules", [])
+    if not isinstance(platform_rules, list):
+        raise Refused("runtime.danger.extra_rules 需要 JSON 清單")
+    if not any(isinstance(rule, dict) and rule.get("id") == "CDX_USER_SETTINGS" for rule in platform_rules):
+        names = ("config.toml", "*.config.toml", "hooks.json", "requirements.toml")
+        paths = [f"~/.codex/{name}" for name in names]
+        if os.environ.get("CODEX_HOME"):
+            paths += [(Path(os.environ["CODEX_HOME"]).resolve() / name).as_posix() for name in names]
+        platform_rules.append({"id": "CDX_USER_SETTINGS", "what": "user-level Codex settings",
+                               "match": r"(?!)", "paths": paths, "reason": "由操作者維護使用者層設定"})
+    usage.setdefault("file", "usage.json")
+    rules_load.setdefault("sessions_log", ".dw_state/codex-sessions.jsonl")
+    rules_load.setdefault("log", ".dw_state/codex-rules.jsonl")
+    rules_load.setdefault("expect", ["AGENTS.md"])
+    agents, rules = project_agents(repo, language)
     ignore = path_at(repo, ".gitignore")
     raw = read_existing(ignore)
     if b"/DIRECTOR/" not in raw.splitlines():
         raw += (b"\n" if raw and not raw.endswith(b"\n") else b"") + b"/DIRECTOR/\n"
-    install_args = ("install", "--rules", ROOT, "--to", director / "tools", "--skip-optional")
+    install_args = ("install", "--rules", ROOT, "--to", director / "tools")
     installer = tool("install", *install_args)
     text = require(installer, "共用工具安裝預覽")
     if not text.splitlines() or not text.splitlines()[-1].startswith(("INSTALL: DRY_RUN ", "INSTALL: OK ")):
@@ -250,20 +297,16 @@ def install(repo, director, mode, execute, hooks=None, *, configure_host=True):
     for name in ADAPTER_FILES:
         common.write_bytes_atomic(path_at(deployed, name), (HERE / name).read_bytes())
     state = path_at(director, "director_work.json")
-    if config is None:
-        config = json.loads((ROOT / "director_work.example.json").read_text(encoding="utf-8-sig"))
-        config["mode"] = effective_mode
-        config.pop("strength", None)
-        common.write_json_atomic(state, config)
-    elif mode is not None and config.get("mode") != mode:
-        config["mode"] = mode
+    before = read_existing(state)
+    if not before or json.loads(before.decode("utf-8-sig")) != config:
         common.write_json_atomic(state, config)
     templates = ROOT / "templates"
     contents = {name: (templates / name).read_bytes()
                 for name in ("BRIEF.md", "PO_PENDING.md", "DECISION_REGISTER.md", "RESUME_STATE.md")}
     contents["DIRECTOR_LOG.md"] = b"# Director log\n"
     contents["INDEX.md"] = (
-        f"# {repo.name}\n\n- 初衷與驗收：[BRIEF.md](BRIEF.md)\n"
+        f"# {repo.name}\n\n回報語言：{language['label']}\n\n"
+        "- 初衷與驗收：[BRIEF.md](BRIEF.md)\n"
         "- 決定：[DECISION_REGISTER.md](DECISION_REGISTER.md)\n"
         "- 進度與下一步：[RESUME_STATE.md](RESUME_STATE.md)\n"
         "- 待答：[PO_PENDING.md](PO_PENDING.md)\n"

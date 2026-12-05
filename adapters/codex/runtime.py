@@ -1,6 +1,7 @@
 """Paths and result checks for the Codex adapter."""
 
 import os
+from importlib import import_module
 from pathlib import Path
 import re
 import subprocess
@@ -17,9 +18,9 @@ class Refused(RuntimeError):
     pass
 
 
-def run(*args, cwd=None, env=None, timeout=45):
+def run(*args, cwd=None, env=None, timeout=45, input_text=None):
     return subprocess.run([str(arg) for arg in args], cwd=cwd, env=env, timeout=timeout,
-                          capture_output=True, encoding="utf-8", errors="replace")
+                          capture_output=True, encoding="utf-8", errors="replace", input=input_text)
 
 
 def terminal(result, marker=None):
@@ -67,9 +68,9 @@ def contained(path, parent):
         return False
 
 
-def tool(name, *args, cwd=None, timeout=45):
+def tool(name, *args, cwd=None, timeout=45, input_text=None):
     return run(sys.executable, "-I", "-B", "-X", "utf8", TOOLS / (name + ".py"), *args,
-               cwd=cwd, timeout=timeout)
+               cwd=cwd, timeout=timeout, input_text=input_text)
 
 
 def specification(director, timeout=45):
@@ -77,10 +78,13 @@ def specification(director, timeout=45):
                    "規格關卡", "SPEC_GATE: PASS")
 
 
-def base_common():
+def base_module(name):
     sys.path.insert(0, str(TOOLS))
     try:
-        import _common
-        return _common
+        return import_module(name)
     finally:
         sys.path.pop(0)
+
+
+def base_common():
+    return base_module("_common")

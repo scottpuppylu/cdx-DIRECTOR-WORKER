@@ -1,4 +1,4 @@
-"""Codex entry point for the DW 3.0 adapter."""
+"""Codex entry point for the DW 4.0 adapter."""
 
 import argparse
 import hashlib
@@ -14,7 +14,8 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from artifacts import check_assets
-from cdx_usage import usage_report
+from cdx_usage import quota_snapshot, usage_report
+from cdx_lifecycle import language_line, pre_tool, record_rules, stopping
 from cdx_review import review_server, review_turn
 from cdx_rpc import AppServer
 from cdx_setup import EVENTS, configure_worktree, doctor_command, hook_handler, install, path_at, setup_ready
@@ -118,7 +119,53 @@ def dispatch(repo, director, name):
     output = require(tool("gate_check", "--hash", order), "派工指紋")
     if not any(line.lstrip().startswith("DISPATCH ") for line in output.splitlines()):
         raise Refused("派工指紋沒有回傳 DISPATCH 行")
+    print(language_line(director))
     print(output)
+
+
+def quota(work, director, args):
+    config = director / "director_work.json"
+    try:
+        with AppServer(host_binary(args.codex), work,
+                       overrides=("features.apps=false", "features.plugins=false")) as server:
+            snapshot = quota_snapshot(server.call("account/rateLimits/read", {}, timeout=12))
+    except (OSError, ValueError, KeyError, RuntimeError):
+        snapshot = quota_snapshot(None)
+    payload = json.dumps(snapshot)
+    if args.write or args.wake:
+        print(require(tool("usage_line", "record", "--config", config, input_text=payload), "額度紀錄"))
+    result = tool("usage_line", "check", "--stdin", "--config", config, input_text=payload)
+    if result.returncode not in (0, 1):
+        raise Refused("額度檢查未完成")
+    print(result.stdout.strip())
+    if args.wake:
+        print(require(tool("stop_gate", "wake", "--from-usage", "--write", "--config", config), "喚醒紀錄"))
+    else:
+        for name, key in (("5h", "five_hour"), ("week", "seven_day")):
+            reset = snapshot["rate_limits"].get(key, {}).get("resets_at", "UNKNOWN")
+            print(require(tool("stop_gate", "wake", "--window", name, "--reset", reset, "--config", config), "重置時間"))
+    return result.returncode
+
+
+def manual_check(work, director, action):
+    call = json.load(sys.stdin)
+    if not isinstance(call, dict) or not isinstance(call.get("session_id"), str) or not call["session_id"]:
+        raise Refused("需要帶 session_id 的 Codex 檢查輸入")
+    call["cwd"] = str(work)
+    if action == "check-tool":
+        if not isinstance(call.get("tool_name"), str) or not isinstance(call.get("tool_input"), dict):
+            raise Refused("需要工具名稱和輸入")
+        blocked, note = pre_tool(call, director)
+    else:
+        if not isinstance(call.get("last_assistant_message"), str):
+            raise Refused("收工檢查需要最後回覆")
+        blocked, note = stopping(call, director)
+    if note:
+        print(note)
+    if blocked:
+        print(blocked, file=sys.stderr)
+        return 2
+    return 0
 
 
 def review_sandbox(server, work):
@@ -211,13 +258,18 @@ def main(argv=None):
     setup.add_argument("--execute", action="store_true")
     onboarding = actions.add_parser("onboard")
     onboarding.add_argument("--execute", action="store_true")
-    onboarding.add_argument("--hooks", choices=("on", "off"), default="off")
+    onboarding.add_argument("--hooks", choices=("on", "off"), default="on")
     onboarding.add_argument("--wait", type=hook_wait, default=120)
     onboarding.add_argument("--codex")
     doctor = actions.add_parser("doctor")
     doctor.add_argument("--live", action="store_true")
     doctor.add_argument("--codex")
     actions.add_parser("spec-check")
+    actions.add_parser("check-tool")
+    actions.add_parser("check-stop")
+    rules = actions.add_parser("rules-loaded")
+    rules.add_argument("--session", required=True)
+    rules.add_argument("--agent")
     worker = actions.add_parser("prepare")
     worker.add_argument("--order", required=True)
     worker.add_argument("--base", default="HEAD")
@@ -239,6 +291,10 @@ def main(argv=None):
     usage = actions.add_parser("usage")
     usage.add_argument("events", type=Path)
     usage.add_argument("--format", choices=("exec", "app-server"), default="exec")
+    rates = actions.add_parser("quota")
+    rates.add_argument("--codex")
+    rates.add_argument("--write", action="store_true", help="儲存快照，供用量關卡查閱")
+    rates.add_argument("--wake", action="store_true", help="儲存快照與下一次查核時間")
     assets = actions.add_parser("asset-check")
     assets.add_argument("--candidate", required=True)
     assets.add_argument("--root", required=True, type=Path)
@@ -283,6 +339,18 @@ def main(argv=None):
                 print("CDX_DOCTOR: CONFIGURED hooks=on (host trust untested)")
         elif args.action == "spec-check":
             print(specification(director))
+        elif args.action == "quota":
+            return quota(work, director, args)
+        elif args.action in ("check-tool", "check-stop"):
+            return manual_check(work, director, args.action)
+        elif args.action == "rules-loaded":
+            if not (repo / "AGENTS.md").is_file():
+                raise Refused("找不到專案 AGENTS.md")
+            if not record_rules(director, args.session, args.agent, read=True, strict=True):
+                raise Refused("尚未設定 runtime.rules_load.log")
+            if not record_rules(director, args.session, args.agent, strict=True):
+                raise Refused("尚未設定 runtime.rules_load.sessions_log")
+            print("CDX_RULES: RECORDED")
         elif args.action == "prepare":
             prepare(repo, director, args)
         elif args.action == "dispatch":

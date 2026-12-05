@@ -1,5 +1,25 @@
 # CHANGELOG
 
+## 4.0.0+cdx.14 — 2026-12-05
+
+- 合入 DIRECTOR-WORK 4.0.0 凍結基板 `80942a9`（含 B9a～B9e 的防護、搶鎖、worktree、stop_gate、worker_clone 匯入修正，以及 git 失敗不再被當成答案、不再用可能被重用的 PID 結束程序，見 `CHANGELOG-upstream.md`）。依基板遷移指引升級既有工單及語言設定。
+- `tools/selftest.py` 改回和基板逐位元組相同：基板已修好 Linux 路徑與警告輸出，Codex 不再另行覆寫。
+- Codex 專案接上語言、呼叫前和回覆結束檢查，以官方額度欄位安排下次查核。安裝與替代流程見 Codex 轉接說明。
+- 小白導入預設改成安裝專案 Hook。第一次要在 Desktop 的 **Review hooks**（CLI 用 `/hooks`）確認信任；Desktop 這一步還沒實測。要沿用 3.0 的舊行為（只用工具關卡），用 `onboard --hooks off --execute`。對既有專案重跑 `onboard --execute` 會把它改成 Hook 開啟。
+- 總監的 `apply_patch` 改成逐檔檢查：Hook 拆出補丁裡每個路徑，各自交給基板 `hook_guard`，任一個被擋就整筆擋。`director_may_write` 內的檔案放行，產品檔照擋。相對路徑以 Hook 的 `cwd` 解析。
+- Hook 逾時改成 40 秒，大於內部檢查的最壞加總（呼叫前 24 秒、結束 14 秒）。讀取類工具（含 `view_image`）照跑 `hook_guard`，不查用量線和規格關卡；MCP 工具維持拒絕。這次改了 Hook 登記，已啟用 Hook 的專案重裝後，看到 `REVIEW_REQUIRED` 就重新確認信任。
+- `rules-loaded` 在紀錄沒寫入時不再印 `RECORDED`，改以非零結束。
+- 新增根目錄 `VARIANT_SYNC.md`（基板 `docs/15_upgrading.md` 要求），記跟隨的基板 `4.0.0`、凍結提交 `80942a9` 和覆寫表，用 `tools/base_sync_check.py --sync --latest <基板> --strict` 檢查。
+- 發布、管理類命令只比對命令本身，不看引號內文字，`git commit -m "release notes"` 放行。複合命令和含 `$` 的 PowerShell 照舊拒絕，原因和繞法寫在 README 已知限制。
+- `git stash`、`git tag`、`git config`、`git clean` 改照基板 `hook_guard` 的判斷：`git stash list`、`git tag -l`、`git config --get`、`git clean -n` 這類只讀的寫法放行，寫入的寫法照樣交給操作者。`git push --dry-run` 仍交給操作者。
+- 回覆結束檢查（N13）讀得懂 Codex 回合紀錄：先把 rollout JSONL 轉成 `stop_gate` 讀得懂的格式。這一輪從 `task_started` 起算，只有工具真正的輸出算數，助理自己寫的文字和程式碼區塊不算。格式依本機 rollout 檔的欄位結構實作；真實會話的 `Stop` Hook 會不會帶紀錄路徑，留待交接實測。沒帶路徑時退回 `stop_gate` 原本的時間窗做法，也可以用 `check-stop` 自己帶 `transcript_path`。細節見 Codex 轉接說明。
+
+對齊初衷：先查現成方案，讓使用者看得懂回覆，也能從可核對的紀錄繼續工作。
+
+### 升級
+
+- `hooks.json` 的 Hook 逾時從 12 秒改成 40 秒。已啟用 Hook 的專案重裝後要重新確認信任（Desktop 的 **Review hooks**，CLI 用 `/hooks`）；Desktop 這一步未實測。
+
 ## 3.0.0-cdx.13 — 2026-12-04
 
 - 小白模式由總監自動安裝並驗證工具關卡、專案規則和續接技能，當輪開始談需求或從既有斷點接手。原生 Hook 保留為選用功能，明確啟用時由宿主確認信任。
