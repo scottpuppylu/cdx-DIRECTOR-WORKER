@@ -89,12 +89,33 @@ BLOCK_RULES = [
      "allow": [{"tool_name": "Bash", "tool_input": {"command": 'rg -n "foo|bar" docs'}},
                {"tool_name": "Bash", "tool_input": {"command": "Select-String -Pattern 'a;b' notes.md"}},
                {"tool_name": "Bash", "tool_input": {"command": "git log --oneline -3"}}]},
+    {"id": "CDX_CANNOT_CHECK",
+     "purpose": "Hook 讀不出這個呼叫（內容讀不到、看不出命令或檔案）或檢查本身出錯、逾時時，先停下這一步",
+     "why_not_remind": "讀不出來就等於沒檢查，push 或刪除可能夾在裡面溜過去；提醒時動作已經跑完",
+     "way_out": "改用一般寫法重送：一次一個命令、寫明檔名；檢查出錯就照訊息修好或跑 cdxdw doctor，不必關 Hook",
+     "allow": [{"tool_name": "Bash", "tool_input": {"command": "git diff --stat"}},
+               {"tool_name": "Write", "tool_input": {"file_path": "DIRECTOR/NOTES.md"}},
+               {"tool_name": "apply_patch", "tool_input": {"command": "*** Update File: product.txt\n+x"},
+                "locked": True}]},
 ]
+WAYS = {rule["id"]: rule["way_out"] for rule in BLOCK_RULES}
 
 
-def denial(reason):
+def denial(reason, rule="CDX_CANNOT_CHECK"):
+    """5.0.0 (KI-042 sync, C1A ruling 13): a deny names its rule and ends with the allowed way, as the base hook_guard
+    does ("Allowed: ..."); the default rule is the one for a call this hook cannot read or check."""
+    text = f"{str(reason).rstrip()}［{rule}］ Allowed: {WAYS[rule]}"
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": reason}}
+                                   "permissionDecisionReason": text}}
+
+
+def gate(director):
+    """The spec gate as a decision: {} when the brief is approved, else its reason under CDX_SPEC_BEFORE_LOCK."""
+    try:
+        specification(director, timeout=STEP_TIMEOUT)
+    except Refused as error:
+        return denial(str(error), "CDX_SPEC_BEFORE_LOCK")
+    return {}
 
 
 def command_words(command):
@@ -202,9 +223,9 @@ def operator(call, director, words):
     """KI-023: an approve is done by the hook itself from the user's own chat words; KI-024: any other operator-only
     command runs when the user's latest message names it."""
     if approve_command(words):
-        return denial(cdx_approval.approve(call, director)[1])
+        return denial(cdx_approval.approve(call, director)[1], "CDX_SPEC_BEFORE_LOCK")
     why = cdx_approval.consent(call, director, operator_actions(words))
-    return denial(why) if why else {}
+    return denial(why, "CDX_IRREVERSIBLE") if why else {}
 
 
 def check_patch(paths, director, work):
@@ -217,10 +238,10 @@ def check_patch(paths, director, work):
         if contained(target, director):
             parts = {part.casefold() for part in target.relative_to(director).parts}
             if parts & STATE_PROTECTED or target.suffix.casefold() not in (".md", ".txt", ".json", ".jsonl"):
-                return denial("閘門程式、快照及專案設定由操作者維護。")
+                return denial("閘門程式、快照及專案設定由操作者維護。", "CDX_PROTECTED_PATHS")
         elif (not contained(target, work) or
               {part.casefold() for part in target.relative_to(work).parts} & PROTECTED):
-            return denial("修改超出本工作樹，或觸及受管理的設定。")
+            return denial("修改超出本工作樹，或觸及受管理的設定。", "CDX_PROTECTED_PATHS")
         else:
             state_only = False
     return {} if state_only else None
@@ -234,7 +255,7 @@ def check_command(command, call, director, work):
     if readonly(words):
         return {}
     if not words:
-        return denial(COMPOUND)
+        return denial(COMPOUND, "CDX_COMPOUND")
     if operator_only(words):
         return operator(call, director, words)
     return None
@@ -263,7 +284,7 @@ def check_code(call, director, work):
             return decision
         gated = gated or decision is None
     if commands is None or gated:
-        specification(director, timeout=STEP_TIMEOUT)
+        return gate(director)
     return {}
 
 
@@ -298,9 +319,8 @@ def check_tool(call, director, work):
             return {}
         if verb in MCP_CONSENT:
             why = cdx_approval.consent(call, director, {MCP_CONSENT[verb]})
-            return denial(why) if why else {}
-        specification(director, timeout=STEP_TIMEOUT)
-        return {}
+            return denial(why, "CDX_IRREVERSIBLE") if why else {}
+        return gate(director)
     if name in CODE_TOOLS:
         return check_code(call, director, work)
     if not isinstance(data, dict):
@@ -321,8 +341,7 @@ def check_tool(call, director, work):
             return decision
     elif name not in DISPATCH_TOOLS:
         return unlisted(call, director)
-    specification(director, timeout=STEP_TIMEOUT)
-    return {}
+    return gate(director)
 
 
 def respond(call, director):

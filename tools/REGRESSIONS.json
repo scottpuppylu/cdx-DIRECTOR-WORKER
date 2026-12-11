@@ -1308,6 +1308,22 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "install with hooks off writes DIRECTOR/.gitignore = '*'; with the repo .gitignore emptied git still lists nothing under DIRECTOR; an existing DIRECTOR/.gitignore is kept"
+    },
+    {
+      "name": "test_ki_042_deny_names_rule_and_way",
+      "ki": "KI-042",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "every deny of the Codex hook carries its BLOCK_RULES id and ends with 'Allowed: ' + that rule's way_out; all 5 rules reached"
+    },
+    {
+      "name": "test_ki_094_prepare_uses_base_worktree_folder",
+      "ki": "KI-094",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "cdxdw prepare without --root sets up <repo name>-wt/<order> (hooks.json and the resume skill), no ../wt; a relative --root is read from the project folder"
     }
   ]
 }

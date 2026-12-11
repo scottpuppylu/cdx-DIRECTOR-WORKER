@@ -1454,6 +1454,46 @@ class AdapterTest(unittest.TestCase):
         self.install(hooks="off")
         self.assertEqual(own.read_bytes(), b"*\n!keep.md\n")
 
+    def test_ki_042_deny_names_rule_and_way(self):
+        # 5.0.0 KI-042 sync (C1A ruling 13): every deny of this hook names its rule and ends with "Allowed: " and the
+        # rule's way out, as the base hook_guard does; each rule of BLOCK_RULES is reached here at least once.
+        self.install()
+        cases = [("CDX_SPEC_BEFORE_LOCK", "apply_patch", {"command": "*** Add File: product.md\n+x"}, False),
+                 ("CDX_SPEC_BEFORE_LOCK", "Bash", {"command": "npm install"}, False),
+                 ("CDX_PROTECTED_PATHS", "apply_patch", {"command": "*** Add File: DIRECTOR/tools/x.py\n+x"}, False),
+                 ("CDX_PROTECTED_PATHS", "Write", {"file_path": ".codex/config.toml"}, False),
+                 ("CDX_COMPOUND", "Bash", {"command": "git status ; git push"}, False),
+                 ("CDX_CANNOT_CHECK", "Bash", {}, False),
+                 ("CDX_CANNOT_CHECK", "apply_patch", "not an object", False),
+                 ("CDX_IRREVERSIBLE", "Bash", {"command": "git push origin topic"}, True),
+                 ("CDX_IRREVERSIBLE", "mcp__mail__send_message", {}, True)]
+        seen = set()
+        for locked in (False, True):
+            if locked:
+                self.approve()
+            for rule, name, arg, needs_lock in cases:
+                if needs_lock != locked:
+                    continue
+                with self.subTest(rule=rule, name=name, arg=arg):
+                    text = self.reason(self.act(name, arg))
+                    self.assertIn(f"［{rule}］", text)
+                    self.assertTrue(text.endswith("Allowed: " + cdx_hook.WAYS[rule]), text)
+                    seen.add(rule)
+        self.assertEqual(seen, {entry["id"] for entry in cdx_hook.BLOCK_RULES})
+
+    def test_ki_094_prepare_uses_base_worktree_folder(self):
+        # 5.0.0 KI-094 sync (C1B): the base opens worktrees in <repo name>-wt beside the project and reads a relative
+        # --root from the project folder; prepare sets up (hooks, resume skill) the worktree the base really opened.
+        self.install()
+        self.approve()
+        self.assertIn("WORKER_WORKTREE:", self.cli("prepare", "--order", "WO-002"))
+        worker = self.repo.parent / f"{self.repo.name}-wt" / "WO-002"
+        self.assertTrue((worker / ".codex" / "hooks.json").is_file())
+        self.assertTrue((worker / INSTALLED_SKILL).is_file())
+        self.assertFalse((self.repo.parent / "wt").exists())
+        self.assertIn("WORKER_WORKTREE:", self.cli("prepare", "--order", "WO-003", "--root", "../workers-rel"))
+        self.assertTrue((self.root / "workers-rel" / "WO-003" / INSTALLED_SKILL).is_file())
+
 # 5.0.0 (KI-003, cdx layer): tools/regress_all.py runs a registered test as a function of this module and reads the
 # `checks`, `failures` and `skipped` it leaves; each function below runs that one AdapterTest test.
 checks = 0
@@ -1487,6 +1527,8 @@ def main(registered=(
         "test_ki_066_must_read_margin_crlf_2k",
         "test_ki_100_moment_uses_base_parser",
         "test_ki_095_director_ignores_itself",
+        "test_ki_042_deny_names_rule_and_way",
+        "test_ki_094_prepare_uses_base_worktree_folder",
         )):
     """The whole suite. `registered` are the tests listed in tools/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

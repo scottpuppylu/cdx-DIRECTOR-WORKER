@@ -196,11 +196,13 @@ def prepare(repo, director, args):
     for flag, value in (("--branch", args.branch), ("--root", args.root)):
         if value is not None:
             argv.extend((flag, value))
-    parent = args.root.resolve() if args.root else repo.parent / "wt"
     output = require(tool("worktree", *argv), "開工作樹")
-    if "WORKER_WORKTREE: " not in output or "隔離 worktree" not in output:
+    # 5.0.0 KI-094 sync: the folder is the one the base opened (default <repo name>-wt beside the project, an old
+    # ../wt that already holds this repo's worktrees, a relative --root from the project), read from its line
+    opened = re.search(r"^WORKER_WORKTREE: (.+?) branch=", output, re.M)
+    if not opened or "隔離 worktree" not in output:
         raise Refused("基板未確認工作樹已建立")
-    configure_worktree(checkout(parent / args.order), director)
+    configure_worktree(checkout(Path(opened.group(1))), director)
     print(output)
 
 
