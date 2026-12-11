@@ -1284,6 +1284,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "a fake codex wrapper (codex.cmd / sh) -> host -> helper; Windows job object / POSIX process group semantics"
+    },
+    {
+      "name": "test_ki_066_must_read_margin_crlf_2k",
+      "ki": "KI-066",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "general and beginner chain, CRLF copies, with the Codex AGENTS.md block and with the base B8d Claude section: PASS, rules=1, at least 2,048 B free"
     }
   ]
 }

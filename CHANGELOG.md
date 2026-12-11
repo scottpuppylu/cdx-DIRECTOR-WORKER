@@ -9,7 +9,8 @@
 - KI-025：`quota --wake --resume` 讀到重置時間後自己排續接：起一個脫離的等待程序，時間到在本專案跑 `codex exec resume`，新排程取代舊的；使用者不用自己打續接命令。
 - KI-026：不再出現叫使用者去 **Review hooks** 確認的步驟。`--no-auto-trust` 查到 Hook 未受信任時改走工具關卡（`CDX_HOOK_TRUST: FALLBACK hooks=off`、`CDX_ONBOARD: READY gate=tools`），`--wait` 預設從 120 秒改成 0。
 - KI-127：關掉 Codex App Server 時連它開的子程序一起收掉。App Server 開在自己的程序群組，Windows 另放進 Job 物件（關閉即結束整組；建不成時用 `taskkill /T`），POSIX 用 `killpg`。舊版只收主程序：`codex.cmd` 開的 node／codex 會留著，留下的子程序還占著輸出管線時，連關閉本身都會卡住。只收自己開的那一組，不碰別的程序。
-- 新增的 10 個測試登記在 `tools/REGRESSIONS.json`（`layer: cdx`），`regress_all.py --layer cdx` 會跑。
+- KI-066：必讀鏈在 CRLF 取出時也留 2 KB 以上。基板長大後，cdx 的 README 比基板多 190 B，小白必讀鏈照基板 B8d 量法只剩 863 B（基板測試要 1,024 B）。README 改短：沿用上游、拿掉、跨變體借用改成一句；安裝只留指向 Codex 安裝說明的一句，已知限制（已寫在那裡，第三點也已過時）不再重複；啟動提示詞不再規定總監先用哪個工具、回報列哪些標題（工具和 Hook 自己會查規格、記核准原話）。兩種量法（Codex 的 AGENTS.md 段落、基板 B8d）一般和小白鏈都留 2,048 B 以上。
+- 新增的 11 個測試登記在 `tools/REGRESSIONS.json`（`layer: cdx`），`regress_all.py --layer cdx` 會跑。
 
 對齊初衷：使用者只在對話裡說話，其餘由代理做完；擋下的只有危險動作。
 

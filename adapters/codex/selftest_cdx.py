@@ -1381,6 +1381,46 @@ class AdapterTest(unittest.TestCase):
                 if alive(pid):
                     os.kill(pid, signal.SIGTERM)
 
+    def test_ki_066_must_read_margin_crlf_2k(self):
+        # 5.0.0 KI-066 (WO-410-34, AR-010, AR-056): the must-read chain keeps at least 2 KB (2,048 B) under the 24 KB
+        # cap with every file as a CRLF checkout (CRLF adds bytes). Two measures, general and beginner chain: what a
+        # Codex director really loads (the chain plus the AGENTS.md block cdx_setup writes into the project), and the
+        # base's 4.0.0 B8d measure the rulings report (the chain plus templates/CLAUDE_PROJECT_SECTION.md and the
+        # templates/AGENTS.md it imports).
+        import re
+        import cdx_setup
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        resident = re.findall(r"^\| `(docs/[^`]+)` \|.*\*\*每輪必讀\*\*", readme, re.M)
+        self.assertEqual(len(resident), 4, resident)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+
+            def crlf(name, data=None):
+                target = tmp / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                body = (ROOT / name).read_bytes() if data is None else data
+                target.write_bytes(body.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+                return str(target)
+
+            general = [crlf(name) for name in ("README.md", "BOOTSTRAP.md", *resident)]
+            beginner = general + [crlf("docs/12a_before_brief.md")]
+            (tmp / "project").mkdir()
+            _, block = cdx_setup.project_agents(tmp / "project", {"label": "繁體中文（台灣）"})
+            codex_rules = crlf("project/AGENTS.md", block)
+            crlf("templates/AGENTS.md")
+            b8d_rules = crlf("templates/CLAUDE_PROJECT_SECTION.md")
+            for label, files in (("general", general), ("beginner", beginner)):
+                for rules_label, rules in (("Codex AGENTS.md block", codex_rules), ("B8d Claude section", b8d_rules)):
+                    out = subprocess.run([sys.executable, "-I", "-X", "utf8", str(ROOT / "tools" / "memory_size_check.py"),
+                                          "--chain", *files, "--rules-file", rules], capture_output=True, encoding="utf-8")
+                    summary = re.search(r"^CHAIN: (\w+) files=\d+ bytes=(\d+) \(limit (\d+)\)", out.stdout, re.M)
+                    with self.subTest(chain=label, rules=rules_label):
+                        self.assertIsNotNone(summary, out.stdout + out.stderr)
+                        free = int(summary.group(3)) - int(summary.group(2))
+                        self.assertEqual(summary.group(1), "PASS", out.stdout[-400:])
+                        self.assertIn("rules=1", out.stdout)
+                        self.assertGreaterEqual(free, 2048, f"{label} chain + {rules_label}: {free} B free (CRLF)")
+
 # 5.0.0 (KI-003, cdx layer): tools/regress_all.py runs a registered test as a function of this module and reads the
 # `checks`, `failures` and `skipped` it leaves; each function below runs that one AdapterTest test.
 checks = 0
@@ -1411,6 +1451,7 @@ def main(registered=(
         "test_ki_025_auto_resume",
         "test_ki_026_no_review_hooks_text",
         "test_ki_127_appserver_reaped",
+        "test_ki_066_must_read_margin_crlf_2k",
         )):
     """The whole suite. `registered` are the tests listed in tools/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]
