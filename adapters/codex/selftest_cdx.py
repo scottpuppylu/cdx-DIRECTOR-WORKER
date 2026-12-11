@@ -765,14 +765,15 @@ class AdapterTest(unittest.TestCase):
         notes = {"command": self.patch_text("research.md")}
         inside = dict(self.event("apply_patch", notes), cwd=str(self.director))
         self.assertEqual(cdx_hook.respond(inside, self.director), {})
+        # a product file before approval; 5.0.0 KI-042 sync: the spec gate's refusal is a deny under its rule
         for product in (dict(inside, cwd=str(self.repo)), {"tool_name": "apply_patch", "tool_input": notes}):
-            with self.assertRaisesRegex(Refused, "規格關卡"):  # a product file before approval
-                cdx_hook.check_tool(product, self.director, self.repo)
+            text = self.reason(cdx_hook.check_tool(product, self.director, self.repo))
+            self.assertIn("規格關卡", text)
+            self.assertIn("［CDX_SPEC_BEFORE_LOCK］", text)
         rooted = self.mutant("cdx_lifecycle", [('    origin = Path(call.get("cwd") or fallback)',
                                                 "    origin = Path(fallback)")])
         with patch.object(cdx_hook, "patch_targets", rooted.patch_targets):
-            with self.assertRaisesRegex(Refused, "規格關卡"):
-                cdx_hook.respond(inside, self.director)
+            self.assertIn("規格關卡", self.reason(cdx_hook.respond(inside, self.director)))
 
     def inventory(self, status):
         hooks = []
