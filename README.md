@@ -36,7 +36,7 @@ cdxdw 用 **Codex Desktop 或 CLI** 定規格、派工和驗收。選好專案�
 
 ## 沿用上游（和基板逐位元組相同）
 
-共用工具沿用基板，以 `tools/base_sync_check.py` 核對。只覆寫 `README.md`、`CHANGELOG.md`（上游原文另存）和 `VERSION`，登記在 `adapters/codex/BASE_SYNC.json`。
+共用工具沿用基板，以 `tools/base_sync_check.py` 核對。只覆寫 `README.md`、`CHANGELOG.md`、`VERSION` 和 `tools/REGRESSIONS.json`（加 cdx 層測試），登記在 `adapters/codex/BASE_SYNC.json`。
 
 ## 拿掉（NOT_PORTED）
 
@@ -48,7 +48,7 @@ Claude Hook、私人頁面和模型指引：宿主不同，改用 Codex Hook、�
 
 ## 安裝
 
-總監照 [Codex 安裝](adapters/codex/README.md#安裝) 代裝並沿用紀錄；Hook 不成就改用工具關卡。完整導入和派工要 Git checkout。
+總監照 [Codex 安裝](adapters/codex/README.md#安裝) 代裝並沿用紀錄。完整導入和派工要 Git checkout。
 
 ## 換手提示詞
 

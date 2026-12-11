@@ -29,7 +29,8 @@ MAX_BEHIND_MINOR = 1        # 最新基板多出幾個 MINOR 還算可以；超�
 | `README.md` | Codex 變體說明頁：啟動、安裝、系列表和平台選擇 |
 | `CHANGELOG.md` | 變體自己的版本歷史（基板原檔存在 `CHANGELOG-upstream.md`） |
 | `VERSION` | 變體版號 `4.0.1+cdx.16`，接續 `4.0.0+cdx.15`（基板版號在 `BASE_VERSION`） |
+| `tools/REGRESSIONS.json` | 基板登記表加上本變體 `layer: cdx` 的測試；基板那些項目不改 |
 
 ## 從別的變體借的做法
 
-寫在 `README.md` 的〈跨變體借用〉表，這裡不重寫。對齊新基板時順便看那張表：借來的做法如果基板已經有了，改用基板版。
+寫在 `README.md` 的〈跨變體借用〉段，這裡不重寫。對齊新基板時順便看那一段：借來的做法如果基板已經有了，改用基板版。

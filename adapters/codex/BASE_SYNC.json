@@ -11,6 +11,10 @@
       "why": "Variant release history and upstream handling table",
       "base_sha256": "7dd764db0ae4a6032d4b59ff475ec2f629fec64bf8ac9b1e388d234e282afa07"
     },
+    "tools/REGRESSIONS.json": {
+      "why": "The base registry plus this variant's layer-cdx tests (5.0.0 order: register them here); the base entries stay unchanged",
+      "base_sha256": "9b98af70f7cdce66a2ed5be5a4e20fa657a106d2ad3c1d4dde5a6e676cb0bcd7"
+    },
     "VERSION": {
       "why": "Codex variant version 4.0.1+cdx.16; the serial continues from 4.0.0+cdx.15 and never resets",
       "base_sha256": "cd6321af37482f49efc326524a9fcd7fc86902a48da8d4bbd3dc718d290c3fea"
