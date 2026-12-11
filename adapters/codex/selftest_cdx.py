@@ -1,15 +1,18 @@
 """Exercise the Codex boundary in synthetic checkouts; no account or network required."""
 
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 import datetime
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
@@ -1292,6 +1295,91 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("codex resume", readme)
         self.assertIn("--wake --resume", readme)
 
+    def test_ki_127_appserver_reaped(self):
+        # KI-127: closing the App Server also ends the helper processes the host started (here a codex wrapper that
+        # starts the host, which starts a helper), whether the host stops by itself when its input closes or has to
+        # be stopped; a process this tree did not start keeps running. On Windows the fallback (no job object, so
+        # taskkill /T while the host still runs) is run too.
+        import cdx_rpc
+        from cdx_rpc import AppServer
+        fake = self.root / "fake_codex.py"
+        fake.write_text(
+            "import json, os, subprocess, sys, time\n"
+            "helper = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(600)'])\n"
+            "with open(os.environ['FAKE_PIDS'], 'w') as out:\n"
+            "    out.write(f'{os.getpid()} {helper.pid}')\n"
+            "for line in sys.stdin:\n"
+            "    message = json.loads(line)\n"
+            "    if 'id' in message:\n"
+            "        print(json.dumps({'id': message['id'], 'result': {}}), flush=True)\n"
+            "if os.environ['FAKE_MODE'] == 'hang':\n"
+            "    time.sleep(600)\n", encoding="utf-8")
+        if os.name == "nt":  # like the npm codex.cmd: cmd.exe -> host -> helper
+            wrapper = self.root / "codex.cmd"
+            wrapper.write_text(f'@"{sys.executable}" -I "{fake}" %*\r\n', encoding="utf-8")
+        else:
+            wrapper = self.root / "codex"
+            wrapper.write_text(f'#!/bin/sh\n"{sys.executable}" -I "{fake}" "$@"\n', encoding="utf-8")
+            wrapper.chmod(0o755)
+
+        def alive(pid):
+            if os.name != "nt":
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return False
+                except PermissionError:
+                    return True
+                return True
+            import ctypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.restype = ctypes.c_void_p
+            kernel.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+            kernel.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))
+            kernel.CloseHandle.argtypes = (ctypes.c_void_p,)
+            handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_uint32()
+                return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+            finally:
+                kernel.CloseHandle(handle)
+
+        def gone(pid, seconds=10):
+            deadline = time.monotonic() + seconds
+            while alive(pid) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            return not alive(pid)
+        started = []
+        bystander = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(600)"])
+        try:
+            cases = [("exit", True), ("hang", True)] + ([("hang", False)] if os.name == "nt" else [])
+            for mode, job in cases:
+                with self.subTest(mode=mode, job=job):
+                    record = self.root / f"pids-{mode}-{job}.txt"
+                    env = dict(os.environ, FAKE_MODE=mode, FAKE_PIDS=str(record))
+                    no_job = patch.object(cdx_rpc, "WindowsJob", side_effect=OSError("no job"), create=True)
+                    with no_job if not job else nullcontext():
+                        server = AppServer(str(wrapper), str(self.root), env=env).__enter__()
+                    host, helper = (int(pid) for pid in record.read_text(encoding="utf-8").split())
+                    started += [host, helper]
+                    self.assertTrue(alive(helper))
+                    closing = threading.Thread(target=server.__exit__, daemon=True)
+                    closing.start()
+                    closing.join(30)  # a helper left holding the App Server's output also blocks the close itself
+                    self.assertFalse(closing.is_alive(), "closing the App Server did not finish in 30 s")
+                    self.assertTrue(gone(host), f"host {host} left running")
+                    self.assertTrue(gone(helper), f"helper {helper} left running")
+                    self.assertIsNone(bystander.poll())
+                    if os.name == "nt":  # which Windows path ran: the job object, or the taskkill fallback
+                        self.assertEqual(getattr(server, "job", None) is not None, job)
+        finally:
+            bystander.kill()
+            bystander.wait(timeout=10)
+            for pid in started:  # only the processes this test started (they are left when the fix is missing)
+                if alive(pid):
+                    os.kill(pid, signal.SIGTERM)
 
 # 5.0.0 (KI-003, cdx layer): tools/regress_all.py runs a registered test as a function of this module and reads the
 # `checks`, `failures` and `skipped` it leaves; each function below runs that one AdapterTest test.
@@ -1322,6 +1410,7 @@ def main(registered=(
         "test_ki_024_irreversible_needs_user_words",
         "test_ki_025_auto_resume",
         "test_ki_026_no_review_hooks_text",
+        "test_ki_127_appserver_reaped",
         )):
     """The whole suite. `registered` are the tests listed in tools/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

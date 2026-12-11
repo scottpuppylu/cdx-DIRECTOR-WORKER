@@ -1276,6 +1276,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "fake App Server hooks/list inventory (untrusted); onboarding fallback lines in adapters/codex/README.md"
+    },
+    {
+      "name": "test_ki_127_appserver_reaped",
+      "ki": "KI-127",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a fake codex wrapper (codex.cmd / sh) -> host -> helper; Windows job object / POSIX process group semantics"
     }
   ]
 }
