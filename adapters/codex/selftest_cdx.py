@@ -1421,6 +1421,39 @@ class AdapterTest(unittest.TestCase):
                         self.assertIn("rules=1", out.stdout)
                         self.assertGreaterEqual(free, 2048, f"{label} chain + {rules_label}: {free} B free (CRLF)")
 
+    def test_ki_100_moment_uses_base_parser(self):
+        # 5.0.0 KI-100 sync (REPORT_C1C item 6): the adapter reads ISO times with the base _runtime.parse_iso, not a
+        # bare fromisoformat: 1-9 fraction digits on Python 3.9 too (Python before 3.11 reads only 3 or 6), and the
+        # same zone rule as every DW tool (no zone = UTC, not this computer's local time).
+        utc = datetime.timezone.utc
+        cases = {
+            "2026-12-12T03:00:00Z": datetime.datetime(2026, 12, 12, 3, 0, tzinfo=utc),
+            "2026-12-12T03:00:00.1234567Z": datetime.datetime(2026, 12, 12, 3, 0, 0, 123456, tzinfo=utc),
+            "2026-12-12T11:00:00.5+08:00": datetime.datetime(2026, 12, 12, 3, 0, 0, 500000, tzinfo=utc),
+            "2026-12-12T03:00:00": datetime.datetime(2026, 12, 12, 3, 0, tzinfo=utc),
+        }
+        for text, wanted in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(cdxdw.moment(text), wanted)
+        for bad in ("", "tomorrow", None):
+            with self.subTest(bad=bad), self.assertRaises(cdxdw.Refused):
+                cdxdw.moment(bad)
+
+    def test_ki_095_director_ignores_itself(self):
+        # 5.0.0 KI-095 sync (REPORT_C1B, base bootstrap_repo): install writes the anchored `/DIRECTOR/` line and also
+        # DIRECTOR/.gitignore with `*`, so the folder stays out of git in a clone whose .gitignore lacks the line;
+        # a DIRECTOR/.gitignore already there is left as it is. Hooks off: with hooks on, configure_worktree already
+        # runs the base bootstrap_repo, which writes it too.
+        self.install(hooks="off")
+        own = self.director / ".gitignore"
+        self.assertEqual(own.read_bytes(), b"*\n")
+        self.assertIn("/DIRECTOR/", (self.repo / ".gitignore").read_text(encoding="utf-8").splitlines())
+        (self.repo / ".gitignore").write_text("", encoding="utf-8")
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--untracked-files=all", "--", "DIRECTOR"), "")
+        own.write_bytes(b"*\n!keep.md\n")
+        self.install(hooks="off")
+        self.assertEqual(own.read_bytes(), b"*\n!keep.md\n")
+
 # 5.0.0 (KI-003, cdx layer): tools/regress_all.py runs a registered test as a function of this module and reads the
 # `checks`, `failures` and `skipped` it leaves; each function below runs that one AdapterTest test.
 checks = 0
@@ -1452,6 +1485,8 @@ def main(registered=(
         "test_ki_026_no_review_hooks_text",
         "test_ki_127_appserver_reaped",
         "test_ki_066_must_read_margin_crlf_2k",
+        "test_ki_100_moment_uses_base_parser",
+        "test_ki_095_director_ignores_itself",
         )):
     """The whole suite. `registered` are the tests listed in tools/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

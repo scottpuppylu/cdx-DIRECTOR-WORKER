@@ -1292,6 +1292,22 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "general and beginner chain, CRLF copies, with the Codex AGENTS.md block and with the base B8d Claude section: PASS, rules=1, at least 2,048 B free"
+    },
+    {
+      "name": "test_ki_100_moment_uses_base_parser",
+      "ki": "KI-100",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "cdxdw moment() reads Z, a 7-digit fraction and an offset on every supported Python; no zone = UTC; empty, words and None are refused (the base _runtime.parse_iso rules)"
+    },
+    {
+      "name": "test_ki_095_director_ignores_itself",
+      "ki": "KI-095",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "install with hooks off writes DIRECTOR/.gitignore = '*'; with the repo .gitignore emptied git still lists nothing under DIRECTOR; an existing DIRECTOR/.gitignore is kept"
     }
   ]
 }

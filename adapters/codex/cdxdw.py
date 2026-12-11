@@ -24,7 +24,8 @@ from cdx_review import review_server, review_turn
 from cdx_rpc import AppServer, RPCError
 from cdx_setup import EVENTS, configure_worktree, doctor_command, hook_handler, install, path_at, setup_ready
 from desktop import attach
-from runtime import HERE, ROOT, SHA, Refused, base_common, checkout, git, primary, require, specification, tool
+from runtime import (HERE, ROOT, SHA, Refused, base_common, base_module, checkout, git, primary, require,
+                     specification, tool)
 
 
 def host_binary(value):
@@ -259,12 +260,12 @@ def resume_state(director):
 
 
 def moment(text):
-    """An ISO time (Z or offset) as an aware datetime, or a Refused."""
-    try:
-        value = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except (AttributeError, ValueError):
-        raise Refused(f"看不懂的時間：{text}") from None
-    return value if value.tzinfo else value.astimezone()
+    """An ISO time as an aware datetime, or a Refused. 5.0.0 (KI-100 sync): read by the base _runtime.parse_iso like
+    every other DW tool: Z or an offset, 1-9 fraction digits on every supported Python, no zone = UTC."""
+    value = base_module("_runtime").parse_iso(text)
+    if value is None:
+        raise Refused(f"看不懂的時間：{text}")
+    return value
 
 
 def resume_command(executable, session, prompt):

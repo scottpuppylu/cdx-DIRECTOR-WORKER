@@ -318,6 +318,11 @@ def install(repo, director, mode, execute, hooks=None, *, configure_host=True):
         if not target.exists():
             common.write_bytes_atomic(target, payload)
     path_at(director, "orders").mkdir(exist_ok=True)
+    # 5.0.0 KI-095 sync (base bootstrap_repo): the project's `/DIRECTOR/` line can be missing in another clone, so the
+    # folder also ignores itself (`*`); a DIRECTOR/.gitignore already there is left as it is
+    own = path_at(director, ".gitignore")
+    if not os.path.lexists(own):
+        common.write_bytes_atomic(own, b"*\n")
     common.write_bytes_atomic(agents, rules)
     if configure_host:
         configure_worktree(repo, director, enabled)

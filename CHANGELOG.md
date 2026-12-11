@@ -12,7 +12,9 @@
 - KI-066：必讀鏈在 CRLF 取出時也留 2 KB 以上。基板長大後，cdx 的 README 比基板多 190 B，小白必讀鏈照基板 B8d 量法只剩 863 B（基板測試要 1,024 B）。README 改短：沿用上游、拿掉、跨變體借用改成一句；安裝只留指向 Codex 安裝說明的一句，已知限制（已寫在那裡，第三點也已過時）不再重複；啟動提示詞不再規定總監先用哪個工具、回報列哪些標題（工具和 Hook 自己會查規格、記核准原話）。兩種量法（Codex 的 AGENTS.md 段落、基板 B8d）一般和小白鏈都留 2,048 B 以上。
 - KI-065 同步：`.github/workflows/codex-adapter.yml` 的工作加上 `timeout-minutes: 30`，卡住的步驟不會等到 GitHub 預設的 6 小時；基板 `test_ki_065` 原本點名 `codex-adapter`，現在通過。
 - `tools/REGRESSIONS.json` 加了 cdx 層測試，和基板不同，登記成覆寫（`BASE_SYNC.json`、`VARIANT_SYNC.md`、README〈沿用上游〉），`base_sync_check` 回到 PASS。
-- 新增的 11 個測試登記在 `tools/REGRESSIONS.json`（`layer: cdx`），`regress_all.py --layer cdx` 會跑。
+- KI-100 同步：`cdxdw` 讀時間改用基板 `_runtime.parse_iso`，和其他 DW 工具同一套規則（Z 或時差、1 到 9 位小數在 Python 3.9 也讀得懂，沒寫時區當 UTC）；舊版在 3.9 讀不了 7 位小數，沒寫時區時當成本機時區。
+- KI-095 同步：`cdx_setup` 安裝時也在 `DIRECTOR/` 放一個只寫 `*` 的 `.gitignore`（已有的不動），別的 clone 的 `.gitignore` 少了 `/DIRECTOR/` 那行時，總監資料夾也不會被 git 收進去。舊版只在開 Hook 時經基板 `bootstrap_repo` 寫到，關 Hook 安裝就沒有。
+- 新增的 13 個測試登記在 `tools/REGRESSIONS.json`（`layer: cdx`），`regress_all.py --layer cdx` 會跑。
 
 對齊初衷：使用者只在對話裡說話，其餘由代理做完；擋下的只有危險動作。
 
