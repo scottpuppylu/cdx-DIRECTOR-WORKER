@@ -17,8 +17,9 @@ PROFILE = "adapters/codex/SETUP.json"
 SKILL = "skills/cdx-resume/SKILL.md"
 INSTALLED_SKILL = ".agents/" + SKILL
 # The host's limit for one hook run. It must stay above the worst case of the timeouts inside one run (PreToolUse:
-# checkout 2 + primary 2 + hook_guard 10 + usage_line 5 + spec_gate 5 = 24 s; Stop: 2 + 2 + 5 + 5 = 14 s), with room
-# for Python start-up; selftest_cdx locks this.
+# checkout 2 + primary 2 + hook_guard 10 + usage_line 5 + spec_gate 5 = 24 s, and for a deny the action log line
+# (5.0.0 KI-198: git common dir 2 + lock wait 3) = 29 s; Stop: 2 + 2 + 5 + 5 = 14 s), with room for Python start-up;
+# selftest_cdx locks this.
 HOOK_TIMEOUT = 40
 ADAPTER_FILES = (SKILL, "artifacts.py", "cdx_usage.py", "runtime.py", "cdxdw.py", "cdx_setup.py", "cdx_hook.py", "cdx_rpc.py", "cdx_review.py",
                  "desktop.py", "cdx_lifecycle.py", "cdx_approval.py", "BASE_SYNC.json", "VARIANT.json")

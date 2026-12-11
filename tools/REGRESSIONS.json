@@ -1324,6 +1324,22 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "cdxdw prepare without --root sets up <repo name>-wt/<order> (hooks.json and the resume skill), no ../wt; a relative --root is read from the project folder"
+    },
+    {
+      "name": "test_ki_199_tree_ended_after_root_is_gone",
+      "ki": "KI-199",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "with no job object, or a job made 1.5 s late, the host's helper is gone after the host ended by itself and the App Server closed; Windows: the helper is inside the job, the job has KILL_ON_JOB_CLOSE and no breakaway; a bystander keeps running"
+    },
+    {
+      "name": "test_ki_198_deny_is_written_to_the_action_log",
+      "ki": "KI-198",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "each Codex hook deny is one base audit_log decision line (rule CDX_COMPOUND / base D02, reason = deny text) that audit_log verify accepts; a base deny names its base rule; director_work.json audit_log is used; an unwritable log keeps the same deny plus one warning; allowed calls write nothing"
     }
   ]
 }

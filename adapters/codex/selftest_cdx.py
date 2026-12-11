@@ -1300,7 +1300,7 @@ class AdapterTest(unittest.TestCase):
         # KI-127: closing the App Server also ends the helper processes the host started (here a codex wrapper that
         # starts the host, which starts a helper), whether the host stops by itself when its input closes or has to
         # be stopped; a process this tree did not start keeps running. On Windows the fallback (no job object, so
-        # taskkill /T while the host still runs) is run too.
+        # the tree written down at start and while it runs, KI-199) is run too.
         import cdx_rpc
         from cdx_rpc import AppServer
         fake = self.root / "fake_codex.py"
@@ -1373,7 +1373,7 @@ class AdapterTest(unittest.TestCase):
                     self.assertTrue(gone(host), f"host {host} left running")
                     self.assertTrue(gone(helper), f"helper {helper} left running")
                     self.assertIsNone(bystander.poll())
-                    if os.name == "nt":  # which Windows path ran: the job object, or the taskkill fallback
+                    if os.name == "nt":  # which Windows path ran: the job object, or the written-down tree
                         self.assertEqual(getattr(server, "job", None) is not None, job)
         finally:
             bystander.kill()
@@ -1495,6 +1495,178 @@ class AdapterTest(unittest.TestCase):
         self.assertIn("WORKER_WORKTREE:", self.cli("prepare", "--order", "WO-003", "--root", "../workers-rel"))
         self.assertTrue((self.root / "workers-rel" / "WO-003" / INSTALLED_SKILL).is_file())
 
+    def test_ki_199_tree_ended_after_root_is_gone(self):
+        # 5.0.0 KI-199: the App Server's helpers are ended even when the App Server (the root of the tree) ended by
+        # itself first: (a) with no job object (it cannot be made), where taskkill /T no longer finds the helpers by
+        # parent id; (b) Windows, when making the job is slow (1.5 s here): the App Server waits suspended until it
+        # is in the job, so a helper it starts at once is inside the job too; (c) Windows: the job ends its processes
+        # when it is closed and allows no breakaway. A process this tree did not start keeps running.
+        import ctypes
+        import cdx_rpc
+        from cdx_rpc import AppServer
+        fake = self.root / "fake_codex_199.py"
+        fake.write_text(
+            "import json, os, subprocess, sys\n"
+            "helper = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(600)'])\n"
+            "with open(os.environ['FAKE_PIDS'], 'w') as out:\n"
+            "    out.write(f'{os.getpid()} {helper.pid}')\n"
+            "for line in sys.stdin:\n"
+            "    message = json.loads(line)\n"
+            "    if 'id' in message:\n"
+            "        print(json.dumps({'id': message['id'], 'result': {}}), flush=True)\n", encoding="utf-8")
+        if os.name == "nt":  # like the npm codex.cmd: cmd.exe -> host -> helper
+            wrapper = self.root / "codex199.cmd"
+            wrapper.write_text(f'@"{sys.executable}" -I "{fake}" %*\r\n', encoding="utf-8")
+        else:
+            wrapper = self.root / "codex199"
+            wrapper.write_text(f'#!/bin/sh\n"{sys.executable}" -I "{fake}" "$@"\n', encoding="utf-8")
+            wrapper.chmod(0o755)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True) if os.name == "nt" else None
+        if kernel is not None:
+            kernel.OpenProcess.restype = ctypes.c_void_p
+            kernel.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+            kernel.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))
+            kernel.IsProcessInJob.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int))
+            kernel.QueryInformationJobObject.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+                                                         ctypes.c_uint32, ctypes.c_void_p)
+            kernel.CloseHandle.argtypes = (ctypes.c_void_p,)
+
+        def alive(pid):
+            if kernel is None:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return False
+                except PermissionError:
+                    return True
+                return True
+            handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_uint32()
+                return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+            finally:
+                kernel.CloseHandle(handle)
+
+        def gone(pid, seconds=10):
+            deadline = time.monotonic() + seconds
+            while alive(pid) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            return not alive(pid)
+
+        def in_job(pid, job):
+            handle = kernel.OpenProcess(0x1000, False, pid)
+            self.assertTrue(handle, f"cannot open {pid}")
+            try:
+                inside = ctypes.c_int()
+                self.assertTrue(kernel.IsProcessInJob(handle, ctypes.c_void_p(job), ctypes.byref(inside)))
+                return bool(inside.value)
+            finally:
+                kernel.CloseHandle(handle)
+
+        real_job = getattr(cdx_rpc, "WindowsJob", None)
+
+        def slow_job(pid):
+            time.sleep(1.5)
+            return real_job(pid)
+        cases = [("no job", patch.object(cdx_rpc, "WindowsJob", side_effect=OSError("no job"), create=True))]
+        if os.name == "nt":
+            cases.append(("slow job", patch.object(cdx_rpc, "WindowsJob", side_effect=slow_job)))
+        started = []
+        bystander = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(600)"])
+        try:
+            for name, making in cases:
+                with self.subTest(case=name):
+                    record = self.root / f"pids-199-{name.replace(' ', '-')}.txt"
+                    env = dict(os.environ, FAKE_PIDS=str(record))
+                    with making:
+                        server = AppServer(str(wrapper), str(self.root), env=env).__enter__()
+                    host, helper = (int(pid) for pid in record.read_text(encoding="utf-8").split())
+                    started += [host, helper]
+                    self.assertTrue(alive(helper))
+                    if name == "slow job":
+                        self.assertIsNotNone(server.job)
+                        self.assertTrue(in_job(helper, server.job.handle), "a helper started before the job held "
+                                                                           "the App Server is outside the job")
+                        size = 144 if ctypes.sizeof(ctypes.c_void_p) == 8 else 112  # its exact size is required
+                        flags = (ctypes.c_uint32 * (size // 4))()  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION (class 9)
+                        self.assertTrue(kernel.QueryInformationJobObject(ctypes.c_void_p(server.job.handle), 9, flags,
+                                                                         size, None), ctypes.get_last_error())
+                        self.assertEqual(flags[4] & 0x2000, 0x2000)  # LimitFlags: KILL_ON_JOB_CLOSE
+                        self.assertEqual(flags[4] & 0x1800, 0)  # no BREAKAWAY_OK / SILENT_BREAKAWAY_OK
+                    elif os.name == "nt":
+                        self.assertIsNone(server.job)
+                    closing = threading.Thread(target=server.__exit__, daemon=True)
+                    closing.start()  # its input closes: the host ends by itself, its helper stays unless ended
+                    closing.join(30)
+                    self.assertFalse(closing.is_alive(), "closing the App Server did not finish in 30 s")
+                    self.assertTrue(gone(host), f"host {host} left running")
+                    self.assertTrue(gone(helper), f"helper {helper} left running after its host ended by itself")
+                    self.assertIsNone(bystander.poll())
+        finally:
+            bystander.kill()
+            bystander.wait(timeout=10)
+            for pid in started:  # only the processes this test started (they are left when the fix is missing)
+                if alive(pid):
+                    os.kill(pid, signal.SIGTERM)
+
+    def test_ki_198_deny_is_written_to_the_action_log(self):
+        # 5.0.0 KI-198: every deny of the Codex hook is a decision line of the base action log (fields, hash chain and
+        # file of tools/audit_log.py, as the base runtime guard writes them); a deny from a base check keeps the base
+        # rule's id; a log that cannot be written leaves the same deny plus one warning; an allowed call writes nothing.
+        self.install()
+        entry = self.director / "adapters" / "codex" / "cdx_hook.py"
+
+        def ask(name, arg):
+            p = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(entry), "--director", str(self.director)],
+                               input=json.dumps(self.event(name, arg)), capture_output=True, encoding="utf-8")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return json.loads(p.stdout), p.stderr
+
+        common = Path(git(self.repo, "rev-parse", "--git-common-dir"))
+        logs = ((common if common.is_absolute() else self.repo / common).resolve() / "director-audit")
+        reply, said = ask("Read", {"file_path": "product.txt"})
+        self.assertNotEqual(reply.get("hookSpecificOutput", {}).get("permissionDecision"), "deny", reply)
+        self.assertFalse(logs.exists(), "an allowed call wrote to the action log")
+        own = self.reason(ask("Bash", {"command": "git status ; git push"})[0])
+        base = self.reason(ask("Bash", {"command": "git reset --hard"})[0])
+        rule = base.split("DANGER_BLOCKED [", 1)[1].split("]", 1)[0]
+        self.assertIn(f"［{rule}］ Allowed: ", base)
+        self.assertNotIn("CDX_CANNOT_CHECK", base)
+        self.assertEqual(base.count("Allowed: "), 1, base)
+        found = sorted(logs.glob("*.jsonl"))
+        self.assertEqual(len(found), 1, found)
+        lines = [json.loads(line) for line in found[0].read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(line["seq"], line["kind"], line["result"]["status"], line["rule"], line["tool"])
+                          for line in lines],
+                         [(1, "decision", "deny", "CDX_COMPOUND", "Bash"), (2, "decision", "deny", rule, "Bash")])
+        self.assertEqual([line["reason"] for line in lines], [own, base])
+        checked = tool("audit_log", "verify", "--log", found[0])
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        config = self.director / "director_work.json"
+        data = json.loads(config.read_bytes())
+        (self.root / "not-a-folder").write_text("x", encoding="utf-8")
+        for target, written in ((self.root / "chosen-{worktree}.jsonl", True),
+                                (self.root / "not-a-folder" / "log.jsonl", False)):
+            with self.subTest(audit_log=target.name):
+                data["audit_log"] = target.as_posix()
+                config.write_text(json.dumps(data), encoding="utf-8")
+                reply, said = ask("Bash", {"command": "git status ; git push"})
+                self.assertEqual(self.reason(reply), own)
+                if written:
+                    self.assertEqual(said.strip(), "")
+                    chosen = list(self.root.glob("chosen-*.jsonl"))
+                    self.assertEqual(len(chosen), 1, chosen)
+                    self.assertEqual(json.loads(chosen[0].read_text(encoding="utf-8"))["rule"], "CDX_COMPOUND")
+                else:
+                    self.assertIn("稽核紀錄沒有寫入", said)
+                    self.assertEqual(len(said.strip().splitlines()), 1, said)
+                reply, said = ask("Read", {"file_path": "product.txt"})
+                self.assertNotEqual(reply.get("hookSpecificOutput", {}).get("permissionDecision"), "deny", reply)
+                self.assertNotIn("稽核紀錄", said)
+        self.assertEqual(len(found[0].read_text(encoding="utf-8").splitlines()), 2)
+
 # 5.0.0 (KI-003, cdx layer): tools/regress_all.py runs a registered test as a function of this module and reads the
 # `checks`, `failures` and `skipped` it leaves; each function below runs that one AdapterTest test.
 checks = 0
@@ -1530,6 +1702,8 @@ def main(registered=(
         "test_ki_095_director_ignores_itself",
         "test_ki_042_deny_names_rule_and_way",
         "test_ki_094_prepare_uses_base_worktree_folder",
+        "test_ki_199_tree_ended_after_root_is_gone",
+        "test_ki_198_deny_is_written_to_the_action_log",
         )):
     """The whole suite. `registered` are the tests listed in tools/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

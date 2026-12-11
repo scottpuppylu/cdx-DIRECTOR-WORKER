@@ -8,7 +8,7 @@
 - KI-024：push、tag、publish、刪除、寄出、付款等收不回來的動作，使用者在這個對話最新一則訊息明說才放行；「不要 push」、代理自己說的、更早的訊息都不算。force push 照基板 D01 一律不放行。
 - KI-025：`quota --wake --resume` 讀到重置時間後自己排續接：起一個脫離的等待程序，時間到在本專案跑 `codex exec resume`，新排程取代舊的；使用者不用自己打續接命令。
 - KI-026：不再出現叫使用者去 **Review hooks** 確認的步驟。`--no-auto-trust` 查到 Hook 未受信任時改走工具關卡（`CDX_HOOK_TRUST: FALLBACK hooks=off`、`CDX_ONBOARD: READY gate=tools`），`--wait` 預設從 120 秒改成 0。
-- KI-127：關掉 Codex App Server 時連它開的子程序一起收掉。App Server 開在自己的程序群組，Windows 另放進 Job 物件（關閉即結束整組；建不成時用 `taskkill /T`），POSIX 用 `killpg`。舊版只收主程序：`codex.cmd` 開的 node／codex 會留著，留下的子程序還占著輸出管線時，連關閉本身都會卡住。只收自己開的那一組，不碰別的程序。
+- KI-127：關掉 Codex App Server 時連它開的子程序一起收掉。App Server 開在自己的程序群組，Windows 另放進 Job 物件（關閉即結束整組；建不成時照 KI-199 記下的程序樹收），POSIX 用 `killpg`。舊版只收主程序：`codex.cmd` 開的 node／codex 會留著，留下的子程序還占著輸出管線時，連關閉本身都會卡住。只收自己開的那一組，不碰別的程序。
 - KI-066：必讀鏈在 CRLF 取出時也留 2 KB 以上。基板長大後，cdx 的 README 比基板多 190 B，小白必讀鏈照基板 B8d 量法只剩 863 B（基板測試要 1,024 B）。README 改短：沿用上游、拿掉、跨變體借用改成一句；安裝只留指向 Codex 安裝說明的一句，已知限制（已寫在那裡，第三點也已過時）不再重複；啟動提示詞不再規定總監先用哪個工具、回報列哪些標題（工具和 Hook 自己會查規格、記核准原話）。兩種量法（Codex 的 AGENTS.md 段落、基板 B8d）一般和小白鏈都留 2,048 B 以上。
 - KI-065 同步：`.github/workflows/codex-adapter.yml` 的工作加上 `timeout-minutes: 30`，卡住的步驟不會等到 GitHub 預設的 6 小時；基板 `test_ki_065` 原本點名 `codex-adapter`，現在通過。
 - `tools/REGRESSIONS.json` 加了 cdx 層測試，和基板不同，登記成覆寫（`BASE_SYNC.json`、`VARIANT_SYNC.md`、README〈沿用上游〉），`base_sync_check` 回到 PASS。
@@ -16,7 +16,9 @@
 - KI-095 同步：`cdx_setup` 安裝時也在 `DIRECTOR/` 放一個只寫 `*` 的 `.gitignore`（已有的不動），別的 clone 的 `.gitignore` 少了 `/DIRECTOR/` 那行時，總監資料夾也不會被 git 收進去。舊版只在開 Hook 時經基板 `bootstrap_repo` 寫到，關 Hook 安裝就沒有。
 - KI-042 同步（C1A 裁定 13）：Codex Hook 每次擋下都寫出規則代號，最後接 `Allowed:` 和那條規則的合法出口，和基板 `hook_guard` 一樣。讀不出或檢查不了的呼叫原本沒有規則名，現在登記成 `CDX_CANNOT_CHECK`（目的、為何提醒不夠、出口、3 個要放行的反例）。擋下的條件沒變。
 - KI-094 同步：`cdxdw prepare` 改用基板 `worktree` 實際開出的資料夾（預設在專案旁的「專案名-wt」，舊的 `../wt` 已有本專案工作樹時沿用；相對的 `--root` 從專案資料夾算）。舊版自己猜 `../wt`，基板改預設後，不帶 `--root` 的 prepare 會在設定 Hook 那步失敗。
-- 新增的 15 個測試登記在 `tools/REGRESSIONS.json`（`layer: cdx`），`regress_all.py --layer cdx` 會跑。
+- KI-199：App Server 先自己結束時，它開的子程序也收得掉。根因：舊版等 App Server 跑起來才放進 Job，這中間開的子程序在 Job 外；建不成 Job 時靠 `taskkill /T` 從還活著的主程序找子程序，主程序先結束就找不到，子程序變孤兒。現在 Windows 先暫停啟動、放進 Job 再放行（Job 不准脫離，關閉即結束整組）；同時記下整棵程序樹和各自的啟動時間，沒有 Job 時每 0.5 秒補記一次，關閉時照記錄收，啟動時間對不上（PID 已被別人重用）的不碰。只收自己開的程序。真的 `codex.cmd` 程序樹留給 WO-19 由 PO 實測。
+- KI-198：Codex Hook 每次擋下都寫一筆稽核紀錄，用基板 `tools/audit_log.py` 的 `decision_entry`／`append_entry`（同一套欄位、雜湊鏈和鎖），檔案和基板執行守衛同一個（`director_work.json` 的 `audit_log`，沒設就是 `<git common dir>/director-audit/{worktree}-{container}.jsonl`）。寫不進去時照樣擋下，只多印一行警告；放行的呼叫不寫、也不因紀錄多擋。基板檢查（`hook_guard`、`usage_line`）擋下的，現在標基板規則代號（如 `D02`、`USAGE_STOP`）和基板給的出口，不再誤標成 `CDX_CANNOT_CHECK`。
+- 新增的 17 個測試登記在 `tools/REGRESSIONS.json`（`layer: cdx`），`regress_all.py --layer cdx` 會跑。
 
 對齊初衷：使用者只在對話裡說話，其餘由代理做完；擋下的只有危險動作。
 

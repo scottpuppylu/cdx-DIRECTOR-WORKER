@@ -16,7 +16,7 @@ from cdx_setup import doctor_command, hooks_enabled
 from cdx_lifecycle import (CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
                            code_text, language, language_line, nested_tools, patch_targets, pre_tool, record_rules,
                            shell_commands, stopping)
-from runtime import TOOLS, Refused, checkout, contained, primary, specification
+from runtime import TOOLS, Refused, checkout, contained, git, primary, specification
 
 READ_COMMANDS = {"ls", "pwd", "rg", "grep", "cat", "get-location", "get-content",
                  "get-item", "get-childitem", "select-string", "test-path"}
@@ -99,14 +99,78 @@ BLOCK_RULES = [
                 "locked": True}]},
 ]
 WAYS = {rule["id"]: rule["way_out"] for rule in BLOCK_RULES}
+# A stop of a base check run first (hook_guard runtime.danger / DW6, usage_line) keeps the base rule's own id
+# (DANGER_BLOCKED [D04] -> D04, USAGE_STOP: -> USAGE_STOP) and the base rule's own "Allowed: " way when it gives one.
+BASE_RULE = re.compile(r"([A-Z][A-Z0-9_]*)(?::| \[([A-Za-z0-9_-]+)\])")
+BASE_WAY = "照上面原因寫的做法改；這條基板規則不適用這個專案時，請總監調整 director_work.json 的 runtime 設定（不必關 Hook）"
+# 5.0.0 KI-198: every deny this hook gives is also a decision line in the base action log: the fields, the hash
+# chain and the lock of tools/audit_log.py (decision_entry / append_entry), in the file the base runtime guard uses
+# (setup_project_settings.py: director_work.json audit_log, else <git common dir>/director-audit/{worktree}-
+# {container}.jsonl). The log is a record: when it cannot be written the deny stays a deny (one warning line on
+# stderr), and an allowed call is never logged or stopped because of it. It is written in main(), not in denial():
+# cdxdw check-tool previews a call with check_tool and must not log it. The lock wait is cut to AUDIT_LOCK_WAIT so
+# the hook stays inside its limit.
+AUDIT_FILE = ("director-audit", "{worktree}-{container}.jsonl")
+AUDIT_LOCK_WAIT = 3
+DENY_RULE = re.compile(r"［([^］]+)］ Allowed: ")
 
 
-def denial(reason, rule="CDX_CANNOT_CHECK"):
+def denial(reason, rule="CDX_CANNOT_CHECK", way=None):
     """5.0.0 (KI-042 sync, C1A ruling 13): a deny names its rule and ends with the allowed way, as the base hook_guard
     does ("Allowed: ..."); the default rule is the one for a call this hook cannot read or check."""
-    text = f"{str(reason).rstrip()}［{rule}］ Allowed: {WAYS[rule]}"
+    text = f"{str(reason).rstrip()}［{rule}］ Allowed: {way or WAYS[rule]}"
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": text}}
+
+
+def base_denial(reason):
+    """A stop given by a base check (pre_tool): under the base rule it names, else as a call that cannot be checked."""
+    text = str(reason).strip()
+    found = BASE_RULE.match(text)
+    if not found:
+        return denial(text)
+    rule = found.group(2) or found.group(1)
+    head, said, way = text.rpartition(" Allowed: ")
+    return denial(head, rule, way.strip()) if said and way.strip() else denial(text, rule, BASE_WAY)
+
+
+@lru_cache(maxsize=None)
+def audit_module():
+    spec = importlib.util.spec_from_file_location("dw_audit_log", TOOLS / "audit_log.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.LOCK_WAIT_S = AUDIT_LOCK_WAIT  # this copy only (this hook process)
+    return module
+
+
+def audit_path(work, director):
+    """The base runtime guard's action log for this checkout ({worktree}: DW_WORKER_NAME, else the checkout's name)."""
+    try:
+        chosen = json.loads((Path(director) / "director_work.json").read_text(encoding="utf-8-sig")).get("audit_log")
+    except (OSError, ValueError, AttributeError):
+        chosen = None
+    if not isinstance(chosen, str) or not chosen.strip():
+        common = Path(git(work, "rev-parse", "--git-common-dir", timeout=2))
+        common = (common if common.is_absolute() else Path(work) / common).resolve()
+        chosen = common.joinpath(*AUDIT_FILE).as_posix()
+    return Path(work) / audit_module().expand(chosen, folder=work)  # an absolute path stays as it is
+
+
+def audit_denial(call, result, director):
+    """KI-198: a decision line for a deny (nothing for any other answer); a failure only prints a warning."""
+    output = result.get("hookSpecificOutput") if isinstance(result, dict) else None
+    if not isinstance(output, dict) or output.get("permissionDecision") != "deny":
+        return
+    text = str(output.get("permissionDecisionReason", ""))
+    rules = DENY_RULE.findall(text)
+    try:
+        call = call if isinstance(call, dict) else {}
+        work = call.get("cwd") if isinstance(call.get("cwd"), str) and call.get("cwd") else str(Path.cwd())
+        module = audit_module()
+        module.append_entry(audit_path(work, director), module.decision_entry(call, "deny", rules[-1] if rules
+                                                                    else "CDX_CANNOT_CHECK", text))
+    except Exception as error:  # noqa: BLE001 - the log is a record, never a reason to block or allow
+        print(f"cdxdw: 稽核紀錄沒有寫入（{type(error).__name__}: {str(error)[:200]}）；這次照樣擋下", file=sys.stderr)
 
 
 def gate(director):
@@ -355,7 +419,7 @@ def respond(call, director):
         return {}
     if event == "PreToolUse":
         blocked, note = pre_tool(call, director)
-        result = denial(blocked) if blocked else check_tool(call, director, work)
+        result = base_denial(blocked) if blocked else check_tool(call, director, work)
         if note:
             result["systemMessage"] = note
         return result
@@ -388,7 +452,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--director", required=True, type=Path)
     args = parser.parse_args()
-    event = "PreToolUse"
+    event, data = "PreToolUse", {}
     try:
         data = json.load(sys.stdin)
         if not isinstance(data, dict):
@@ -397,6 +461,8 @@ def main():
         result = respond(data, args.director.resolve(strict=True))
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as error:
         result = denial(str(error)) if event == "PreToolUse" else {"systemMessage": f"cdxdw: {error}"}
+    if event == "PreToolUse":
+        audit_denial(data, result, args.director)  # KI-198: the answer is already fixed; the record never changes it
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
