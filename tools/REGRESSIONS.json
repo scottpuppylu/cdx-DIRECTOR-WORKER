@@ -1348,6 +1348,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "writing, moving or deleting AGENTS.md / AGENTS.override.md at any depth or in the Codex home (write tool, patch, code tool patch, shell >, mv, rm, sed -i, Set-Content, Remove-Item) is CDX_AGENTS_MD with G40's strength from guard_rules.json: worker deny even with the user's words; director allowed only when the user's latest words name the change; G40 director deny in guard_rules.json closes that; reading, grep, git diff and other files pass; the installer still writes its AGENTS.md block"
+    },
+    {
+      "name": "test_ki_218_fallback_rules_files_from_config_toml",
+      "ki": "KI-218",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "names listed in project_doc_fallback_filenames of the Codex home config.toml and the project .codex/config.toml are CDX_AGENTS_MD at any depth (write, patch, shell write / move / delete); reading a listed file, other .md names and paths only containing the name pass; a missing, broken, empty, non-list or table-scoped key keeps the KI-217 scope and stops nothing extra; the reader without tomllib (3.9) reads the same key"
     }
   ]
 }

@@ -1737,6 +1737,78 @@ class AdapterTest(unittest.TestCase):
         rollout = self.user_rollout("可以，改 AGENTS.md", name="rollout-director-g40-deny.jsonl")
         self.assertIn("［CDX_AGENTS_MD］", self.reason(self.act(*edit, rollout, session="director-test")))
 
+    def test_ki_218_fallback_rules_files_from_config_toml(self):
+        # 5.0.0 KI-218: the names in project_doc_fallback_filenames (Codex home config.toml and the project's
+        # .codex/config.toml) are rules files like AGENTS.md, at any depth; a .md name not listed passes, reading a
+        # listed file passes, and a missing, broken or empty config keeps the KI-217 scope without stopping anything.
+        home = self.root / "codex home"
+        home.mkdir()
+        previous = os.environ.get("CODEX_HOME")
+        os.environ["CODEX_HOME"] = str(home)
+        self.addCleanup(lambda: os.environ.pop("CODEX_HOME") if previous is None
+                        else os.environ.__setitem__("CODEX_HOME", previous))
+        self.install()
+        self.approve()
+        project = self.repo / ".codex" / "config.toml"
+        kept = project.read_text(encoding="utf-8") if project.exists() else ""
+
+        def configure(user, own=None):
+            (home / "config.toml").write_text(user, encoding="utf-8")
+            project.parent.mkdir(exist_ok=True)
+            project.write_text(kept + (own or ""), encoding="utf-8")
+
+        def write(name):
+            return [("Write", {"file_path": name}), ("Bash", {"command": f"echo x > {name}"}),
+                    ("Bash", {"command": f"rm sub/deep/{name}"}), ("Bash", {"command": f"mv {name} old.txt"}),
+                    ("Bash", {"command": f"Set-Content -Path {name} -Value x"}),
+                    ("apply_patch", {"command": f"*** Begin Patch\n*** Add File: sub/{name}\n+x\n*** End Patch"})]
+
+        def passes(tool_name, arg):
+            # not stopped by this rule; a shell redirect or rm still meets its own rule (CDX_COMPOUND, CDX_IRREVERSIBLE)
+            reply = self.act(tool_name, arg)
+            if tool_name == "Bash" and any(word in arg["command"] for word in (">", "rm ", "mv ", "Set-Content")):
+                self.assertNotIn("CDX_AGENTS_MD", json.dumps(reply, ensure_ascii=False))
+            else:
+                self.assertEqual(reply, {})
+
+        configure('model = "x"\nproject_doc_fallback_filenames = ["TEAM_GUIDE.md", \'.agents.md\']\n\n[profiles.a]\nmodel = "y"\n',
+                  '\nproject_doc_fallback_filenames = [\n  "PROJECT_RULES.md",  # the project\'s own\n]\n')
+        for name in ("TEAM_GUIDE.md", ".agents.md", "PROJECT_RULES.md", "team_guide.md"):
+            for tool_name, arg in write(name):
+                with self.subTest(listed=name, call=arg):
+                    self.assertIn("［CDX_AGENTS_MD］", self.reason(self.act(tool_name, arg)))
+        allowed = [("Bash", {"command": "cat TEAM_GUIDE.md"}), ("Bash", {"command": "rg -n rule sub/PROJECT_RULES.md"}),
+                   ("Read", {"file_path": "TEAM_GUIDE.md"}), ("Bash", {"command": "cp TEAM_GUIDE.md notes/copy.md"}),
+                   ("Write", {"file_path": "TEAM_NOTES.md"}), ("Bash", {"command": "echo x > GUIDE.md"}),
+                   ("Write", {"file_path": "docs/TEAM_GUIDE.md.bak"})]
+        for tool_name, arg in allowed:
+            with self.subTest(passes=arg):
+                passes(tool_name, arg)
+        # missing, broken, empty, not a list, names with folders or wildcards: the KI-217 scope only, nothing stops
+        for user, own in (("", None), ('project_doc_fallback_filenames = ["TEAM_GUIDE.md",\n= = [[[ not toml', None),
+                          ("project_doc_fallback_filenames = []\n", "project_doc_fallback_filenames = []\n"),
+                          ('project_doc_fallback_filenames = "TEAM_GUIDE.md"\n', None),
+                          ('[tui]\nproject_doc_fallback_filenames = ["TEAM_GUIDE.md"]\n', None),
+                          ('project_doc_fallback_filenames = ["docs/TEAM_GUIDE.md", "*.md", "../TEAM_GUIDE.md"]\n', None),
+                          (b"\xff\xfe broken bytes".decode("latin-1"), None)):
+            configure(user, own)
+            for tool_name, arg in write("TEAM_GUIDE.md") + [("Write", {"file_path": "README.md"})]:
+                with self.subTest(config=user[:40], call=arg):
+                    passes(tool_name, arg)
+            with self.subTest(config=user[:40], agents=True):
+                self.assertIn("［CDX_AGENTS_MD］", self.reason(self.act("Bash", {"command": "echo x > AGENTS.md"})))
+        (home / "config.toml").unlink()
+        project.write_text(kept, encoding="utf-8")
+        passes("Write", {"file_path": "TEAM_GUIDE.md"})
+        # the reader without tomllib (Python 3.9 / 3.10) reads the same key the same way
+        read = cdx_hook.toml_names_fallback
+        self.assertEqual(read('a = 1\nproject_doc_fallback_filenames = [ "A.md", \'B.md\', # c\n "C\u0044.md" ]\n[t]\n'),
+                         ["A.md", "B.md", "CD.md"])
+        for text in ("", "[t]\nproject_doc_fallback_filenames = [\"A.md\"]\n", "project_doc_fallback_filenames = [\"A.md\"",
+                     "project_doc_fallback_filenames = \"A.md\"\n", "project_doc_fallback_filenames = [A.md]\n"):
+            with self.subTest(fallback=text):
+                self.assertIsNone(read(text))
+
 # 5.0.0 (KI-003, cdx layer): tools/regress_all.py runs a registered test as a function of this module and reads the
 # `checks`, `failures` and `skipped` it leaves; each function below runs that one AdapterTest test.
 checks = 0
@@ -1775,6 +1847,7 @@ def main(registered=(
         "test_ki_199_tree_ended_after_root_is_gone",
         "test_ki_198_deny_is_written_to_the_action_log",
         "test_ki_217_agents_md_is_guarded_like_claude_md",
+        "test_ki_218_fallback_rules_files_from_config_toml",
         )):
     """The whole suite. `registered` are the tests listed in tools/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

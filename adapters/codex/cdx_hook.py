@@ -85,7 +85,8 @@ BLOCK_RULES = [
                {"tool_name": "apply_patch", "tool_input": {"command": "*** Add File: DIRECTOR/RESUME_STATE.md\n+x"}},
                {"tool_name": "Write", "tool_input": {"file_path": "DIRECTOR/INDEX.md"}}]},
     {"id": "CDX_AGENTS_MD",
-     "purpose": "Codex 每次都讀的規則檔（任何一層的 AGENTS.md、AGENTS.override.md，和 Codex 全域的那兩個）由使用者或總監定，"
+     "purpose": "Codex 每次都讀的規則檔（任何一層的 AGENTS.md、AGENTS.override.md、Codex 全域的那兩個，以及 config.toml 的 "
+                "project_doc_fallback_filenames 列的檔名）由使用者或總監定，"
                 "代理不自己改；地位同 Claude 的 CLAUDE.md，強度照基板 G40",
      "why_not_remind": "代理改掉自己的規則檔，就能拿掉其他所有護欄；提醒出現時規則已經換掉，下一輪起就照新規則走",
      "way_out": "使用者自己改這個檔；總監的對話裡，使用者最新一則訊息明說「可以，改 AGENTS.md」就放行（Codex 沒有確認視窗）；"
@@ -95,7 +96,8 @@ BLOCK_RULES = [
                {"tool_name": "Bash", "tool_input": {"command": "git diff AGENTS.md"}},
                {"tool_name": "apply_patch", "tool_input": {"command": "*** Add File: docs/AGENTS-notes.md\n+x"},
                 "locked": True},
-               {"tool_name": "Write", "tool_input": {"file_path": "docs/agents_guide.md"}, "locked": True}]},
+               {"tool_name": "Write", "tool_input": {"file_path": "docs/agents_guide.md"}, "locked": True},
+               {"tool_name": "Bash", "tool_input": {"command": "Get-Content TEAM_GUIDE.md"}}]},
     {"id": "CDX_COMPOUND",
      "purpose": "看不出實際動作的串接命令（; && | 重導向、$() ）不猜，請拆開",
      "why_not_remind": "串接裡可以藏 push 或刪除，Hook 讀不出來就等於沒檢查",
@@ -155,17 +157,112 @@ def base_denial(reason):
 # base rule G40 (CLAUDE.md) read from guard_rules.json: worker deny, director ask. Codex fails open on a hook "ask"
 # (it reports the hook as failed and runs the call), so an ask here is the KI-024 route: the user's latest message
 # names the change. The installer's own AGENTS.md block (cdx_setup) is written by Python, not by a tool call.
+# KI-218: the names in project_doc_fallback_filenames (read where Codex reads it: the Codex home config.toml and each
+# project .codex/config.toml from the project root down to the cwd, learn.chatgpt.com/docs/config-file/config-advanced)
+# are rules files too, at any depth. A config that is missing, cannot be read or lists nothing keeps the scope above;
+# it never stops a call by itself. Python 3.11+ reads it with tomllib; 3.9 / 3.10 (no tomllib, and the base has no
+# TOML reader) read only this top-level key with toml_names_fallback. No new dependency.
 RULES_FILE_NAMES = ("AGENTS.md", "AGENTS.override.md")
+FALLBACK_KEY = "project_doc_fallback_filenames"
+CONFIG_LIMIT = 1 << 20
 RULES_FILE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"]
 RULES_FILE_MIRRORS = "G40"
-RULES_FILE_TEXT = ("AGENTS.md／AGENTS.override.md 是 Codex 每輪都讀的規則檔（等同 Claude 的 CLAUDE.md），"
-                   "由使用者或總監維護，代理不寫、不搬、不刪。")
+RULES_FILE_TEXT = ("AGENTS.md／AGENTS.override.md（以及 config.toml 的 project_doc_fallback_filenames 列的檔名）是 Codex "
+                   "每輪都讀的規則檔（等同 Claude 的 CLAUDE.md），由使用者或總監維護，代理不寫、不搬、不刪。")
+TOML_BASIC = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 
 
-def rules_file_globs():
+def toml_names_fallback(text):
+    """The top-level project_doc_fallback_filenames array of a TOML text, read without a TOML library; None when the
+    key is absent, not top-level or not a plain array of one-line strings."""
+    start = None
+    for match in re.finditer(r'(?m)^[ \t]*(\[|"?' + FALLBACK_KEY + r'"?[ \t]*=[ \t]*)', text):
+        if match.group(1) == "[":
+            return None  # a table starts first: the key is not at the top level
+        start = match.end()
+        break
+    if start is None or text[start:start + 1] != "[":
+        return None
+    names, i = [], start + 1
+    while i < len(text):
+        char = text[i]
+        if char in " \t\r\n,":
+            i += 1
+        elif char == "#":
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+        elif char == "]":
+            return names
+        elif char == "'":
+            end = text.find("'", i + 1)
+            if end < 0 or "\n" in text[i + 1:end]:
+                return None
+            names.append(text[i + 1:end])
+            i = end + 1
+        elif char == '"':
+            match = TOML_BASIC.match(text, i)
+            if not match:
+                return None
+            try:
+                names.append(json.loads(match.group(0)))
+            except ValueError:
+                return None
+            i = match.end()
+        else:
+            return None
+    return None
+
+
+def toml_names(text):
+    """The file names of project_doc_fallback_filenames in one config.toml text; [] when unreadable or absent."""
+    try:
+        import tomllib
+    except ImportError:
+        value = toml_names_fallback(text.lstrip("\ufeff"))
+    else:
+        try:
+            value = tomllib.loads(text.lstrip("\ufeff")).get(FALLBACK_KEY)
+        except (tomllib.TOMLDecodeError, ValueError, TypeError):
+            return []
+    if not isinstance(value, list):
+        return []
+    return [name for name in value if isinstance(name, str) and name and name == name.strip() and len(name) <= 255
+            and name not in (".", "..") and not re.search(r'[\\/*?\x00-\x1f]', name)]
+
+
+def config_files(start):
+    """The config.toml files Codex reads project_doc_fallback_filenames from: the Codex home one, and .codex/config.toml
+    in each folder from START up to the project root (a folder with .git), as Codex walks it."""
+    files = [Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser() / "config.toml"]
+    try:
+        here = Path(start).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return files
+    for _ in range(64):
+        files.append(here / ".codex" / "config.toml")
+        if (here / ".git").exists() or here.parent == here:
+            break
+        here = here.parent
+    return files
+
+
+def fallback_names(start):
+    names = []
+    for path in config_files(start):
+        try:
+            if path.is_file() and path.stat().st_size <= CONFIG_LIMIT:
+                names += toml_names(path.read_bytes().decode("utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+    return [name for name in dict.fromkeys(names) if name.lower() not in {n.lower() for n in RULES_FILE_NAMES}]
+
+
+def rules_file_globs(start=None):
     globs = [f"**/{name}" for name in RULES_FILE_NAMES] + [f"~/.codex/{name}" for name in RULES_FILE_NAMES]
     if os.environ.get("CODEX_HOME"):
         globs += [(Path(os.environ["CODEX_HOME"]).expanduser().resolve() / name).as_posix() for name in RULES_FILE_NAMES]
+    if start is not None:
+        globs += [f"**/{name}" for name in fallback_names(start)]
     return globs
 
 
@@ -218,7 +315,8 @@ def rules_file_check(call, director, work):
         return denial("讀不到基板 hook_guard，無法確認這一步有沒有改到 AGENTS.md。")
     rule = {"id": "CDX_AGENTS_MD", "category": "config", "decision": {"worker": "deny", "director": "deny"},
             "reason": RULES_FILE_TEXT, "match": {"kind": "path", "tools": RULES_FILE_TOOLS,
-                                                  "globs": rules_file_globs(), "shell_write": True}}
+                                                  "globs": rules_file_globs(call.get("cwd") or work),
+                                                  "shell_write": True}}
     data = {"schema_version": 1, "rules": [rule]}
     if not any(hit[1] == rule["id"] for probe in probes
                for hit in guard.decide(data, "worker", probe, TOOLS / "guard_rules.json")):
