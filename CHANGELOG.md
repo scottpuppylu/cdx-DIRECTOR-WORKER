@@ -18,7 +18,8 @@
 - KI-094 同步：`cdxdw prepare` 改用基板 `worktree` 實際開出的資料夾（預設在專案旁的「專案名-wt」，舊的 `../wt` 已有本專案工作樹時沿用；相對的 `--root` 從專案資料夾算）。舊版自己猜 `../wt`，基板改預設後，不帶 `--root` 的 prepare 會在設定 Hook 那步失敗。
 - KI-199：App Server 先自己結束時，它開的子程序也收得掉。根因：舊版等 App Server 跑起來才放進 Job，這中間開的子程序在 Job 外；建不成 Job 時靠 `taskkill /T` 從還活著的主程序找子程序，主程序先結束就找不到，子程序變孤兒。現在 Windows 先暫停啟動、放進 Job 再放行（Job 不准脫離，關閉即結束整組）；同時記下整棵程序樹和各自的啟動時間，沒有 Job 時每 0.5 秒補記一次，關閉時照記錄收，啟動時間對不上（PID 已被別人重用）的不碰。只收自己開的程序。真的 `codex.cmd` 程序樹留給 WO-19 由 PO 實測。
 - KI-198：Codex Hook 每次擋下都寫一筆稽核紀錄，用基板 `tools/audit_log.py` 的 `decision_entry`／`append_entry`（同一套欄位、雜湊鏈和鎖），檔案和基板執行守衛同一個（`director_work.json` 的 `audit_log`，沒設就是 `<git common dir>/director-audit/{worktree}-{container}.jsonl`）。寫不進去時照樣擋下，只多印一行警告；放行的呼叫不寫、也不因紀錄多擋。基板檢查（`hook_guard`、`usage_line`）擋下的，現在標基板規則代號（如 `D02`、`USAGE_STOP`）和基板給的出口，不再誤標成 `CDX_CANNOT_CHECK`。
-- 新增的 17 個測試登記在 `tools/REGRESSIONS.json`（`layer: cdx`），`regress_all.py --layer cdx` 會跑。
+- KI-217：Codex 的規則檔（任何一層的 `AGENTS.md`、`AGENTS.override.md`，加上 Codex 全域 `~/.codex/`／`CODEX_HOME` 裡的那兩個）比照基板 G40 保護 `CLAUDE.md`：寫入、搬走、刪除都擋（寫檔工具、patch、程式工具裡的 patch，以及 shell 的 `>`、`mv`、`rm`、`sed -i`、`Set-Content`、`Remove-Item` 等，用基板 `hook_guard` 的同一套路徑比對）。強度從 `guard_rules.json` 的 G40 讀：worker 擋下；總監是 ask，因為 Codex 的 Hook 不支援 ask（會照樣執行），改成使用者最新一則訊息明說「可以，改 AGENTS.md」才放行。新規則 `CDX_AGENTS_MD` 有目的、為什麼提醒不夠、出口和反例（讀、grep、git diff、寫 `docs/AGENTS-notes.md`）。安裝程式自己寫的 AGENTS.md 標記區塊不經過 Hook，照常寫入。
+- 新增的 18 個測試登記在 `tools/REGRESSIONS.json`（`layer: cdx`），`regress_all.py --layer cdx` 會跑。
 
 對齊初衷：使用者只在對話裡說話，其餘由代理做完；擋下的只有危險動作。
 

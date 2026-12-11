@@ -4,6 +4,7 @@ import argparse
 from functools import lru_cache
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -15,12 +16,13 @@ import cdx_approval
 from cdx_setup import doctor_command, hooks_enabled
 from cdx_lifecycle import (CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
                            code_text, language, language_line, nested_tools, patch_targets, pre_tool, record_rules,
-                           shell_commands, stopping)
-from runtime import TOOLS, Refused, checkout, contained, git, primary, specification
+                           shell_commands, shell_view, stopping)
+from runtime import TOOLS, Refused, base_module, checkout, contained, git, primary, specification
 
 READ_COMMANDS = {"ls", "pwd", "rg", "grep", "cat", "get-location", "get-content",
                  "get-item", "get-childitem", "select-string", "test-path"}
-PROTECTED = {".git", ".codex", ".github", "agents.md", ".gitignore"}
+# AGENTS.md is not here since 5.0.0 KI-217: it is CDX_AGENTS_MD below, as strong as the base G40 for CLAUDE.md.
+PROTECTED = {".git", ".codex", ".github", ".gitignore"}
 STATE_PROTECTED = {"adapters", "tools", "brief-history", "director_work.json"}
 # Operator-only commands are matched on the command itself (its program, its subcommand, a script run by
 # `<runner> run`, its flags), never on quoted text: `git commit -m "release notes"` is not a release.
@@ -82,6 +84,18 @@ BLOCK_RULES = [
                 "locked": True},
                {"tool_name": "apply_patch", "tool_input": {"command": "*** Add File: DIRECTOR/RESUME_STATE.md\n+x"}},
                {"tool_name": "Write", "tool_input": {"file_path": "DIRECTOR/INDEX.md"}}]},
+    {"id": "CDX_AGENTS_MD",
+     "purpose": "Codex 每次都讀的規則檔（任何一層的 AGENTS.md、AGENTS.override.md，和 Codex 全域的那兩個）由使用者或總監定，"
+                "代理不自己改；地位同 Claude 的 CLAUDE.md，強度照基板 G40",
+     "why_not_remind": "代理改掉自己的規則檔，就能拿掉其他所有護欄；提醒出現時規則已經換掉，下一輪起就照新規則走",
+     "way_out": "使用者自己改這個檔；總監的對話裡，使用者最新一則訊息明說「可以，改 AGENTS.md」就放行（Codex 沒有確認視窗）；"
+                "讀、搜尋、寫別的檔照常",
+     "allow": [{"tool_name": "Bash", "tool_input": {"command": "cat AGENTS.md"}},
+               {"tool_name": "Bash", "tool_input": {"command": 'rg -n "rule" AGENTS.md'}},
+               {"tool_name": "Bash", "tool_input": {"command": "git diff AGENTS.md"}},
+               {"tool_name": "apply_patch", "tool_input": {"command": "*** Add File: docs/AGENTS-notes.md\n+x"},
+                "locked": True},
+               {"tool_name": "Write", "tool_input": {"file_path": "docs/agents_guide.md"}, "locked": True}]},
     {"id": "CDX_COMPOUND",
      "purpose": "看不出實際動作的串接命令（; && | 重導向、$() ）不猜，請拆開",
      "why_not_remind": "串接裡可以藏 push 或刪除，Hook 讀不出來就等於沒檢查",
@@ -132,6 +146,90 @@ def base_denial(reason):
     rule = found.group(2) or found.group(1)
     head, said, way = text.rpartition(" Allowed: ")
     return denial(head, rule, way.strip()) if said and way.strip() else denial(text, rule, BASE_WAY)
+
+
+# 5.0.0 KI-217: the rules files Codex loads every turn (learn.chatgpt.com/docs/agent-configuration/agents-md: in the
+# Codex home AGENTS.override.md, else AGENTS.md; in each folder from the project root down AGENTS.override.md, then
+# AGENTS.md). Writing, moving or deleting one, by a write tool, a patch or a shell line (> , mv, rm, sed -i,
+# Set-Content ...), is matched by the base hook_guard's own path-rule matcher (shell_write), with the decision of the
+# base rule G40 (CLAUDE.md) read from guard_rules.json: worker deny, director ask. Codex fails open on a hook "ask"
+# (it reports the hook as failed and runs the call), so an ask here is the KI-024 route: the user's latest message
+# names the change. The installer's own AGENTS.md block (cdx_setup) is written by Python, not by a tool call.
+RULES_FILE_NAMES = ("AGENTS.md", "AGENTS.override.md")
+RULES_FILE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"]
+RULES_FILE_MIRRORS = "G40"
+RULES_FILE_TEXT = ("AGENTS.md／AGENTS.override.md 是 Codex 每輪都讀的規則檔（等同 Claude 的 CLAUDE.md），"
+                   "由使用者或總監維護，代理不寫、不搬、不刪。")
+
+
+def rules_file_globs():
+    globs = [f"**/{name}" for name in RULES_FILE_NAMES] + [f"~/.codex/{name}" for name in RULES_FILE_NAMES]
+    if os.environ.get("CODEX_HOME"):
+        globs += [(Path(os.environ["CODEX_HOME"]).expanduser().resolve() / name).as_posix() for name in RULES_FILE_NAMES]
+    return globs
+
+
+def rules_file_probes(call, work):
+    """The calls the base matcher reads: an Edit for each file a write tool or patch changes, and the shell commands
+    as hook_guard sees them (Bash or PowerShell, one per command of a code tool)."""
+    name, data = call.get("tool_name"), call.get("tool_input")
+    cwd = call.get("cwd") or str(work)
+    paths = []
+    if name in PATCH_TOOLS and isinstance(data, dict):
+        paths = patch_targets(call, work) or [Path(cwd) / data[field] for field in PATH_FIELDS
+                                              if isinstance(data.get(field), str) and data[field]]
+    elif name in CODE_TOOLS:
+        code = code_text(call)
+        if code is not None and ("apply_patch" in nested_tools(call) or PATCH_PATH.search(code)):
+            body = code if PATCH_PATH.search(code) else code.replace("\\n", "\n")
+            paths = patch_targets({"tool_input": {"command": body}, "cwd": call.get("cwd")}, work)
+    probes = [{"tool_name": "Edit", "tool_input": {"file_path": str(path)}, "cwd": cwd} for path in paths]
+    if name in SHELL_TOOLS or name in CODE_TOOLS:
+        probes += [dict(view, cwd=cwd) for view in shell_view(call) if isinstance(view.get("tool_input"), dict)]
+    return probes
+
+
+def mirrored_decision(guard):
+    """G40's decision per profile from the guard_rules.json installed beside the base tools; unreadable: deny."""
+    try:
+        rules = guard.load_rules(str(TOOLS / "guard_rules.json"))["rules"]
+        found = next(rule["decision"] for rule in rules if rule.get("id") == RULES_FILE_MIRRORS)
+        return {profile: str(found[profile]) for profile in ("worker", "director")}
+    except Exception:  # noqa: BLE001 - a rules file that cannot be read never opens the rules files
+        return {"worker": "deny", "director": "deny"}
+
+
+def session_profile(call, director):
+    """director for a session the runtime roles mark (the base DW6 test, is_director), else worker."""
+    try:
+        roles = base_module("_runtime").load_runtime(director / "director_work.json")[0]["roles"]
+        return "director" if base_guard().is_director(call, roles) else "worker"
+    except (ValueError, KeyError, TypeError, AttributeError, ImportError):
+        return "worker"
+
+
+def rules_file_check(call, director, work):
+    """KI-217: a denial, or None (the call does not change a rules file, or the user's words allow it)."""
+    probes = rules_file_probes(call, work)
+    if not probes:
+        return None
+    guard = base_guard()
+    if guard is None:
+        return denial("讀不到基板 hook_guard，無法確認這一步有沒有改到 AGENTS.md。")
+    rule = {"id": "CDX_AGENTS_MD", "category": "config", "decision": {"worker": "deny", "director": "deny"},
+            "reason": RULES_FILE_TEXT, "match": {"kind": "path", "tools": RULES_FILE_TOOLS,
+                                                  "globs": rules_file_globs(), "shell_write": True}}
+    data = {"schema_version": 1, "rules": [rule]}
+    if not any(hit[1] == rule["id"] for probe in probes
+               for hit in guard.decide(data, "worker", probe, TOOLS / "guard_rules.json")):
+        return None
+    decision = mirrored_decision(guard).get(session_profile(call, director), "deny")
+    if decision == "ask":
+        why = cdx_approval.consent(call, director, {"rules"})
+        return denial(f"{RULES_FILE_TEXT}{why}", "CDX_AGENTS_MD") if why else None
+    if decision in ("remind", "none"):
+        return None
+    return denial(RULES_FILE_TEXT, "CDX_AGENTS_MD")
 
 
 @lru_cache(maxsize=None)
@@ -385,6 +483,9 @@ def check_tool(call, director, work):
             why = cdx_approval.consent(call, director, {MCP_CONSENT[verb]})
             return denial(why, "CDX_IRREVERSIBLE") if why else {}
         return gate(director)
+    rules_file = rules_file_check(call, director, work)
+    if rules_file:
+        return rules_file
     if name in CODE_TOOLS:
         return check_code(call, director, work)
     if not isinstance(data, dict):

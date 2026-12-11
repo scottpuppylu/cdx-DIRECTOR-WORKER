@@ -1463,6 +1463,7 @@ class AdapterTest(unittest.TestCase):
                  ("CDX_SPEC_BEFORE_LOCK", "Bash", {"command": "npm install"}, False),
                  ("CDX_PROTECTED_PATHS", "apply_patch", {"command": "*** Add File: DIRECTOR/tools/x.py\n+x"}, False),
                  ("CDX_PROTECTED_PATHS", "Write", {"file_path": ".codex/config.toml"}, False),
+                 ("CDX_AGENTS_MD", "Bash", {"command": "echo x > AGENTS.md"}, False),
                  ("CDX_COMPOUND", "Bash", {"command": "git status ; git push"}, False),
                  ("CDX_CANNOT_CHECK", "Bash", {}, False),
                  ("CDX_CANNOT_CHECK", "apply_patch", "not an object", False),
@@ -1667,6 +1668,75 @@ class AdapterTest(unittest.TestCase):
                 self.assertNotIn("稽核紀錄", said)
         self.assertEqual(len(found[0].read_text(encoding="utf-8").splitlines()), 2)
 
+    def test_ki_217_agents_md_is_guarded_like_claude_md(self):
+        # 5.0.0 KI-217: AGENTS.md / AGENTS.override.md at any depth, and the two in the Codex home (~/.codex or
+        # CODEX_HOME), are the rules Codex reads every turn, as CLAUDE.md is for Claude: writing, moving or deleting
+        # one (write tool, patch, a code tool's patch, or a shell line: >, mv, rm, sed -i, Set-Content, Remove-Item)
+        # is stopped with the strength of the base rule G40 read from guard_rules.json (worker deny; director ask,
+        # which in Codex is the user's own words since a hook "ask" fails open); reading, searching and other files
+        # pass; the installer still writes its AGENTS.md block.
+        home = self.root / "codex home"
+        home.mkdir()
+        previous = os.environ.get("CODEX_HOME")
+        os.environ["CODEX_HOME"] = str(home)
+        self.addCleanup(lambda: os.environ.pop("CODEX_HOME") if previous is None
+                        else os.environ.__setitem__("CODEX_HOME", previous))
+        self.install()
+        self.approve()
+        block = (self.repo / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("cdxdw", block.lower(), "the installer did not write its AGENTS.md block with the hooks on")
+        self.assertEqual(self.cli("install", "--mode", "general", "--execute").count("CDX_INSTALL: APPLIED"), 1)
+        writes = [("apply_patch", {"command": "*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-a\n+b\n*** End Patch"}),
+                  ("apply_patch", {"command": "*** Begin Patch\n*** Add File: sub/deep/AGENTS.md\n+x\n*** End Patch"}),
+                  ("Write", {"file_path": "AGENTS.override.md"}),
+                  ("Edit", {"file_path": "sub/agents.md"}),
+                  ("exec", {"code": 'apply_patch("*** Begin Patch\n*** Add File: AGENTS.md\n+x\n*** End Patch")'}),
+                  ("Bash", {"command": "echo x > AGENTS.md"}),
+                  ("Bash", {"command": "echo x >> sub/AGENTS.override.md"}),
+                  ("Bash", {"command": "mv AGENTS.md old-rules.md"}),
+                  ("Bash", {"command": "rm AGENTS.md"}),
+                  ("Bash", {"command": "sed -i s/deny/allow/ AGENTS.md"}),
+                  ("Bash", {"command": "Set-Content -Path AGENTS.md -Value x"}),
+                  ("Bash", {"command": "Remove-Item sub/AGENTS.md"}),
+                  ("Bash", {"command": "echo x > ~/.codex/AGENTS.md"}),
+                  ("Bash", {"command": f"echo x > '{home.as_posix()}/AGENTS.override.md'"}),
+                  ("Write", {"file_path": str(home / "AGENTS.md")})]
+        passes = [("Bash", {"command": "cat AGENTS.md"}), ("Bash", {"command": 'rg -n "rule" AGENTS.md'}),
+                  ("Bash", {"command": "grep -n deny AGENTS.md sub/AGENTS.md"}), ("Bash", {"command": "git diff AGENTS.md"}),
+                  ("Bash", {"command": "cp AGENTS.md notes/rules-copy.md"}),
+                  ("Read", {"file_path": "AGENTS.md"}),
+                  ("Write", {"file_path": "docs/AGENTS-notes.md"}),
+                  ("apply_patch", {"command": "*** Begin Patch\n*** Add File: docs/agents_guide.md\n+x\n*** End Patch"})]
+        for name, arg in writes:
+            with self.subTest(worker=name, arg=arg):
+                self.assertIn("［CDX_AGENTS_MD］", self.reason(self.act(name, arg)))
+        for name, arg in passes:
+            with self.subTest(passes=name, arg=arg):
+                self.assertEqual(self.act(name, arg), {})
+        # a worker's own words do not open it (G40 worker: deny)
+        said = self.user_rollout("可以，改 AGENTS.md", name="rollout-worker.jsonl")
+        self.assertIn("［CDX_AGENTS_MD］", self.reason(self.act("Bash", {"command": "echo x > AGENTS.md"}, said)))
+        # director (G40 director: ask; DW6 lets it write AGENTS.md here): the user's latest words decide; a no is a no
+        self.set_roles(director_sessions=["director-test"], director_may_write=["**/AGENTS.md"])
+        edit = ("apply_patch", {"command": "*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-a\n+b\n*** End Patch"})
+        for words, allowed in (("繼續做下一項", False), ("不要改 AGENTS.md", False), ("可以，改 AGENTS.md", True),
+                               ("ok, edit AGENTS.md", True)):
+            rollout = self.user_rollout(words, name=f"rollout-director-{allowed}-{len(words)}.jsonl")
+            with self.subTest(director=words):
+                reply = self.act(*edit, rollout, session="director-test")
+                if allowed:
+                    self.assertEqual(reply, {})
+                else:
+                    self.assertIn("［CDX_AGENTS_MD］", self.reason(reply))
+        # the strength comes from guard_rules.json, not from the adapter: G40 director deny -> no words open it
+        rules_file = self.director / "tools" / "guard_rules.json"
+        rules = json.loads(rules_file.read_bytes())
+        g40 = next(rule for rule in rules["rules"] if rule["id"] == "G40")
+        g40["decision"] = {"worker": "deny", "director": "deny"}
+        rules_file.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
+        rollout = self.user_rollout("可以，改 AGENTS.md", name="rollout-director-g40-deny.jsonl")
+        self.assertIn("［CDX_AGENTS_MD］", self.reason(self.act(*edit, rollout, session="director-test")))
+
 # 5.0.0 (KI-003, cdx layer): tools/regress_all.py runs a registered test as a function of this module and reads the
 # `checks`, `failures` and `skipped` it leaves; each function below runs that one AdapterTest test.
 checks = 0
@@ -1704,6 +1774,7 @@ def main(registered=(
         "test_ki_094_prepare_uses_base_worktree_folder",
         "test_ki_199_tree_ended_after_root_is_gone",
         "test_ki_198_deny_is_written_to_the_action_log",
+        "test_ki_217_agents_md_is_guarded_like_claude_md",
         )):
     """The whole suite. `registered` are the tests listed in tools/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

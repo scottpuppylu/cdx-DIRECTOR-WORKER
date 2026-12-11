@@ -1340,6 +1340,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "each Codex hook deny is one base audit_log decision line (rule CDX_COMPOUND / base D02, reason = deny text) that audit_log verify accepts; a base deny names its base rule; director_work.json audit_log is used; an unwritable log keeps the same deny plus one warning; allowed calls write nothing"
+    },
+    {
+      "name": "test_ki_217_agents_md_is_guarded_like_claude_md",
+      "ki": "KI-217",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "writing, moving or deleting AGENTS.md / AGENTS.override.md at any depth or in the Codex home (write tool, patch, code tool patch, shell >, mv, rm, sed -i, Set-Content, Remove-Item) is CDX_AGENTS_MD with G40's strength from guard_rules.json: worker deny even with the user's words; director allowed only when the user's latest words name the change; G40 director deny in guard_rules.json closes that; reading, grep, git diff and other files pass; the installer still writes its AGENTS.md block"
     }
   ]
 }

@@ -49,10 +49,13 @@ ACTION_WORDS = {
     "send": ("send", "post", "share", "forward", "reply", "invite", "upload", "寄", "傳送", "發送", "發訊", "回覆",
              "分享", "轉寄", "邀請", "上傳"),
     "pay": ("pay", "buy", "purchase", "transfer", "charge", "refund", "付款", "購買", "下單", "轉帳", "退款"),
+    # 5.0.0 KI-217: the verb is part of each phrase, so 「不要改 AGENTS.md」 is a negation, not a yes
+    "rules": ("edit agents.md", "update agents.md", "change agents.md", "改agents.md", "修改 agents.md",
+              "更新 agents.md", "改 agents.override.md", "改規則檔", "改 AGENTS.md"),
 }
 ACTION_NAMES = {"push": "push／推送", "tag": "tag／標籤", "publish": "發布", "release": "發版", "deploy": "部署",
                 "stash": "stash／暫存", "config": "改設定", "reset": "reset／重設", "clean": "清理", "delete": "刪除",
-                "force": "強制（--force／--hard）", "send": "對外發送", "pay": "付款"}
+                "force": "強制（--force／--hard）", "send": "對外發送", "pay": "付款", "rules": "改 AGENTS.md 規則檔"}
 NEGATION = re.compile(r"(?:不要|不用|不准|不能|不可以|不必|不|別再|別|勿|禁止|沒有|沒|未|\b(?:don'?t|do\s+not|cannot|"
                       r"can'?t|won'?t|not|never|no))\s*[,，、]?\s*$", re.I)
 
