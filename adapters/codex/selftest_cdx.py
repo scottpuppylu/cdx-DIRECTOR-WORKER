@@ -523,8 +523,8 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(cdx_hook.respond(worker, self.director), {})
         whole = self.mutant("cdx_lifecycle", [(
             '    return [dict(call, tool_input={"path": path}) for path in targets] or [call]', "    return [call]")])
-        first = self.mutant("cdx_lifecycle", [("    for each in guard_calls(call, director):",
-                                               "    for each in guard_calls(call, director)[:1]:")])
+        first = self.mutant("cdx_lifecycle", [("for part in guard_calls(view, director)):",
+                                               "for part in guard_calls(view, director)[:1]):")])
         with patch.object(cdx_hook, "pre_tool", whole.pre_tool):
             self.assertIn("DIRECTOR_WRITE_BLOCKED", json.dumps(cdx_hook.respond(state, self.director)))
         with patch.object(cdx_hook, "pre_tool", first.pre_tool):
@@ -594,10 +594,13 @@ class AdapterTest(unittest.TestCase):
             seen.clear()
             cdx_hook.respond(self.event("Bash", {"command": "git status"}), self.director)
             self.assertEqual(seen, ["hook_guard", "usage_line"])
-        self.assertDenied(self.hook("mcp__files__read_file", {"path": "product.txt"}))
+        # 5.0.0 KI-021: an MCP tool whose name starts with a reading verb runs (no spec gate); a sending one needs
+        # the user's own words (KI-024).
+        self.assertNotIn("hookSpecificOutput", self.hook("mcp__files__read_file", {"path": "product.txt"}))
+        self.assertDenied(self.hook("mcp__mail__send_message", {"to": "x"}))
         skipped = self.mutant("cdx_lifecycle", [(
-            "    for each in guard_calls(call, director):",
-            "    for each in ([] if call.get('tool_name') in READ_TOOLS else guard_calls(call, director)):")])
+            "for part in guard_calls(view, director)):",
+            "for part in ([] if call.get('tool_name') in READ_TOOLS else guard_calls(view, director))):")])
         with spy_on(skipped), patch.object(cdx_hook, "pre_tool", skipped.pre_tool):
             seen.clear()
             cdx_hook.respond(self.event(*reads[0]), self.director)
@@ -634,8 +637,8 @@ class AdapterTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertDenied(self.hook("Bash", {"command": command}))
         wide = self.mutant("cdx_hook", [(
-            "        if operator_only(words):",
-            "        if re.search(r'(?i)\\b(?:push|publish|deploy|release|clean|stash|rm|del)\\b', command):")])
+            "    found = set()",
+            "    found = set(re.findall(r'(?i)\\b(?:push|publish|deploy|release|clean|stash|rm|del)\\b', ' '.join(words)))")])
         self.assertDenied(wide.check_tool(self.event("Bash", {"command": allowed[0]}), self.director, self.repo))
 
     def test_git_read_forms_follow_the_base_reading(self):
@@ -802,11 +805,13 @@ class AdapterTest(unittest.TestCase):
             args = ["--repo", str(self.repo), "onboard", "--hooks", "on", "--execute", "--codex", "fixture-codex",
                     "--no-auto-trust"]
             call.side_effect = [self.inventory("modified"), self.inventory("trusted")]
-            self.assertEqual(cdxdw.main(args), 0)
+            self.assertEqual(cdxdw.main(args + ["--wait", "5"]), 0)
             self.assertEqual(call.call_count, 2)
+            self.assertEqual(json.loads((self.director / PROFILE).read_bytes()), {"hooks": True})
             call.side_effect = None
             call.return_value = self.inventory("untrusted")
-            self.assertEqual(cdxdw.main(args + ["--wait", "0"]), 3)
+            self.assertEqual(cdxdw.main(args + ["--wait", "0"]), 0)  # 5.0.0 KI-026: the tool gates take over
+            self.assertEqual(json.loads((self.director / PROFILE).read_bytes()), {"hooks": False})
 
 
     # cdx.15: onboarding trusts only this package's own hooks through the host, after a backup; anything else
@@ -933,19 +938,401 @@ class AdapterTest(unittest.TestCase):
                 self.assertIn("CDX_DOCTOR: PASS hooks=off", self.cli("doctor"))
         self.assertIn("不支援", cdxdw.trust_failure(cdxdw.RPCError("hooks/list", {"code": -32601})))
 
-    def test_no_auto_trust_keeps_the_review_flow(self):
+    def test_ki_026_no_review_hooks_text(self):
+        # 5.0.0 KI-026: untrusted project hooks are never a step for the user (no "Review hooks", no /hooks, no
+        # waiting for a click): with --no-auto-trust the onboarding says so and falls back to the tool gates.
         host, factory = self.fake_host()
         before = host.config.read_bytes()
-        code, out = self.onboard(factory, "--no-auto-trust", "--wait", "0")
-        self.assertEqual(code, 3, out)
-        self.assertIn("CDX_ONBOARD: REVIEW_REQUIRED", out)
-        self.assertIn("CDX_ONBOARD: WAITING_FOR_TRUST", out)
-        self.assertNotIn("CDX_HOOK_TRUST", out)
+        code, out = self.onboard(factory, "--no-auto-trust")
+        self.assertEqual(code, 0, out)
+        for text in ("CDX_ONBOARD: HOOKS_UNTRUSTED", "CDX_HOOK_TRUST: FALLBACK hooks=off", "CDX_ONBOARD: READY gate=tools"):
+            self.assertIn(text, out)
+        user_step = r"Review hooks|`/hooks`|(?<![\w.])/hooks(?![\w.])|REVIEW_REQUIRED|WAITING_FOR_TRUST"
+        self.assertNotRegex(out, user_step)
         self.assertEqual({method for method, _ in host.calls}, {"hooks/list"})
         self.assertEqual(host.config.read_bytes(), before)
         self.assertEqual(list(host.config.parent.glob("*.bak")), [])
-        self.assertEqual(json.loads((self.director / PROFILE).read_bytes()), {"hooks": True})
+        self.assertEqual(json.loads((self.director / PROFILE).read_bytes()), {"hooks": False})
+        self.assertIn("CDX_DOCTOR: PASS hooks=off", self.cli("doctor"))
+        self.assertNotRegex(self.cli("onboard", "--help"), user_step)
+        self.assertNotRegex((HERE / "README.md").read_text(encoding="utf-8"), user_step)
+
+    # 5.0.0 KI-021..KI-025: the Codex host as seen in local rollouts on 2026-12-12 (tool names, rollout fields).
+    def call_hook(self, payload):
+        entry = self.director / "adapters" / "codex" / "cdx_hook.py"
+        p = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(entry), "--director", str(self.director)],
+                           input=json.dumps(payload), capture_output=True, encoding="utf-8")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout) if p.stdout.strip() else {}
+
+    def user_rollout(self, *texts, agent=None, thread="user", source="vscode", name="rollout-main.jsonl", cwd=None,
+                     legacy=False):
+        """A Codex rollout in the field structure of local rollout files: session_meta first, then each message the
+        user typed (the response_item and the event_msg item_completed UserMessage Codex writes for it; legacy: the
+        older event_msg user_message), then the assistant's own words when `agent` is given."""
+        rows = [{"timestamp": "2026-12-12T01:00:00.000Z", "type": "session_meta",
+                 "payload": {"id": "sess-fixture", "source": source, "thread_source": thread,
+                             "cwd": str(cwd or self.repo), "originator": "codex_vscode"}}]
+        for n, text in enumerate(texts):
+            rows.append({"timestamp": "2026-12-12T01:01:00.000Z", "type": "response_item",
+                         "payload": {"type": "message", "role": "user",
+                                     "content": [{"type": "input_text", "text": text}]}})
+            said = ({"type": "user_message", "message": text} if legacy else
+                    {"type": "item_completed", "turn_id": f"turn-{n}",
+                     "item": {"type": "UserMessage", "id": f"user-{n}", "content": [{"type": "text", "text": text}]}})
+            rows.append({"timestamp": "2026-12-12T01:01:00.000Z", "type": "event_msg", "payload": said})
+        if agent:
+            rows.append({"timestamp": "2026-12-12T01:02:00.000Z", "type": "event_msg",
+                         "payload": {"type": "item_completed", "turn_id": "turn-agent",
+                                     "item": {"type": "AgentMessage", "phase": "final_answer",
+                                              "content": [{"type": "Text", "text": agent}]}}})
+        path = self.root / name
+        path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        return path
+
+    def act(self, name, arg, rollout=None, session="sess-fixture"):
+        call = dict(self.event(name, arg), session_id=session)
+        if rollout:
+            call["transcript_path"] = str(rollout)
+        return self.call_hook(call)
+
+    def say(self, text, rollout=None, session="sess-fixture"):
+        call = {"hook_event_name": "UserPromptSubmit", "cwd": str(self.repo), "session_id": session,
+                "turn_id": "turn-said", "prompt": text}
+        if rollout:
+            call["transcript_path"] = str(rollout)
+        return self.call_hook(call)
+
+    def reason(self, reply):
+        self.assertDenied(reply)
+        return reply["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def main_out(self, *args):
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")  # main() reconfigures stdout
+        with redirect_stdout(out):
+            code = cdxdw.main(["--repo", str(self.repo), *args])
+        out.flush()
+        return code, out.buffer.getvalue().decode("utf-8")
+
+    def test_ki_021_unlisted_after_lock_policy(self):
+        # KI-021: a tool name the hook does not know runs and is written down (ALLOW_UNLISTED), before and after LOCK;
+        # tools that start or steer agents wait for the approved spec; MCP tools go by the verb of their name.
+        self.install()
+        log = self.director / ".dw_state" / "codex-unlisted.jsonl"
+        quiet = [("wait", {"cell_id": "1"}), ("sleep", {"ms": 10}), ("request_user_input_async", {"questions": []}),
+                 ("send_message_to_user_async", {"message": "進度"}), ("followup_task", {"message": "接著做"}),
+                 ("mcp__files__list_files", {}), ("mcp__docs__read_doc", {"id": "x"}),
+                 ("mcp__cal__searchEvents", {"q": "x"})]
+        gated = [("spawn_agent", {"message": "draft"}), ("send_input", {"id": "a", "message": "go"}),
+                 ("mcp__files__write_file", {"path": "x"}), ("mcp__db__update_record", {"id": 1})]
+        unknown = ("future_tool", {"x": 1})
+        for name, arg in quiet + [unknown]:
+            with self.subTest(name=name, locked=False):
+                self.assertEqual(self.hook(name, arg), {})
+        for name, arg in gated:
+            with self.subTest(name=name, locked=False):
+                self.assertDenied(self.hook(name, arg))
+        rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(row["decision"], row["tool"], row["fields"]) for row in rows],
+                         [("ALLOW_UNLISTED", "future_tool", ["x"])])
+        self.approve()
+        for name, arg in quiet + gated + [unknown]:
+            with self.subTest(name=name, locked=True):
+                self.assertEqual(self.hook(name, arg), {})
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 2)
+        for name in ("mcp__mail__send_message", "mcp__github__push_files", "mcp__drive__delete_file",
+                     "mcp__shop__buy_item"):
+            with self.subTest(name=name):
+                self.assertIn("收不回來", self.reason(self.hook(name, {})))
+
+    def test_ki_021_exec_js_as_shell(self):
+        # KI-021: Codex's exec / js tools carry JavaScript that calls nested tools; each literal command inside is
+        # checked as a shell command, and a shell command given as a list is read as the command it runs.
+        self.install()
+
+        def js(*commands):
+            return "".join(f"await tools.exec_command({{cmd: {json.dumps(command)}}});\n" for command in commands)
+        reading = [("exec", js('rg -n "a|b" docs')), ("exec", js("git status", "git log --oneline -3")),
+                   ("js", {"code": js("Get-ChildItem")}), ("exec_command", {"cmd": "git status"}),
+                   ("shell", {"command": ["bash", "-lc", "git status"]}),
+                   ("exec", 'await tools.view_image({path: "a.png"})'),
+                   ("exec", 'await tools.apply_patch("*** Begin Patch\\n*** Add File: DIRECTOR/NOTES.md\\n+x\\n'
+                            '*** End Patch")')]
+        writing = [("exec", js("npm install")),
+                   ("exec", "const c = 'npm ' + 'install';\nawait tools.exec_command({cmd: c});"),
+                   ("exec", "await tools.browser_click({x: 1})"),
+                   ("exec", 'await tools.apply_patch("*** Begin Patch\\n*** Add File: product.md\\n+x\\n*** End Patch")'),
+                   ("shell", {"command": ["bash", "-lc", "touch product.txt"]}), ("exec_command", {"cmd": "npm test"})]
+        never = [("exec", js("git push origin topic")), ("exec", js("git status", "git tag v1")),
+                 ("exec", js("git status; git push")), ("shell", {"command": ["bash", "-lc", "git push origin topic"]}),
+                 ("exec_command", {"cmd": "git reset --hard HEAD"}),
+                 ("exec", 'await tools.apply_patch("*** Begin Patch\\n*** Add File: DIRECTOR/tools/x.py\\n+x\\n'
+                          '*** End Patch")')]
+        for locked in (False, True):
+            if locked:
+                self.approve()
+            for group, allowed in ((reading, True), (writing, locked), (never, False)):
+                for name, arg in group:
+                    with self.subTest(name=name, arg=arg, locked=locked):
+                        reply = self.hook(name, arg)
+                        if allowed:
+                            self.assertEqual(reply, {})
+                        else:
+                            self.assertDenied(reply)
+
+    def test_ki_021_block_rules_have_purpose_and_counterexamples(self):
+        # 5.0.0 common rule 3: each stop of this hook says why, why a reminder is not enough and the way out, and
+        # lists at least 3 calls that must pass; each runs through the installed hook here (false blocks: 0).
+        self.install()
+        self.assertEqual(len({rule["id"] for rule in cdx_hook.BLOCK_RULES}), len(cdx_hook.BLOCK_RULES))
+        entries = []
+        for rule in cdx_hook.BLOCK_RULES:
+            with self.subTest(rule=rule["id"]):
+                for key in ("purpose", "why_not_remind", "way_out"):
+                    self.assertGreater(len(rule.get(key, "").strip()), 8, key)
+                self.assertGreaterEqual(len(rule["allow"]), 3)
+                entries += [(rule["id"], n, entry) for n, entry in enumerate(rule["allow"])]
+        for locked in (False, True):
+            if locked:
+                self.approve()
+            for rule, n, entry in entries:
+                if bool(entry.get("locked")) != locked:
+                    continue
+                rollout = (self.user_rollout(entry["said"], name=f"rollout-{rule}-{n}.jsonl")
+                           if entry.get("said") else None)
+                with self.subTest(rule=rule, allow=n):
+                    self.assertEqual(self.act(entry["tool_name"], entry["tool_input"], rollout), {})
+
+    def test_ki_022_check_tool_command_list(self):
+        # KI-022: the tool route (`cdxdw.py check-tool`, when the hooks are off) applies the same command list,
+        # paths and spec gate as the hook, not only the base hook_guard.
+        self.install("beginner", "off")
+
+        def check(name, arg):
+            payload = {"session_id": "sess-tool", "tool_name": name, "tool_input": arg}
+            return run(sys.executable, "-I", "-B", "-X", "utf8", HERE / "cdxdw.py", "--repo", self.repo, "check-tool",
+                       input_text=json.dumps(payload))
+        reading = [("Bash", {"command": "git status"}), ("Read", {"file_path": "product.txt"}),
+                   ("exec", {"code": 'await tools.exec_command({cmd: "rg -n x docs"})'})]
+        writing = [("Bash", {"command": "npm install"}), ("apply_patch", {"command": "*** Add File: product.md\n+x"})]
+        never = [("Bash", {"command": "git push origin topic"}), ("Bash", {"command": "git status ; git push"}),
+                 ("Bash", {"command": "git tag v1"}),
+                 ("apply_patch", {"command": "*** Add File: DIRECTOR/tools/x.py\n+x"}),
+                 ("Write", {"file_path": ".codex/config.toml"})]
+        for locked in (False, True):
+            if locked:
+                self.approve()
+            for group, allowed in ((reading, True), (writing, locked), (never, False)):
+                for name, arg in group:
+                    with self.subTest(name=name, arg=arg, locked=locked):
+                        result = check(name, arg)
+                        self.assertEqual(result.returncode, 0 if allowed else 2, result.stdout + result.stderr)
+                        self.assertNotIn("Traceback", result.stderr)
+
+    def test_ki_023_chat_approval_userpromptsubmit(self):
+        # KI-023: the approval comes from what the user typed in this Codex chat. UserPromptSubmit keeps the prompt;
+        # when the agent runs approve, the hook runs the base approve --from-chat itself with those words, so nobody
+        # runs a command by hand. The agent's words, a subagent's thread and a line a command added do not count.
+        self.install()
+        self.brief()
+        words = "對，就是這樣，開始做"
+        command = {"command": "python DIRECTOR/tools/spec_gate.py approve --brief DIRECTOR/BRIEF.md"}
+        product = ("apply_patch", {"command": "*** Add File: product.md\n+fixture"})
+        folder = self.director / "brief-history"
+        self.assertIn("CDX_SPEC_APPROVAL: FAIL", self.reason(self.act("Bash", command)))
+        early = self.user_rollout("先看一下初衷卡", agent=words, name="rollout-early.jsonl")
+        self.say("先看一下初衷卡", early)
+        self.assertIn("CDX_SPEC_APPROVAL: FAIL", self.reason(self.act("Bash", command, early)))
+        with (folder / "codex-chat.jsonl").open("a", encoding="utf-8") as handle:  # written by a command
+            handle.write(json.dumps({"role": "user", "content": words, "session_id": "sess-fixture"},
+                                    ensure_ascii=False) + "\n")
+        self.assertIn("CDX_SPEC_APPROVAL: FAIL", self.reason(self.act("Bash", command, early)))
+        sub = self.user_rollout(words, thread="subagent", source={"subagent": {"thread_spawn": {"depth": 1}}},
+                                name="rollout-sub.jsonl")
+        self.assertIn("子代理", self.reason(self.act("Bash", command, sub)))
+        self.assertDenied(self.act(*product))
+        self.assertEqual(list(folder.glob("*.approval.json")), [])
+        said = self.user_rollout("先看一下初衷卡", words, name="rollout-said.jsonl")
+        self.say(words, said)
+        self.assertIn("CDX_SPEC_APPROVAL: PASS", self.reason(self.act("Bash", command, said)))
+        records = list(folder.glob("*.approval.json"))
+        self.assertEqual(len(records), 1)
+        saved = json.loads(records[0].read_text(encoding="utf-8"))
+        self.assertEqual((saved["source"], saved["verified"], saved["host"], saved["rollout_checked"],
+                          saved["session_id"], saved["rollout"]),
+                         ("transcript", True, "codex", True, "sess-fixture", str(said)))
+        evidence = records[0].with_name(records[0].name.replace(".approval.json", ".chat.jsonl"))
+        self.assertIn(words, evidence.read_text(encoding="utf-8"))
+        self.assertEqual(self.act(*product), {})
+        self.assertEqual(self.cli("spec-check").splitlines()[-1].split()[1], "PASS")
+        self.assertEqual(self.hook("apply_patch", {"command": "*** Add File: DIRECTOR/brief-history/x.md\n+x"}).get(
+            "hookSpecificOutput", {}).get("permissionDecision"), "deny")
+
+    def test_ki_023_chat_approval_tool_route(self):
+        # KI-023 with the hooks off: `cdxdw.py approve` (the agent runs it after the user confirmed) reads the user's
+        # messages from this project's newest main-thread rollout under CODEX_HOME (read only) and approves the same way.
+        self.install("beginner", "off")
+        self.brief()
+        words = "對，就是這樣，開始做"
+        day = self.root / "codex-home" / "sessions" / "2026" / "12" / "12"
+        day.mkdir(parents=True)
+        main = day / "rollout-main.jsonl"
+        self.user_rollout("先看初衷卡", name="first.jsonl").replace(main)
+        newer = [(self.user_rollout(words, name="other.jsonl", cwd=self.root), day / "rollout-other.jsonl"),
+                 (self.user_rollout(words, thread="subagent", source={"subagent": "review"}, name="sub.jsonl"),
+                  day / "rollout-sub.jsonl")]
+        for n, (made, target) in enumerate(newer, 1):
+            made.replace(target)
+            os.utime(target, (main.stat().st_mtime + 10 * n,) * 2)
+        with patch.dict(os.environ, {"CODEX_HOME": str(day.parents[3])}):
+            code, out = self.main_out("approve")
+            self.assertEqual(code, 2, out)
+            self.assertIn("CDX_SPEC_APPROVAL: FAIL", out)
+            self.assertEqual(list((self.director / "brief-history").glob("*.approval.json")), [])
+            stamp = main.stat().st_mtime
+            self.user_rollout("先看初衷卡", words, name="first.jsonl").replace(main)
+            os.utime(main, (stamp, stamp))
+            code, out = self.main_out("approve")
+        self.assertEqual(code, 0, out)
+        self.assertIn("CDX_SPEC_APPROVAL: PASS", out)
+        saved = json.loads(next((self.director / "brief-history").glob("*.approval.json")).read_text(encoding="utf-8"))
+        self.assertEqual((saved["verified"], saved["rollout"], saved["session_id"]), (True, str(main), "sess-fixture"))
+        self.assertEqual(self.cli("spec-check").splitlines()[-1].split()[1], "PASS")
+        code, out = self.main_out("approve", "--transcript", str(day / "rollout-sub.jsonl"), "--session", "s")
+        self.assertEqual(code, 2, out)
+
+    def test_ki_024_irreversible_needs_user_words(self):
+        # KI-024: push, tag, deletion, force, sending and paying run when the user's latest message in this chat says
+        # so ("可以 push"); without it, or with "不要 push", the agent asks in the chat first. The agent's own words
+        # and an older message do not count.
+        self.install()
+        self.approve()
+        push = ("Bash", {"command": "git push origin topic"})
+        force = ("Bash", {"command": "git push --force-with-lease origin topic"})
+        send = ("mcp__mail__send_message", {"to": "x"})
+        cases = [(("先跑測試",), None, push, False), (("好，可以 push 上去",), None, push, True),
+                 (("不要 push",), None, push, False), (("先別推送",), None, push, False),
+                 (("可以 push", "等一下，先跑測試"), None, push, False), (("先跑測試",), "好，我來 push", push, False),
+                 (("OK, push it",), None, push, True), (("don't push yet",), None, push, False),
+                 (("可以，打 tag v1",), None, ("Bash", {"command": "git tag v1"}), True),
+                 (("可以 push",), None, force, False), (("可以強制 push",), None, force, False),
+                 (("對，寄出去吧",), None, send, True), (("先別寄",), None, send, False),
+                 (("可以付款",), None, ("mcp__shop__purchase_item", {}), True)]
+        for n, (texts, agent, call, allowed) in enumerate(cases):
+            with self.subTest(texts=texts, agent=agent, call=call[1]):
+                reply = self.act(*call, self.user_rollout(*texts, agent=agent, name=f"rollout-{n}.jsonl",
+                                                          legacy=n % 2 == 1))
+                if allowed:
+                    self.assertEqual(reply, {})
+                else:  # a force push stays with the owner whatever the chat says (base D01)
+                    self.assertIn("DANGER_BLOCKED [D01]" if call is force else "收不回來", self.reason(reply))
+        self.assertIn("收不回來", self.reason(self.act(*push, session="sess-record")))
+        self.say("可以 push", session="sess-record")  # no readable rollout: the chat record of this session counts
+        self.assertEqual(self.act(*push, session="sess-record"), {})
+        self.assertIn("收不回來", self.reason(self.act(*push, session="sess-other")))
+        self.say("先停一下", session="sess-record")
+        self.assertIn("收不回來", self.reason(self.act(*push, session="sess-record")))
+        blind = self.mutant("cdx_approval", [(
+            "            if not NEGATION.search(text[max(0, match.start() - 6):match.start()]):", "            if True:")])
+        rollout = self.user_rollout("不要 push", name="rollout-negated.jsonl")
+        self.assertIsNone(blind.consent({"session_id": "s", "transcript_path": str(rollout)}, self.director, {"push"}))
+
+    def test_ki_025_auto_resume(self):
+        # KI-025: after a usage window stops the CLI, `quota --wake --resume` schedules the continuation itself: a
+        # detached waiter of this adapter runs `codex exec resume` at the wake time; nobody types `codex resume`.
+        self.install()
+        state = self.director / ".dw_state" / "codex-resume.json"
+        at = "2026-12-12T10:02:00+08:00"
+        with patch.object(cdxdw.subprocess, "Popen", return_value=MagicMock(pid=4242)) as popen, \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cdxdw.schedule_resume(self.repo, self.director, at, "sess-1", executable="fixture-codex"), 0)
+        command, options = popen.call_args.args[0], popen.call_args.kwargs
+        self.assertEqual(command[command.index("--repo") + 1:], [
+            str(self.repo), "resume", "--not-before", at, "--prompt", cdxdw.RESUME_TEXT, "--session", "sess-1",
+            "--codex", "fixture-codex"])
+        self.assertIs(options["stdin"], subprocess.DEVNULL)
+        if os.name == "nt":
+            self.assertEqual(options["creationflags"], 0x00000008 | 0x00000200)
+        else:
+            self.assertIs(options["start_new_session"], True)
+        self.assertEqual({key: value for key, value in json.loads(state.read_text(encoding="utf-8")).items()
+                          if key != "scheduled"}, {"pid": 4242, "at": at, "session": "sess-1"})
+        self.assertIn(f"CDX_RESUME: SCHEDULED at={at} pid=4242 session=sess-1", out.getvalue())
+        ran = []
+        args = SimpleNamespace(not_before="2026-12-12T00:00:00+00:00", codex="fixture-codex", session=None,
+                               prompt=cdxdw.RESUME_TEXT)
+
+        def waiter(args):
+            with patch.object(cdxdw.subprocess, "run", lambda command, **o: ran.append((command, o)) or
+                              SimpleNamespace(returncode=0)), \
+                    patch.object(cdxdw.time, "sleep") as sleep, redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(cdxdw.run_resume(self.repo, self.director, args), 0)
+            return sleep, said.getvalue()
+        sleep, said = waiter(args)  # a newer schedule owns the record: this waiter ends and runs nothing
+        self.assertIn("CDX_RESUME: SUPERSEDED", said)
+        self.assertEqual(ran, [])
+        state.write_text(json.dumps({"pid": os.getpid(), "at": at}), encoding="utf-8")
+        later = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=90)
+        sleep, said = waiter(SimpleNamespace(**dict(vars(args), not_before=later.isoformat())))
+        self.assertTrue(80 < sleep.call_args.args[0] <= 90)
+        self.assertEqual(ran[0][0], ["fixture-codex", "exec", "resume", "--last", cdxdw.RESUME_TEXT])
+        self.assertEqual(Path(ran[0][1]["cwd"]), self.repo)
+        self.assertIn("CDX_RESUME: DONE exit=0", said)
+        with patch.object(cdxdw, "schedule_resume", return_value=0) as scheduled, \
+                patch.object(cdxdw, "AppServer", side_effect=OSError("no host")):
+            code, out = self.main_out("quota", "--codex", "fixture-codex", "--wake", "--resume", "--session", "sess-1")
+            self.assertEqual(code, 0, out)
+            self.assertNotEqual(self.main_out("quota", "--codex", "fixture-codex", "--resume")[0], 0)
+        work, director, when, session = scheduled.call_args.args
+        self.assertEqual((work, director, session, scheduled.call_args.kwargs), (
+            self.repo, self.director, "sess-1", {"executable": "fixture-codex"}))
+        self.assertIn(f"WAKE_AT: {when}", out)
+        self.assertGreater(cdxdw.moment(when), datetime.datetime.now(datetime.timezone.utc))
+        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("codex resume", readme)
+        self.assertIn("--wake --resume", readme)
+
+
+# 5.0.0 (KI-003, cdx layer): tools/regress_all.py runs a registered test as a function of this module and reads the
+# `checks`, `failures` and `skipped` it leaves; each function below runs that one AdapterTest test.
+checks = 0
+failures = []
+skipped = []
+
+
+def registered_test(name):
+    def run_test():
+        global checks
+        result = unittest.TestResult()
+        AdapterTest(name).run(result)
+        checks += result.testsRun
+        failures.extend(f"{name}: {trace.strip().splitlines()[-1]}"[:500] for _, trace in result.failures + result.errors)
+        skipped.extend(f"{name}: {why}" for _, why in result.skipped)
+    run_test.__name__ = name
+    return run_test
+
+
+def main(registered=(
+        "test_ki_021_unlisted_after_lock_policy",
+        "test_ki_021_exec_js_as_shell",
+        "test_ki_021_block_rules_have_purpose_and_counterexamples",
+        "test_ki_022_check_tool_command_list",
+        "test_ki_023_chat_approval_userpromptsubmit",
+        "test_ki_023_chat_approval_tool_route",
+        "test_ki_024_irreversible_needs_user_words",
+        "test_ki_025_auto_resume",
+        "test_ki_026_no_review_hooks_text",
+        )):
+    """The whole suite. `registered` are the tests listed in tools/REGRESSIONS.json; each must still be a test here."""
+    missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]
+    if missing:
+        raise SystemExit(f"REGRESSIONS.json tests missing from AdapterTest: {', '.join(missing)}")
+    unittest.main(module=__name__, verbosity=2)
+
+
+for _name in main.__defaults__[0]:
+    globals()[_name] = registered_test(_name)
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    main()

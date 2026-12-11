@@ -11,9 +11,11 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cdx_approval
 from cdx_setup import doctor_command, hooks_enabled
-from cdx_lifecycle import (PATCH_PATH, READ_TOOLS, STEP_TIMEOUT, language, language_line, patch_targets, pre_tool,
-                           record_rules, stopping)
+from cdx_lifecycle import (CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
+                           code_text, language, language_line, nested_tools, patch_targets, pre_tool, record_rules,
+                           shell_commands, stopping)
 from runtime import TOOLS, Refused, checkout, contained, primary, specification
 
 READ_COMMANDS = {"ls", "pwd", "rg", "grep", "cat", "get-location", "get-content",
@@ -30,6 +32,64 @@ GATE_SCRIPTS = {"spec_gate.py", "gate_check.py"}
 # config --get / --list / one key, clean -n). Their read forms are not operator-only; every write form still is.
 # push stays operator-only even as a dry run: it still reaches the remote with the user's credentials.
 GIT_READ_FORMS = {"stash", "tag", "config", "clean"}
+# 5.0.0 KI-024: the action a word of an operator-only command stands for (cdx_approval.ACTION_WORDS).
+ACTION_OF = {"rm": "delete", "rmdir": "delete", "del": "delete", "remove-item": "delete"}
+# 5.0.0 KI-021: tools that neither write nor reach outside (waiting, talking to the user, a note to a subagent the
+# agent already runs) pass like the reading tools; tools that start or steer other agents or worktrees, or type into
+# a running process, wait for the approved spec like a write; any other tool name passes and is written to
+# DIRECTOR/.dw_state/codex-unlisted.jsonl (ALLOW_UNLISTED), so a new tool is seen without stopping work.
+QUIET_TOOLS = {"wait", "sleep", "send_message_to_user_async", "followup_task"}
+DISPATCH_TOOLS = {"Agent", "spawn_agent", "send_input", "send_message", "EnterWorktree", "create_worktree",
+                  "write_stdin"}
+# MCP tools (mcp__server__tool) by the first word of the tool's name: reading verbs pass; sending, publishing,
+# deleting and paying need the user's words in the chat (KI-024); anything else waits for the approved spec.
+MCP_READ = {"get", "list", "read", "search", "find", "query", "fetch", "describe", "show", "view", "lookup", "count",
+            "check", "inspect", "preview", "resolve", "explain", "validate", "whoami", "status", "info", "analyze",
+            "aggregate", "summarize"}
+MCP_CONSENT = {"send": "send", "post": "send", "share": "send", "forward": "send", "reply": "send", "invite": "send",
+               "upload": "send", "publish": "publish", "release": "publish", "deploy": "deploy", "push": "push",
+               "merge": "push", "delete": "delete", "remove": "delete", "trash": "delete", "destroy": "delete",
+               "drop": "delete", "purge": "delete", "pay": "pay", "purchase": "pay", "buy": "pay", "transfer": "pay",
+               "charge": "pay", "refund": "pay"}
+COMPOUND = "看不出實際動作的複合命令：請拆成單一命令分次執行。"
+# 5.0.0 common rule 3: every stop this hook makes, why a reminder is not enough, the way out, and calls that must
+# pass (selftest_cdx test_ki_021_block_rules_have_purpose_and_counterexamples runs each `allow` through check_tool).
+BLOCK_RULES = [
+    {"id": "CDX_SPEC_BEFORE_LOCK",
+     "purpose": "產品寫入、開工作樹、派工、在 Codex 跑非唯讀命令前，初衷卡要先由使用者在對話裡確認（R6）",
+     "why_not_remind": "還沒談定就動手，做出來的東西要整批重做；提醒擋不住已經跑掉的寫入和派工",
+     "way_out": "把初衷卡給使用者看；使用者在對話裡說確認，原話寫進卡，代理跑 approve，Hook 自動核准",
+     "allow": [{"tool_name": "Bash", "tool_input": {"command": "git status"}},
+               {"tool_name": "exec", "tool_input": 'await tools.exec_command({cmd: "rg -n \\"a|b\\" docs"})'},
+               {"tool_name": "apply_patch", "tool_input": {"command": "*** Add File: DIRECTOR/NOTES.md\n+x"}},
+               {"tool_name": "wait", "tool_input": {"cell_id": "1"}},
+               {"tool_name": "mcp__files__list_files", "tool_input": {}},
+               {"tool_name": "future_tool", "tool_input": {}}]},
+    {"id": "CDX_IRREVERSIBLE",
+     "purpose": "push、tag、發布、部署、刪除、reset、強制、對外發送、付款這類收不回來的動作，要使用者親口說要做",
+     "why_not_remind": "動作一跑就收不回來（遠端、別人的信箱、錢）；提醒在動作之後才看得到",
+     "way_out": "在對話裡說要做什麼；使用者最新一則訊息說「可以 push」之類的同意，代理就執行",
+     "allow": [{"tool_name": "Bash", "tool_input": {"command": 'git commit -m "release notes"'}, "locked": True},
+               {"tool_name": "Bash", "tool_input": {"command": "git stash list"}, "locked": True},
+               {"tool_name": "Bash", "tool_input": {"command": "git push origin topic"}, "locked": True,
+                "said": "好，可以 push 上去"},
+               {"tool_name": "mcp__mail__send_message", "tool_input": {}, "said": "對，寄出去吧"}]},
+    {"id": "CDX_PROTECTED_PATHS",
+     "purpose": "閘門程式、快照、核准紀錄和 .git／.codex 等設定不由代理改",
+     "why_not_remind": "改了閘門就等於沒有閘門；事後提醒時紀錄已經被換掉",
+     "way_out": "要改閘門或設定，在對話裡說明原因，交給總監的工單處理；一般產品檔照常改",
+     "allow": [{"tool_name": "apply_patch", "tool_input": {"command": "*** Update File: product.txt\n+x"},
+                "locked": True},
+               {"tool_name": "apply_patch", "tool_input": {"command": "*** Add File: DIRECTOR/RESUME_STATE.md\n+x"}},
+               {"tool_name": "Write", "tool_input": {"file_path": "DIRECTOR/INDEX.md"}}]},
+    {"id": "CDX_COMPOUND",
+     "purpose": "看不出實際動作的串接命令（; && | 重導向、$() ）不猜，請拆開",
+     "why_not_remind": "串接裡可以藏 push 或刪除，Hook 讀不出來就等於沒檢查",
+     "way_out": "拆成一個一個的命令；搜尋字串裡的 | 放在引號裡照常可用",
+     "allow": [{"tool_name": "Bash", "tool_input": {"command": 'rg -n "foo|bar" docs'}},
+               {"tool_name": "Bash", "tool_input": {"command": "Select-String -Pattern 'a;b' notes.md"}},
+               {"tool_name": "Bash", "tool_input": {"command": "git log --oneline -3"}}]},
+]
 
 
 def denial(reason):
@@ -38,12 +98,21 @@ def denial(reason):
 
 
 def command_words(command):
-    if not isinstance(command, str) or re.search(r"[\r\n;&|<>%`$]", command):
+    """The words of one plain command, or [] when it chains, redirects or expands anything. 5.0.0 KI-021: a ; & | < >
+    inside quotes (a search pattern such as rg -n "a|b") is text, for a reading command only; quoted text with $ or `
+    still counts as an expansion."""
+    if not isinstance(command, str) or re.search(r"[\r\n]", command):
+        return []
+    outside = re.sub(r'"(?:[^"\\`$]|\\.)*"|\'[^\']*\'', '""', command)
+    if re.search(r"[;&|<>%`$]", outside):
         return []
     try:
-        return shlex.split(command)
+        words = shlex.split(command)
     except ValueError:
         return []
+    if words and outside != command and re.search(r"[;&|<>%`$]", command) and program(words[0]) not in READ_COMMANDS:
+        return []
+    return words
 
 
 def readonly(words):
@@ -101,59 +170,157 @@ def git_reads(words):
     return sub in GIT_READ_FORMS and not guard.git_change(sub, args)
 
 
-def operator_only(words):
+def operator_actions(words):
+    """5.0.0 KI-024: the actions that cannot be called back in one command (push, tag, publish, delete, force...)."""
     head, rest = program(words[0]), positionals(words)
+    found = set()
     if head in OPERATOR_WORDS:
-        return True
+        found.add(ACTION_OF.get(head, head))
     if rest and rest[0] in (GIT_OPERATOR_WORDS if head == "git" else OPERATOR_WORDS):
         if not (head == "git" and git_reads(words)):
-            return True
+            found.add(ACTION_OF.get(rest[0], rest[0]))
     if rest[:1] == ["run"] and rest[1:2] and rest[1] in OPERATOR_WORDS:
+        found.add(ACTION_OF.get(rest[1], rest[1]))
+    if any(word in ("--force", "--hard") or word.startswith(("--force-", "--force=")) for word in words):
+        found.add("force")
+    return found
+
+
+def approve_command(words):
+    """spec_gate approve / gate_check --snapshot, or this adapter's own `cdxdw.py approve` (the tool route's entry)."""
+    if any(program(word) == "cdxdw.py" for word in words) and "approve" in positionals(words):
         return True
-    if any(program(word) in GATE_SCRIPTS for word in words) and any(
-            word.casefold() == "approve" or word.startswith("--snapshot") for word in words):
-        return True
-    return any(word in ("--force", "--hard") or word.startswith(("--force-", "--force=")) for word in words)
+    return any(program(word) in GATE_SCRIPTS for word in words) and any(
+        word.casefold() == "approve" or word.startswith("--snapshot") for word in words)
+
+
+def operator_only(words):
+    return bool(operator_actions(words)) or approve_command(words)
+
+
+def operator(call, director, words):
+    """KI-023: an approve is done by the hook itself from the user's own chat words; KI-024: any other operator-only
+    command runs when the user's latest message names it."""
+    if approve_command(words):
+        return denial(cdx_approval.approve(call, director)[1])
+    why = cdx_approval.consent(call, director, operator_actions(words))
+    return denial(why) if why else {}
+
+
+def check_patch(paths, director, work):
+    """{} for DIRECTOR notes only, a denial, or None (product files: the spec gate decides)."""
+    if not paths:
+        return denial("無法確認修改的檔案。")
+    state_only = True
+    for path in paths:
+        target = path.resolve()
+        if contained(target, director):
+            parts = {part.casefold() for part in target.relative_to(director).parts}
+            if parts & STATE_PROTECTED or target.suffix.casefold() not in (".md", ".txt", ".json", ".jsonl"):
+                return denial("閘門程式、快照及專案設定由操作者維護。")
+        elif (not contained(target, work) or
+              {part.casefold() for part in target.relative_to(work).parts} & PROTECTED):
+            return denial("修改超出本工作樹，或觸及受管理的設定。")
+        else:
+            state_only = False
+    return {} if state_only else None
+
+
+def check_command(command, call, director, work):
+    """{} (runs), a denial, or None (the spec gate decides) for one shell command."""
+    if command == doctor_command(work, director):
+        return {}
+    words = command_words(command)
+    if readonly(words):
+        return {}
+    if not words:
+        return denial(COMPOUND)
+    if operator_only(words):
+        return operator(call, director, words)
+    return None
+
+
+def check_code(call, director, work):
+    """KI-021: exec / js run JavaScript that calls nested tools. Each literal shell command is checked as one; a
+    patch inside goes through the path checks; code with only reading commands and reading tools runs; the rest
+    (a command built at run time, browser or other nested tools) waits for the approved spec."""
+    code = code_text(call)
+    if code is None:
+        return denial("工具內容無法讀取，先停下這個動作。")
+    used = nested_tools(call)
+    gated = bool(used - {"exec_command", "apply_patch"} - READ_TOOLS - QUIET_TOOLS) or not used
+    if "apply_patch" in used or PATCH_PATH.search(code):
+        body = code if PATCH_PATH.search(code) else code.replace("\\n", "\n")  # a patch in a "...\n..." literal
+        decision = check_patch(patch_targets({"tool_input": {"command": body}, "cwd": call.get("cwd")}, work),
+                               director, work)
+        if decision:
+            return decision
+        gated = gated or decision is None
+    commands = shell_commands(call)
+    for command in commands or []:
+        decision = check_command(command, call, director, work)
+        if decision:
+            return decision
+        gated = gated or decision is None
+    if commands is None or gated:
+        specification(director, timeout=STEP_TIMEOUT)
+    return {}
+
+
+def mcp_verb(name):
+    tool = name.split("__", 2)[-1]
+    return (re.split(r"[_.\-]|(?<=[a-z])(?=[A-Z])", tool)[0] or tool).casefold()
+
+
+def unlisted(call, director):
+    """ALLOW_UNLISTED: a tool this hook does not know runs, and its name is kept for the next review."""
+    data = call.get("tool_input")
+    row = {"time": cdx_approval.now(), "decision": "ALLOW_UNLISTED", "tool": call.get("tool_name"),
+           "session_id": call.get("session_id"), "fields": sorted(data) if isinstance(data, dict) else []}
+    try:
+        target = director / ".dw_state" / "codex-unlisted.jsonl"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    return {}
 
 
 def check_tool(call, director, work):
     name = call.get("tool_name")
     data = call.get("tool_input")
-    if name in READ_TOOLS:
+    if name in READ_TOOLS or name in QUIET_TOOLS:
         return {}
+    if isinstance(name, str) and name.startswith("mcp__"):
+        verb = mcp_verb(name)
+        if verb in MCP_READ:
+            return {}
+        if verb in MCP_CONSENT:
+            why = cdx_approval.consent(call, director, {MCP_CONSENT[verb]})
+            return denial(why) if why else {}
+        specification(director, timeout=STEP_TIMEOUT)
+        return {}
+    if name in CODE_TOOLS:
+        return check_code(call, director, work)
     if not isinstance(data, dict):
         return denial("工具內容無法讀取，先停下這個動作。")
-    if name in ("apply_patch", "Edit", "Write"):
-        paths = patch_targets(call, work)
-        if not paths:
-            return denial("無法確認修改的檔案。")
-        state_only = True
-        for path in paths:
-            target = path.resolve()
-            if contained(target, director):
-                parts = {part.casefold() for part in target.relative_to(director).parts}
-                if parts & STATE_PROTECTED or target.suffix.casefold() not in (".md", ".txt", ".json", ".jsonl"):
-                    return denial("閘門程式、快照及專案設定由操作者維護。")
-            elif (not contained(target, work) or
-                  {part.casefold() for part in target.relative_to(work).parts} & PROTECTED):
-                return denial("修改超出本工作樹，或觸及受管理的設定。")
-            else:
-                state_only = False
-        if state_only:
-            return {}
-    elif name == "Bash":
-        command = data.get("command")
-        if command == doctor_command(work, director):
-            return {}
-        words = command_words(command)
-        if readonly(words):
-            return {}
-        if not words:
-            return denial("看不出實際動作的複合命令：請拆成單一命令分次執行。")
-        if operator_only(words):
-            return denial("發布、管理指令和核准快照不由代理執行：在對話裡說明要做什麼，由使用者本人處理。")
-    elif name not in ("Agent", "spawn_agent", "send_input", "EnterWorktree", "create_worktree"):
-        return denial("這個工具的寫入範圍未登記。")
+    if name in PATCH_TOOLS:
+        origin = Path(call.get("cwd") or work)
+        paths = patch_targets(call, work) or [origin / data[field] for field in PATH_FIELDS
+                                              if isinstance(data.get(field), str) and data[field]]
+        decision = check_patch(paths, director, work)
+        if decision is not None:
+            return decision
+    elif name in SHELL_TOOLS:
+        commands = shell_commands(call)
+        if not commands:
+            return denial("看不出要跑的命令，先停下這個動作。")
+        decision = check_command(commands[0], call, director, work)
+        if decision is not None:
+            return decision
+    elif name not in DISPATCH_TOOLS:
+        return unlisted(call, director)
     specification(director, timeout=STEP_TIMEOUT)
     return {}
 
@@ -180,6 +347,10 @@ def respond(call, director):
             result["systemMessage"] = note
         return result
     if event == "UserPromptSubmit":
+        try:
+            cdx_approval.record(call, director)  # KI-023 / KI-024: the user's own words, for approval and consent
+        except OSError as error:
+            print(f"cdxdw: 對話紀錄沒有寫入（{type(error).__name__}）", file=sys.stderr)
         note = language(call, director, "prompt")
         return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}} if note else {}
     if event in ("SessionStart", "SubagentStart") and call.get("session_id"):

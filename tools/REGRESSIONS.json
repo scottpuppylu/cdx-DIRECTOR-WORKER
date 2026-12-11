@@ -1204,6 +1204,78 @@
       "ki": "KI-074",
       "added": "5.0.0",
       "expect": "docs/15 copier evaluation + tracking line; docs/06b row points to it"
+    },
+    {
+      "name": "test_ki_021_unlisted_after_lock_policy",
+      "ki": "KI-021",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "Codex tool names seen in local rollouts 2026-12-12 (wait, spawn_agent, send_input, mcp__*); policy in adapters/codex/README.md"
+    },
+    {
+      "name": "test_ki_021_exec_js_as_shell",
+      "ki": "KI-021",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "exec / js / exec_command / shell-list inputs in the shape of local Codex rollouts; command rules in adapters/codex/README.md"
+    },
+    {
+      "name": "test_ki_021_block_rules_have_purpose_and_counterexamples",
+      "ki": "KI-021",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "5.0.0 common rule 3 (purpose, why not a reminder, way out, >=3 counterexamples) for cdx_hook.BLOCK_RULES"
+    },
+    {
+      "name": "test_ki_022_check_tool_command_list",
+      "ki": "KI-022",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the hook's command list and protected paths (cdx_hook) applied to cdxdw.py check-tool; exit codes from adapters/codex/README.md"
+    },
+    {
+      "name": "test_ki_023_chat_approval_userpromptsubmit",
+      "ki": "KI-023",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "base spec_gate approve --from-chat record fields; Codex rollout session_meta / UserMessage fields from local rollouts"
+    },
+    {
+      "name": "test_ki_023_chat_approval_tool_route",
+      "ki": "KI-023",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "CODEX_HOME/sessions rollout layout from local Codex files; base spec_gate approval record"
+    },
+    {
+      "name": "test_ki_024_irreversible_needs_user_words",
+      "ki": "KI-024",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the user's latest message in the Codex rollout; hand-written consent / negation phrases; base D01 for force push"
+    },
+    {
+      "name": "test_ki_025_auto_resume",
+      "ki": "KI-025",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "base stop_gate WAKE_AT line; `codex exec resume` command form; Windows DETACHED_PROCESS|CREATE_NEW_PROCESS_GROUP flags"
+    },
+    {
+      "name": "test_ki_026_no_review_hooks_text",
+      "ki": "KI-026",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "fake App Server hooks/list inventory (untrusted); onboarding fallback lines in adapters/codex/README.md"
     }
   ]
 }

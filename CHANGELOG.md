@@ -1,5 +1,23 @@
 # CHANGELOG
 
+## 5.0.0+cdx.17 — 未發版（批次 2 線 D，建置中）
+
+- KI-021：Hook 認得 Codex 現在的工具名。`wait`、`sleep`、對使用者說話的工具照跑；`spawn_agent`、`send_input` 等開代理或送話給代理的工具核准前等規格。`exec`／`js` 裡寫死的命令逐條當殼層命令查，內含的補丁照路徑查，殼層命令是清單時看真正跑的那段。MCP 工具看名稱的動詞決定：讀的照跑、寫的等規格、寄出／推送／刪除／購買要使用者原話。Hook 不認得的工具照跑，並記進 `DIRECTOR/.dw_state/codex-unlisted.jsonl`（`ALLOW_UNLISTED`）給總監查，不擋。每條擋下規則寫在 `cdx_hook.BLOCK_RULES`，列出目的、為何提醒不夠、合法出口和至少 3 個要放行的例子，測試逐一跑過。
+- KI-022：工具路徑的 `check-tool` 跟 Hook 用同一套命令表、受保護路徑和規格關卡，不再只跑基板 `hook_guard`。
+- KI-023：核准不用人跑命令。`UserPromptSubmit` 記下使用者打的字；代理跑 `spec_gate.py approve` 時，Hook 拿這個對話 rollout 裡使用者的原話代跑基板 `approve --from-chat`，回 `CDX_SPEC_APPROVAL: PASS`／`FAIL`。代理自己的話、子代理的對話、事後被加進紀錄的行都不算。工具路徑新增 `cdxdw.py approve`，從 `CODEX_HOME` 唯讀取本專案最新的主對話 rollout。
+- KI-024：push、tag、publish、刪除、寄出、付款等收不回來的動作，使用者在這個對話最新一則訊息明說才放行；「不要 push」、代理自己說的、更早的訊息都不算。force push 照基板 D01 一律不放行。
+- KI-025：`quota --wake --resume` 讀到重置時間後自己排續接：起一個脫離的等待程序，時間到在本專案跑 `codex exec resume`，新排程取代舊的；使用者不用自己打續接命令。
+- KI-026：不再出現叫使用者去 **Review hooks** 確認的步驟。`--no-auto-trust` 查到 Hook 未受信任時改走工具關卡（`CDX_HOOK_TRUST: FALLBACK hooks=off`、`CDX_ONBOARD: READY gate=tools`），`--wait` 預設從 120 秒改成 0。
+- 新增的 9 個測試登記在 `tools/REGRESSIONS.json`（`layer: cdx`），`regress_all.py --layer cdx` 會跑。
+
+對齊初衷：使用者只在對話裡說話，其餘由代理做完；擋下的只有危險動作。
+
+### 升級
+
+- 已導入的專案重跑 `onboard --execute`（新檔 `cdx_approval.py` 會裝進 `DIRECTOR/adapters/codex/`）。
+- 原本用 `--no-auto-trust` 等使用者確認 Hook 的：現在不再等，直接改走工具關卡；要等就明確加 `--wait N`，結束碼由 3 改成 0。
+- 原本由使用者本人執行的 `spec_gate.py approve` 和 push：改成使用者在對話裡說一句，代理去跑。
+
 ## 4.0.1+cdx.16 — 2026-12-05
 
 - 跟上基板 4.0.1（PATCH，公開發版 commit `6ed4b2d`，標籤 `v4.0.1`）：基板 4.0.1 的 `tools/selftest.py`、`tools/container/run_worker.sh`、`tools/container/worker_clone.sh` 逐位元組帶進來，CI 修正還沒發版時暫時加的這三個覆寫拿掉，現在和基板相同。4.0.0+cdx.15 的基板共用測試流程在 GitHub 的 Windows 測試機上失敗（Codex adapter 流程是綠的，本機全過），就是這三檔修好的；修了什麼見 `CHANGELOG-upstream.md` 的 4.0.1 一節：Git Bash 暫存資料夾改用 `cygpath -m "$TEMP"`、container 測試用 `os.path.samefile` 比資料夾、B8g 突變測試只在 PATH 找程式、dns_allow 要 UDP 和 TCP 都綁得到。

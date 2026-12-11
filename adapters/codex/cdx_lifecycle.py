@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import tempfile
 from time import monotonic
 
@@ -14,9 +15,19 @@ PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Delete File|Update File|Move to): 
 PATCH_TOOLS = ("apply_patch", "Edit", "Write")
 PATH_FIELDS = ("file_path", "notebook_path", "path")
 # Reading tools skip the specification gate and the usage line; the base hook_guard still runs for them.
-# MCP tools (mcp__...) are not listed: the hook cannot tell whether one writes, so they stay refused.
+# MCP tools (mcp__...) are sorted by the verb of their name in cdx_hook (5.0.0 KI-021).
 READ_TOOLS = {"Read", "Glob", "Grep", "WebSearch", "WebFetch", "update_plan", "view_image", "web_search",
               "request_user_input", "request_user_input_async"}
+# 5.0.0 KI-021: tool names seen in local Codex rollouts (2026-12-12). Shell tools carry the command in `command` /
+# `cmd` (a string, or a list such as ["bash", "-lc", "git status"]). Code tools (`exec`, `js`) carry JavaScript that
+# calls nested tools, e.g. tools.exec_command({cmd: "rg -n x"}); each literal cmd is checked as a shell command.
+SHELL_TOOLS = {"Bash", "shell", "local_shell", "shell_command", "exec_command", "unified_exec"}
+CODE_TOOLS = {"exec", "js"}
+SHELLS = {"bash", "sh", "zsh", "powershell", "pwsh", "cmd"}
+NESTED_TOOL = re.compile(r"\btools\.([A-Za-z_]\w*)\s*\(")
+COMMAND_KEY = re.compile(r"""(?<![\w$])["']?(?:cmd|command)["']?\s*:""")
+COMMAND_LITERAL = re.compile(r"""(?<![\w$])["']?(?:cmd|command)["']?\s*:\s*"""
+                             r"""(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)')""")
 STEP_TIMEOUT = 5   # one base check: hook_guard (per patch path), usage_line, stop_gate, lang_check, spec_gate
 GUARD_BUDGET = 10  # every hook_guard call of one tool call together (one per patch path)
 STOP_TAIL = 8 << 20  # the base stop_gate reads the last 8 MiB of a transcript as well
@@ -65,15 +76,81 @@ def common_check(name, args, call, director, timeout=STEP_TIMEOUT):
     return "", result.stdout.strip()
 
 
+def code_text(call):
+    """The JavaScript of a code tool call (the input itself, or its code / input / source field), else None."""
+    data = call.get("tool_input")
+    if isinstance(data, str):
+        return data
+    if isinstance(data, dict):
+        return next((data[key] for key in ("code", "input", "source", "script") if isinstance(data.get(key), str)), None)
+    return None
+
+
+def js_escape(match):
+    hexa, char = match.group(1), match.group(2)
+    if hexa:
+        return "\\u00" + hexa
+    if char is None:
+        return '\\"'  # a bare " inside a '...' literal
+    return "\\" + char if char in '"\\/bfnrtu' else char
+
+
+def js_string(body):
+    r"""A JavaScript string literal's body as text (\xHH, \' and unknown escapes as JavaScript reads them), else
+    None."""
+    try:
+        return json.loads('"' + re.sub(r"""\\(?:x([0-9A-Fa-f]{2})|(.))|\"""", js_escape, body) + '"')
+    except ValueError:
+        return None
+
+
+def shell_commands(call):
+    """5.0.0 KI-021: the shell commands of a shell or code tool call, as strings. None when one of them cannot be
+    read (not a string, or a code tool whose cmd is built at run time); [] when the call has none."""
+    name, data = call.get("tool_name"), call.get("tool_input")
+    if name in SHELL_TOOLS:
+        command = data.get("command", data.get("cmd")) if isinstance(data, dict) else None
+        if isinstance(command, list) and command and all(isinstance(word, str) for word in command):
+            head = re.split(r"[\\/]", command[0])[-1].casefold().removesuffix(".exe")
+            if head in SHELLS and len(command) >= 3 and command[-2].casefold() in ("-c", "-lc", "-command", "/c"):
+                return [command[-1]]
+            return [shlex.join(command)]
+        return [command] if isinstance(command, str) else None
+    code = code_text(call)
+    if name not in CODE_TOOLS or code is None:
+        return None
+    found = []
+    for match in COMMAND_LITERAL.finditer(code):
+        text = js_string(match.group(1)) if match.group(1) is not None else js_string(match.group(2))
+        if text is None:
+            return None
+        found.append(text)
+    return found if len(found) == len(COMMAND_KEY.findall(code)) else None
+
+
+def nested_tools(call):
+    """The nested tool names a code tool call uses (tools.NAME(...))."""
+    return set(NESTED_TOOL.findall(code_text(call) or ""))
+
+
+def shell_view(call):
+    """The calls hook_guard sees: Codex calls its shell tool Bash even when the Windows host runs PowerShell, so on
+    Windows a shell call is checked as PowerShell unless its `shell` is bash. A code tool gives one call per command."""
+    name, data = call.get("tool_name"), call.get("tool_input")
+    if name not in SHELL_TOOLS and name not in CODE_TOOLS:
+        return [call]
+    shell = str(data.get("shell", "")) if isinstance(data, dict) else ""
+    kind = "PowerShell" if os.name == "nt" and not shell.lower().endswith(("bash", "bash.exe")) else "Bash"
+    if name == "Bash":
+        return [dict(call, tool_name=kind)]
+    return [dict(call, tool_name=kind, tool_input={"command": command})
+            for command in (shell_commands(call) or [])] or [call]
+
+
 def pre_tool(call, director):
-    if os.name == "nt" and call.get("tool_name") == "Bash":
-        # Codex calls the shell tool Bash even when the Windows host uses PowerShell.
-        data = call.get("tool_input")
-        if isinstance(data, dict) and not str(data.get("shell", "")).lower().endswith(("bash", "bash.exe")):
-            call = dict(call, tool_name="PowerShell")
     notes = []
     deadline = monotonic() + GUARD_BUDGET
-    for each in guard_calls(call, director):
+    for each in (part for view in shell_view(call) for part in guard_calls(view, director)):
         left = deadline - monotonic()
         if left <= 0:
             raise Refused("呼叫前檢查逾時，先停下這個動作")

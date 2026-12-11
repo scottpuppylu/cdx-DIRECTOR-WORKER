@@ -1,10 +1,12 @@
 """Codex entry point for the DW 4.0 adapter."""
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +17,8 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from artifacts import check_assets
 from cdx_usage import quota_snapshot, usage_report
+import cdx_approval
+from cdx_hook import check_tool
 from cdx_lifecycle import language_line, pre_tool, record_rules, stopping
 from cdx_review import review_server, review_turn
 from cdx_rpc import AppServer, RPCError
@@ -167,14 +171,14 @@ def live_hooks(work, director, executable, wait=0, label="CDX_DOCTOR"):
             if not pending:
                 return True
             if not requested:
-                print(f"{label}: REVIEW_REQUIRED source={work / '.codex' / 'hooks.json'} "
+                print(f"{label}: HOOKS_UNTRUSTED source={work / '.codex' / 'hooks.json'} "
                       f"events={','.join(pending)}", flush=True)
                 print(f"自動重查命令（由總監執行）：{doctor_command(work, director)}", flush=True)
                 requested = True
             if not wait:
                 break
             time.sleep(min(3, max(0, deadline - time.monotonic())))
-    print(f"{label}: WAITING_FOR_TRUST")
+    print(f"{label}: NOT_TRUSTED")
     return False
 
 
@@ -231,12 +235,128 @@ def quota(work, director, args):
         raise Refused("額度檢查未完成")
     print(result.stdout.strip())
     if args.wake:
-        print(require(tool("stop_gate", "wake", "--from-usage", "--write", "--config", config), "喚醒紀錄"))
+        wake = require(tool("stop_gate", "wake", "--from-usage", "--write", "--config", config), "喚醒紀錄")
+        print(wake)
+        if args.resume:  # KI-025: the CLI continues by itself at the earliest wake time
+            times = sorted(WAKE_TIME.findall(wake), key=moment)
+            if not times:
+                raise Refused("喚醒紀錄沒有 WAKE_AT，排不了自動續接")
+            schedule_resume(work, director, times[0], args.session, executable=args.codex)
     else:
         for name, key in (("5h", "five_hour"), ("week", "seven_day")):
             reset = snapshot["rate_limits"].get(key, {}).get("resets_at", "UNKNOWN")
             print(require(tool("stop_gate", "wake", "--window", name, "--reset", reset, "--config", config), "重置時間"))
     return result.returncode
+
+
+RESUME_TEXT = "繼續：先讀 DIRECTOR/INDEX.md 和 DIRECTOR/RESUME_STATE.md，照紀錄接著做還沒完成的工作。"
+WAKE_TIME = re.compile(r"^\s*(?:[-*]\s+)?WAKE_AT:\s*(\S+)", re.M)
+DETACHED = 0x00000008 | 0x00000200  # Windows DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+
+
+def resume_state(director):
+    return director / ".dw_state" / "codex-resume.json"
+
+
+def moment(text):
+    """An ISO time (Z or offset) as an aware datetime, or a Refused."""
+    try:
+        value = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        raise Refused(f"看不懂的時間：{text}") from None
+    return value if value.tzinfo else value.astimezone()
+
+
+def resume_command(executable, session, prompt):
+    """5.0.0 KI-025: Codex's own non-interactive continuation of the same conversation (the last one of this folder
+    when no session id is known)."""
+    return [host_binary(executable), "exec", "resume", *([session] if session else ["--last"]), prompt]
+
+
+def schedule_resume(work, director, at, session=None, prompt=RESUME_TEXT, executable=None):
+    """KI-025: after the CLI conversation stops, nobody types `codex resume`. A detached waiter of this adapter
+    (its own process group, no system scheduler, nothing installed) sleeps until `at` and then runs
+    `codex exec resume`. A newer schedule replaces the older one: the older waiter sees another pid in the record and
+    ends without running anything, so no process is killed."""
+    moment(at)
+    state = resume_state(director)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    command = [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve()), "--repo", str(work),
+               "resume", "--not-before", at, "--prompt", prompt]
+    command += ["--session", session] if session else []
+    command += ["--codex", executable] if executable else []
+    options = {"cwd": work, "stdin": subprocess.DEVNULL, "close_fds": True}
+    if os.name == "nt":
+        options["creationflags"] = DETACHED
+    else:
+        options["start_new_session"] = True
+    with (state.parent / "codex-resume.log").open("ab") as log:
+        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, **options)
+    record = {"pid": process.pid, "at": at, "session": session or "--last", "scheduled": now_text()}
+    base_common().write_bytes_atomic(state, json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"))
+    print(f"CDX_RESUME: SCHEDULED at={at} pid={process.pid} session={record['session']}")
+    return 0
+
+
+def now_text():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def run_resume(work, director, args):
+    """The waiter (--not-before) or a run now: `codex exec resume` in this folder."""
+    if args.not_before:
+        delay = (moment(args.not_before) - datetime.now(timezone.utc)).total_seconds()
+        if delay > 0:
+            time.sleep(delay)
+        try:
+            owner = json.loads(resume_state(director).read_text(encoding="utf-8")).get("pid")
+        except (OSError, ValueError, AttributeError):
+            owner = None
+        if owner != os.getpid():
+            print(f"CDX_RESUME: SUPERSEDED pid={os.getpid()}")
+            return 0
+    command = resume_command(args.codex, args.session, args.prompt)
+    print(f"CDX_RESUME: RUN {now_text()} session={args.session or '--last'}", flush=True)
+    result = subprocess.run(command, cwd=work, stdin=subprocess.DEVNULL)
+    print(f"CDX_RESUME: DONE exit={result.returncode}")
+    return 0 if result.returncode == 0 else 2
+
+
+def codex_home():
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def newest_rollout(work, limit=200):
+    """(path, session id) of the newest main-thread rollout whose session started in WORK, or None. Read only."""
+    try:
+        files = sorted((codex_home() / "sessions").rglob("rollout-*.jsonl"), key=lambda path: path.stat().st_mtime,
+                       reverse=True)[:limit]
+    except OSError:
+        return None
+    for path in files:
+        try:
+            with path.open("rb") as handle:
+                meta = json.loads(handle.readline())
+            payload = meta["payload"]
+            if (meta.get("type") == "session_meta" and isinstance(payload.get("source"), str)
+                    and payload.get("thread_source", "user") == "user" and Path(payload["cwd"]).resolve() == work):
+                return path, payload.get("id")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
+
+
+def approve_from_chat(work, director, args):
+    """5.0.0 KI-023, tool route (no hooks): the same approval the hook makes, from the user's messages in this
+    conversation's rollout. The agent runs it after the user confirmed in the chat; nobody pastes a command."""
+    found = (args.transcript, args.session) if args.transcript else newest_rollout(work)
+    if not found:
+        raise Refused("找不到這個專案的 Codex 對話紀錄（rollout）；用 --transcript 指定")
+    path, session = found
+    passed, text = cdx_approval.approve({"session_id": args.session or session, "transcript_path": str(path)},
+                                        director)
+    print(text)
+    return 0 if passed else 2
 
 
 def manual_check(work, director, action):
@@ -248,6 +368,9 @@ def manual_check(work, director, action):
         if not isinstance(call.get("tool_name"), str) or not isinstance(call.get("tool_input"), dict):
             raise Refused("需要工具名稱和輸入")
         blocked, note = pre_tool(call, director)
+        if not blocked:  # 5.0.0 KI-022: the same command list, paths and spec gate as the hook
+            decision = check_tool(call, director, work).get("hookSpecificOutput", {})
+            blocked = decision.get("permissionDecisionReason", "") if decision.get("permissionDecision") == "deny" else ""
     else:
         if not isinstance(call.get("last_assistant_message"), str):
             raise Refused("收工檢查需要最後回覆")
@@ -351,9 +474,10 @@ def main(argv=None):
     onboarding = actions.add_parser("onboard")
     onboarding.add_argument("--execute", action="store_true")
     onboarding.add_argument("--hooks", choices=("on", "off"), default="on")
-    onboarding.add_argument("--wait", type=hook_wait, default=120, help="只用於 --no-auto-trust")
+    onboarding.add_argument("--wait", type=hook_wait, default=0,
+                            help="只用於 --no-auto-trust：先查宿主是否已信任 Hook 的秒數，查不到就改用工具閘門")
     onboarding.add_argument("--no-auto-trust", action="store_true",
-                            help="不自動信任本套件的 Hook，改等使用者在 Codex 確認")
+                            help="不代寫 Hook 信任；本套件的 Hook 沒被信任時改用工具閘門，不等任何人操作")
     onboarding.add_argument("--codex")
     doctor = actions.add_parser("doctor")
     doctor.add_argument("--live", action="store_true")
@@ -389,6 +513,18 @@ def main(argv=None):
     rates.add_argument("--codex")
     rates.add_argument("--write", action="store_true", help="儲存快照，供用量關卡查閱")
     rates.add_argument("--wake", action="store_true", help="儲存快照與下一次查核時間")
+    rates.add_argument("--resume", action="store_true",
+                       help="CLI 用：到最早的 WAKE_AT 自動跑 codex exec resume 接回同一對話（和 --wake 一起用）")
+    rates.add_argument("--session", help="要接回的對話 ID；不給就接這個資料夾最近的對話")
+    approving = actions.add_parser("approve")
+    approving.add_argument("--transcript", type=Path, help="Codex 對話紀錄（rollout）；不給就找這個專案最新的主對話")
+    approving.add_argument("--session")
+    resuming = actions.add_parser("resume")
+    resuming.add_argument("--at", help="排到這個時間（ISO）自動接回；不給就馬上接")
+    resuming.add_argument("--not-before", help=argparse.SUPPRESS)
+    resuming.add_argument("--session")
+    resuming.add_argument("--prompt", default=RESUME_TEXT)
+    resuming.add_argument("--codex")
     assets = actions.add_parser("asset-check")
     assets.add_argument("--candidate", required=True)
     assets.add_argument("--root", required=True, type=Path)
@@ -428,8 +564,20 @@ def main(argv=None):
                         print(f"CDX_HOOK_TRUST: TRUSTED n={count} backup={backup or 'none'}")
                         print("CDX_ONBOARD: READY hooks=on (host trust confirmed)")
                     elif setup_ready(work, director):
-                        if not live_hooks(work, director, args.codex, args.wait, "CDX_ONBOARD"):
-                            return 3
+                        # 5.0.0 KI-026: untrusted hooks are not a step for the user; the tool gates take over.
+                        try:
+                            trusted = live_hooks(work, director, args.codex, args.wait, "CDX_ONBOARD")
+                        except (OSError, ValueError, RuntimeError, KeyError, TypeError,
+                                subprocess.SubprocessError) as error:
+                            print(f"CDX_HOOK_TRUST: UNKNOWN reason={trust_failure(error)}", flush=True)
+                            trusted = False
+                        if not trusted:
+                            print("CDX_HOOK_TRUST: FALLBACK hooks=off (改用工具閘門)", flush=True)
+                            install(repo, director, "beginner", True, hooks=False)
+                            if setup_ready(work, director):
+                                raise Refused("改用工具閘門後仍是 Hook 設定")
+                            print("CDX_ONBOARD: READY gate=tools (hooks not trusted; local setup verified)")
+                            return 0
                         print("CDX_ONBOARD: READY hooks=on (host trust confirmed)")
                     else:
                         print("CDX_ONBOARD: READY gate=tools (local setup verified)")
@@ -448,7 +596,15 @@ def main(argv=None):
         elif args.action == "spec-check":
             print(specification(director))
         elif args.action == "quota":
+            if args.resume and not args.wake:
+                raise Refused("--resume 要和 --wake 一起用")
             return quota(work, director, args)
+        elif args.action == "approve":
+            return approve_from_chat(work, director, args)
+        elif args.action == "resume":
+            if args.at:
+                return schedule_resume(work, director, args.at, args.session, args.prompt, args.codex)
+            return run_resume(work, director, args)
         elif args.action in ("check-tool", "check-stop"):
             return manual_check(work, director, args.action)
         elif args.action == "rules-loaded":
