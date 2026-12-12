@@ -236,6 +236,22 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "KI-190: tools/quota_report.py --reader adapters/codex/cdx_usage.py (checkout and installed) reads Codex rollouts: exit 0 with one call per token_usage_record id (older rollouts: token_count whose totals moved), cached / cache-write tokens out of input_tokens, a subagent thread as subagent, tests and waits from the tools; read_messages gives the user's typed words"
+    },
+    {
+      "name": "test_ki_260_spawn_agent_hint_from_base_agent_tools",
+      "ki": "KI-260",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "KI-260 (C4S): VARIANT.json agent_tools is [{tool: spawn_agent, prompt_field: message}] and the adapter has no agent_hints of its own; after install and approve a spawn_agent call without a reply language gets H-182 exactly once in systemMessage and is not stopped; with agent_tools taken out of the installed VARIANT.json it gets no H-182 (the reminder comes from the base hook_guard / rule_hints only)"
+    },
+    {
+      "name": "test_ki_187_192_a9_block_rows_registered",
+      "ki": "KI-187",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "KI-187 / KI-192 A9 (C4S): adapters/codex/RULES_REGISTRY.json has one block row (layer cdx) per cdx_hook.BLOCK_RULES id and keeps no purpose fields itself; base rules_registry.purpose_ids finds each table whole; a block row with an unknown id is RULE_NO_PURPOSE; rules_registry check on the checkout is PASS"
     }
   ]
 }

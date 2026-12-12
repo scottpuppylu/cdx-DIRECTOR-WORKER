@@ -63,5 +63,11 @@
   ],
   "history_writers": [
     "cdxdw approve（Codex Hook 核准：cdx_approval.approve）"
+  ],
+  "agent_tools": [
+    {
+      "tool": "spawn_agent",
+      "prompt_field": "message"
+    }
   ]
 }

@@ -30,6 +30,9 @@
 - 新增的 9 個測試登記在 `adapters/codex/REGRESSIONS.json`（`layer: cdx`）。基板 KI-138、159、160、161、178、189、190 的測試在本變體 3.11、3.9 各跑一次，23 個全過。
 - C4V 補做 KI-161 ④（總監指示，P1 不延後）：Codex 也有 `PostToolUse`，安裝時接上，只對會寫檔的工具（`apply_patch`、`Edit`、`Write`、`exec`、`js`）。補丁（含 `exec` 程式碼裡的補丁）改到規則檔（`AGENTS.md`、`AGENTS.override.md`、config.toml `project_doc_fallback_filenames` 列的檔名，任何一層）時，Hook 用基板 `rule_change.user_rule_edit` 和 `audit_log` 在稽核鏈加一行 `kind=rule_change`（檔名和輸入雜湊，不留內容；Add File 記 added、Delete File 記 removed），和基板 `audit_log.py append` 對 Claude 做的一樣。讀檔、指令、其他檔案、失敗的補丁不記；紀錄寫不進去只印警告。A2 的 `hooks` 清單因此是 7 個事件。測試 `test_ki_161_rules_file_edit_logged_after_the_tool`。
 - C4V 補做 KI-190（總監指示）：`cdx_usage.py` 加上基板讀取器介面（`read_messages`、`usage_calls`、`TOOL_MAP`），基板 `quota_report.py --reader adapters/codex/cdx_usage.py --transcript <Codex sessions 資料夾>` 現在出報告（exit 0），不再是 exit 2。舊版載入時就要 `runtime`，用路徑載入會失敗，也沒有 `usage_calls`。每個 `token_usage_record` 算一次呼叫（同一個 response_id 只算一次；舊格式改看總量有變的 `token_count`）；Codex 把讀快取和寫快取算在 `input_tokens` 裡，這裡先扣掉再分別算；不是使用者本人開的對話（子代理）算子代理；`exec` 程式碼裡的 `tools.NAME(...)` 各算一個工具，跑測試、等待照基板分類。`read_messages` 給使用者打的字和助理的文字，子代理對話裡的都標成 system。測試 `test_ki_190_quota_report_reads_codex_rollouts`。
+- C4S 同步基板：改跟 5.0.0 第 4 批基板 C4B（`v410-b3w` 的 `4376dd6`），14 個 tools 檔和 `CHANGELOG-upstream.md` 逐位元組照抄，`BASE_SYNC.json` 記新的 `base_commit`。
+- C4S KI-260：`VARIANT.json` 加 `agent_tools: [{"tool": "spawn_agent", "prompt_field": "message"}]`，拿掉轉接器自己轉提醒的 `cdx_lifecycle.agent_hints`（和 `cdx_hook` 裡接它的那段），H-182 只由基板給，不再有兩套。測試 `test_ki_260_spawn_agent_hint_from_base_agent_tools`。
+- C4S A9（KI-187、KI-192）：新檔 `adapters/codex/RULES_REGISTRY.json`，Codex Hook 的 6 條擋下規則（`CDX_SPEC_BEFORE_LOCK`、`CDX_IRREVERSIBLE`、`CDX_PROTECTED_PATHS`、`CDX_AGENTS_MD`、`CDX_COMPOUND`、`CDX_CANNOT_CHECK`）各登記一列 `form: block`。目的、為什麼不能只提醒、3 個以上反例、合法出口照舊寫在 `cdx_hook.BLOCK_RULES`，基板 `rules_registry` 從 `block_rule_modules` 讀到並確認齊全。測試 `test_ki_187_192_a9_block_rows_registered`。
 
 對齊初衷：使用者只在對話裡說話，其餘由代理做完；擋下的只有危險動作。
 
@@ -38,7 +41,7 @@
 - KI-248：Codex Hook 擋下時的訊息格式跟 4.0.x 不同。4.0.x（cdx.15、cdx.16）只寫原因，沒有規則代號；5.0.0 起和基板 `hook_guard` 一樣寫成 `[規則代號] 原因. Allowed: 合法出口`，例如 `[CDX_AGENTS_MD] … Allowed: …`，基板規則擋下的標基板代號（`[D02]`、`[USAGE_STOP]`）。比對舊訊息原文的腳本或文件要改成看開頭的 `[代號]`。建置中短暫用過的 `原因［代號］ Allowed: …` 全形括號版沒有發版。
 - KI-246：`runtime.git` 原本丟掉所有 `GIT_*` 環境變數，連 `GIT_CONFIG_GLOBAL`／`GIT_CONFIG_SYSTEM`／`GIT_CONFIG_NOSYSTEM` 也丟，所以 cdx 自測吃到本機 `~/.gitconfig`（簽章、hooksPath、範本），基板 KI-062 的隔離沒有作用。現在留這三個（只決定讀哪個設定檔），`GIT_DIR`、`GIT_WORK_TREE`、`GIT_CONFIG_COUNT`／`KEY_n`／`VALUE_n`／`PARAMETERS` 照舊丟掉；`selftest_cdx.py` 開頭也跑基板 `seal_git_env`。有設這三個變數的使用者，cdx 工具裡的 git 現在照它們讀設定。
 - C4V A4（L4 第 7 點，KI-256）：安裝寫 `.gitignore` 改用基板 `_runtime.ensure_gitignore`：只補缺的行，留住檔案原本的 BOM 和 CRLF。舊版一律用 LF 接在後面，CRLF 檔會變成混用換行。`DIRECTOR/.gitignore` 已存在時照舊不動。
-- C4V A8：Codex 用 `spawn_agent` 開子代理時，訊息沒寫回覆語言會收到基板 H-182 提醒（放在 `systemMessage`）。基板 `rule_hints` 只看 Agent／Task 工具，Codex 原本收不到。只是提醒：被擋或要詢問的呼叫不加，提醒出錯也不影響放行。
+- C4V A8、C4S（KI-260）：Codex 用 `spawn_agent` 開子代理時，訊息沒寫回覆語言會收到基板 H-182 提醒（放在 `systemMessage`）。4.0.x 收不到：基板 `rule_hints` 原本只看 Agent／Task 工具。5.0.0 起 `VARIANT.json` 的 `agent_tools` 告訴基板 `spawn_agent` 的提示詞在 `message` 欄，提醒由基板 `hook_guard` 給，和其他規則提醒走同一條路。只是提醒，不影響放行。C4V 時是轉接器自己轉（`cdx_lifecycle.agent_hints`），被擋或要詢問的呼叫不加；C4S 拿掉自己轉的那段後，被 Codex Hook 擋下的呼叫也照樣帶著提醒，因為基板印出就算提醒過，不帶上就會漏掉。
 - C4V KI-161：安裝後的 `.codex/hooks.json` 多一個 `PostToolUse` Hook（只對寫檔工具）。補丁改到規則檔時稽核鏈多一行 `kind=rule_change`，不擋任何動作。新加的這個 Hook 也要經 Codex 信任：重跑 `onboard --execute` 時照舊查信任狀態，未受信任就照 KI-026 改走工具關卡。
 
 ### 升級

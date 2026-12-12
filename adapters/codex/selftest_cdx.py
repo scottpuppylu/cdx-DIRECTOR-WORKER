@@ -104,8 +104,8 @@ class AdapterTest(unittest.TestCase):
 
     @staticmethod
     def without_hints(reply):
-        """The reply without a systemMessage made only of rule_hints reminders (HINT lines; 5.0.0 C4V A8: spawn_agent
-        without a reply language gets H-182). A reminder never changes whether the call runs."""
+        """The reply without a systemMessage made only of rule_hints reminders (HINT lines; spawn_agent without a reply
+        language gets H-182 from the base hook_guard, C4S KI-260). A reminder never changes whether the call runs."""
         lines = str(reply.get("systemMessage", "")).splitlines()
         if lines and all(line.startswith("HINT ") for line in lines):
             return {key: value for key, value in reply.items() if key != "systemMessage"}
@@ -2024,6 +2024,62 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("H-182", reply.get("systemMessage", ""))
         self.assertNotIn("hookSpecificOutput", reply)
 
+    def test_ki_260_spawn_agent_hint_from_base_agent_tools(self):
+        # 5.0.0 C4S (KI-260): H-182 for spawn_agent comes from the base, not from a second route in the adapter.
+        # VARIANT.json agent_tools names spawn_agent and its prompt field (message); the base hook_guard pre-tool
+        # (rule_hints.agent_tools) reads it from the installed copy and gives the reminder once, in the
+        # systemMessage, without stopping the call. The adapter's own conversion (cdx_lifecycle.agent_hints) is
+        # gone: with agent_tools taken out of the installed VARIANT.json, spawn_agent gets no H-182 at all.
+        want = [{"tool": "spawn_agent", "prompt_field": "message"}]
+        self.assertEqual(json.loads((HERE / "VARIANT.json").read_text(encoding="utf-8")).get("agent_tools"), want)
+        import cdx_lifecycle
+        self.assertFalse(hasattr(cdx_lifecycle, "agent_hints"))
+        self.assertFalse(hasattr(cdx_lifecycle, "AGENT_TOOLS"))
+        self.assertNotIn("agent_hints", (HERE / "cdx_hook.py").read_text(encoding="utf-8"))
+        self.install()
+        self.approve()
+        variant = self.director / "adapters" / "codex" / "VARIANT.json"
+        installed = json.loads(variant.read_text(encoding="utf-8"))
+        self.assertEqual(installed.get("agent_tools"), want)
+        reply = self.act("spawn_agent", {"message": "draft a worker report"}, session="sess-260-1")
+        self.assertNotIn("hookSpecificOutput", reply)
+        self.assertEqual(reply.get("systemMessage", "").count("H-182"), 1, reply)
+        installed.pop("agent_tools")
+        variant.write_text(json.dumps(installed, ensure_ascii=False, indent=2), encoding="utf-8")
+        reply = self.act("spawn_agent", {"message": "draft a worker report"}, session="sess-260-2")
+        self.assertNotIn("hookSpecificOutput", reply)
+        self.assertNotIn("H-182", reply.get("systemMessage", ""), reply)
+
+    def test_ki_187_192_a9_block_rows_registered(self):
+        # 5.0.0 C4S A9 (KI-187, KI-192): every stop of this hook (cdx_hook.BLOCK_RULES, the module VARIANT.json lists
+        # in block_rule_modules) has one block row in adapters/codex/RULES_REGISTRY.json, layer cdx, under the same
+        # id; the row keeps nothing of its own: purpose, why not only remind, the negatives and way_out stay in
+        # BLOCK_RULES, which the base rules_registry reads (C4B B1) and finds whole. rules_registry check passes on
+        # this checkout, and a block row whose id is in no purpose table is still RULE_NO_PURPOSE.
+        registry = json.loads((HERE / "RULES_REGISTRY.json").read_text(encoding="utf-8"))
+        self.assertEqual(registry.get("schema"), "dw-rules-registry/1")
+        blocks = {row["id"]: row for row in registry["rules"] if row.get("form") == "block"}
+        self.assertEqual(sorted(blocks), sorted(rule["id"] for rule in cdx_hook.BLOCK_RULES))
+        for rid, row in blocks.items():
+            with self.subTest(row=rid):
+                self.assertEqual(row["layer"], "cdx")
+                self.assertTrue(row["source"].startswith("adapters/codex/cdx_hook.py#"))
+                self.assertFalse({"purpose", "why_not_remind", "way_out", "negatives"} & set(row))
+        spec = importlib.util.spec_from_file_location("c4s_rules_registry", ROOT / "tools" / "rules_registry.py")
+        registry_tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(registry_tool)
+        purposes = registry_tool.purpose_ids(ROOT)
+        for rid in blocks:
+            with self.subTest(purpose=rid):
+                self.assertEqual(purposes.get(rid), [])
+        stray = dict(blocks["CDX_COMPOUND"], id="CDX_NO_SUCH_RULE", _file="adapters/codex/RULES_REGISTRY.json",
+                     _adapter="codex")
+        problems = registry_tool.row_problems(stray, ROOT, purposes, registry_tool.suite_tests(ROOT))
+        self.assertTrue(any(p.startswith("RULE_NO_PURPOSE") for p in problems), problems)
+        p = run(sys.executable, "-I", "-B", "-X", "utf8", ROOT / "tools" / "rules_registry.py", "check", "--repo", ROOT)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("RULES_REGISTRY: PASS", p.stdout)
+
     def test_ki_161_rules_file_edit_logged_after_the_tool(self):
         # 5.0.0 KI-161 ④ (C4V follow-up): the base PostToolUse audit hook adds a kind=rule_change line when a call
         # wrote one of the project's rule files. Codex runs PostToolUse too, so the adapter installs it and, for a
@@ -2223,6 +2279,8 @@ def main(registered=(
         "test_a8_spawn_agent_language_hint",
         "test_ki_161_rules_file_edit_logged_after_the_tool",
         "test_ki_190_quota_report_reads_codex_rollouts",
+        "test_ki_260_spawn_agent_hint_from_base_agent_tools",
+        "test_ki_187_192_a9_block_rows_registered",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

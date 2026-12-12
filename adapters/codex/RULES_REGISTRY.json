@@ -1,0 +1,91 @@
+{
+  "schema": "dw-rules-registry/1",
+  "about": "The cdx variant's rules (5.0.0 C4S A9, KI-187 / KI-192): one block row per BLOCK_RULES entry of adapters/codex/cdx_hook.py, the module VARIANT.json lists in block_rule_modules. The purpose, why not only remind, the counter-examples (negatives) and the legal exit (way_out) stay in BLOCK_RULES; the row names the same id (base rules_registry.variant_purposes, C4B B1). tools/rules_registry.py check reads tools/RULES_REGISTRY.json plus this file.",
+  "rules": [
+    {
+      "id": "CDX_SPEC_BEFORE_LOCK",
+      "layer": "cdx",
+      "source": "adapters/codex/cdx_hook.py#BLOCK_RULES",
+      "sentence": "初衷卡還沒經使用者在對話裡確認前，Codex Hook 擋下產品寫入、開工作樹、派工和非唯讀命令（R6）",
+      "form": "block",
+      "enforced_by": [
+        "adapters/codex/cdx_hook.py:gate",
+        "adapters/codex/cdx_hook.py:check_tool",
+        "adapters/codex/selftest_cdx.py:test_hook_blocks_product_worktree_dispatch_until_approval_and_reblocks_changed_brief",
+        "adapters/codex/selftest_cdx.py:test_missing_and_incomplete_spec_all_profiles"
+      ],
+      "added": "5.0.0",
+      "ki": "KI-187"
+    },
+    {
+      "id": "CDX_IRREVERSIBLE",
+      "layer": "cdx",
+      "source": "adapters/codex/cdx_hook.py#BLOCK_RULES",
+      "sentence": "push、tag、發布、刪除、強制、對外發送這類收不回來的動作，要使用者在對話最新一則訊息親口同意，Codex Hook 才放行",
+      "form": "block",
+      "enforced_by": [
+        "adapters/codex/cdx_hook.py:operator",
+        "adapters/codex/cdx_hook.py:check_tool",
+        "adapters/codex/selftest_cdx.py:test_ki_024_irreversible_needs_user_words"
+      ],
+      "added": "5.0.0",
+      "ki": "KI-187"
+    },
+    {
+      "id": "CDX_PROTECTED_PATHS",
+      "layer": "cdx",
+      "source": "adapters/codex/cdx_hook.py#BLOCK_RULES",
+      "sentence": "閘門程式、快照、核准紀錄和 .git／.codex 等設定不由代理改，Codex Hook 擋下改到這些路徑的補丁和寫檔",
+      "form": "block",
+      "enforced_by": [
+        "adapters/codex/cdx_hook.py:check_patch",
+        "adapters/codex/selftest_cdx.py:test_director_patch_is_checked_per_path_against_director_may_write",
+        "adapters/codex/selftest_cdx.py:test_ki_042_deny_names_rule_and_way"
+      ],
+      "added": "5.0.0",
+      "ki": "KI-187"
+    },
+    {
+      "id": "CDX_AGENTS_MD",
+      "layer": "cdx",
+      "source": "adapters/codex/cdx_hook.py#BLOCK_RULES",
+      "sentence": "代理不自己改 Codex 每次都讀的規則檔（AGENTS.md、AGENTS.override.md 與 project_doc_fallback_filenames 列的檔名），強度照基板 G40",
+      "form": "block",
+      "enforced_by": [
+        "adapters/codex/cdx_hook.py:rules_file_check",
+        "adapters/codex/selftest_cdx.py:test_ki_217_agents_md_is_guarded_like_claude_md",
+        "adapters/codex/selftest_cdx.py:test_cdx2_agents_md_message_first"
+      ],
+      "added": "5.0.0",
+      "ki": "KI-187"
+    },
+    {
+      "id": "CDX_COMPOUND",
+      "layer": "cdx",
+      "source": "adapters/codex/cdx_hook.py#BLOCK_RULES",
+      "sentence": "看不出實際動作的串接命令（; && | 重導向、$()）Codex Hook 不猜，擋下請代理拆開",
+      "form": "block",
+      "enforced_by": [
+        "adapters/codex/cdx_hook.py:check_command",
+        "adapters/codex/selftest_cdx.py:test_ki_042_deny_names_rule_and_way"
+      ],
+      "added": "5.0.0",
+      "ki": "KI-187"
+    },
+    {
+      "id": "CDX_CANNOT_CHECK",
+      "layer": "cdx",
+      "source": "adapters/codex/cdx_hook.py#BLOCK_RULES",
+      "sentence": "Codex Hook 讀不出這個呼叫，或檢查本身出錯、逾時時，先停下這一步",
+      "form": "block",
+      "enforced_by": [
+        "adapters/codex/cdx_hook.py:denial",
+        "adapters/codex/cdx_hook.py:check_code",
+        "adapters/codex/selftest_cdx.py:test_ki_042_deny_names_rule_and_way",
+        "adapters/codex/selftest_cdx.py:test_worktree_gate_and_hook_reject_timeout_or_missing_exit"
+      ],
+      "added": "5.0.0",
+      "ki": "KI-187"
+    }
+  ]
+}

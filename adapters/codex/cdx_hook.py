@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cdx_approval
 from cdx_setup import doctor_command, hooks_enabled
 from cdx_lifecycle import (CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
-                           agent_hints, code_text, language, language_line, nested_tools, patch_targets, pre_tool,
+                           code_text, language, language_line, nested_tools, patch_targets, pre_tool,
                            record_rules, shell_commands, shell_view, stopping)
 from runtime import TOOLS, Refused, base_module, checkout, contained, git, primary, specification
 
@@ -638,10 +638,9 @@ def respond(call, director):
     if event == "PreToolUse":
         blocked, note = pre_tool(call, director)
         result = base_denial(blocked) if blocked else check_tool(call, director, work)
-        decision = result.get("hookSpecificOutput", {}).get("permissionDecision")
-        if decision not in ("deny", "ask"):  # 5.0.0 C4V A8: reminders come after every stop check, never instead
-            hints = [line for line in agent_hints(call, director) if line not in note]
-            note = "\n".join(([note] if note else []) + hints)
+        # 5.0.0 C4S (KI-260): rule_hints reminders, H-182 for spawn_agent included (VARIANT.json agent_tools), come in
+        # `note` from the base hook_guard, which marks them shown once printed: they are handed on whatever this hook
+        # decides, so a reminder is never used up without reaching Codex.
         if note:
             result["systemMessage"] = note
         return result
