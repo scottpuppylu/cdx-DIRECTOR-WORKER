@@ -1,7 +1,7 @@
 {
   "schema": "dw-base-sync/1",
   "adapter": "adapters/codex/",
-  "base_commit": "499f596fdd5e063b479ae91252a75883e80be7cb",
+  "base_commit": "196a5f4bdef59cb2bcc0d220be62fee5cc8b91fe",
   "overrides": {
     "README.md": {
       "why": "Codex entry point, series, installation and platform choices",
