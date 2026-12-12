@@ -1,7 +1,7 @@
 {
   "schema": "dw-base-sync/1",
   "adapter": "adapters/codex/",
-  "base_commit": "f581f2e2fa586e79b4863dff09354c0a54af5c8b",
+  "base_commit": "499f596fdd5e063b479ae91252a75883e80be7cb",
   "overrides": {
     "README.md": {
       "why": "Codex entry point, series, installation and platform choices",
@@ -9,7 +9,7 @@
     },
     "CHANGELOG.md": {
       "why": "Variant release history and upstream handling table",
-      "base_sha256": "be14f445200f2c9ce25e4e03249df58d6c3d272c1776d3a82482808ee51d2b0d"
+      "base_sha256": "6e7aa1543079e8f5e11fe18519479b1ed22559bbe923e53c066e234cd5dbd673"
     },
     "VERSION": {
       "why": "Codex variant version 4.0.1+cdx.16; the serial continues from 4.0.0+cdx.15 and never resets",
