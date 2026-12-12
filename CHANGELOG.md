@@ -20,6 +20,7 @@
 - KI-198：Codex Hook 每次擋下都寫一筆稽核紀錄，用基板 `tools/audit_log.py` 的 `decision_entry`／`append_entry`（同一套欄位、雜湊鏈和鎖），檔案和基板執行守衛同一個（`director_work.json` 的 `audit_log`，沒設就是 `<git common dir>/director-audit/{worktree}-{container}.jsonl`）。寫不進去時照樣擋下，只多印一行警告；放行的呼叫不寫、也不因紀錄多擋。基板檢查（`hook_guard`、`usage_line`）擋下的，現在標基板規則代號（如 `D02`、`USAGE_STOP`）和基板給的出口，不再誤標成 `CDX_CANNOT_CHECK`。
 - KI-217：Codex 的規則檔（任何一層的 `AGENTS.md`、`AGENTS.override.md`，加上 Codex 全域 `~/.codex/`／`CODEX_HOME` 裡的那兩個）比照基板 G40 保護 `CLAUDE.md`：寫入、搬走、刪除都擋（寫檔工具、patch、程式工具裡的 patch，以及 shell 的 `>`、`mv`、`rm`、`sed -i`、`Set-Content`、`Remove-Item` 等，用基板 `hook_guard` 的同一套路徑比對）。強度從 `guard_rules.json` 的 G40 讀：worker 擋下；總監是 ask，因為 Codex 的 Hook 不支援 ask（會照樣執行），改成使用者最新一則訊息明說「可以，改 AGENTS.md」才放行。新規則 `CDX_AGENTS_MD` 有目的、為什麼提醒不夠、出口和反例（讀、grep、git diff、寫 `docs/AGENTS-notes.md`）。安裝程式自己寫的 AGENTS.md 標記區塊不經過 Hook，照常寫入。
 - KI-218：`CDX_AGENTS_MD` 也保護 Codex 設定 `project_doc_fallback_filenames` 列的檔名（任何一層），設定從 Codex 全域的 `config.toml`（`CODEX_HOME`／`~/.codex`）和專案自己的 `.codex/config.toml`（從專案根到目前資料夾）讀。設定不存在、讀不懂或清單是空的，就維持原本範圍，不會因此擋下或報錯。3.11 起用內建 `tomllib`；3.9／3.10 沒有，只用最小解析讀這一個鍵，沒加任何依賴。
+- 基板同步（Phase 2）：跟上基板整合線 `v410-b3w` 的 `4144630`（5.0.0 第 3 批 L1～L7、C3W、C3L5B），基板檔逐位元組帶進來，`CHANGELOG-upstream.md` 換成該 commit 的基板 CHANGELOG；`README.md`、`CHANGELOG.md` 兩個覆寫照新基板重審（基板 README 只把「依序讀」改成「讀」，cdx README 本來就沒寫固定順序；基板 CHANGELOG 的改動只在 `CHANGELOG-upstream.md`），`base_sha256` 換新。
 - 新增的 19 個測試登記在 `tools/REGRESSIONS.json`（`layer: cdx`），`regress_all.py --layer cdx` 會跑。
 
 對齊初衷：使用者只在對話裡說話，其餘由代理做完；擋下的只有危險動作。
