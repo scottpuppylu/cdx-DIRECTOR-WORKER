@@ -325,8 +325,7 @@ class AppServer:
                     self.windows.end(pid, start)
         elif self.own_group():
             try:
-                # pid-safe: own_group checked the leader's start time; the group keeps its id while any member lives
-                os.killpg(self.process.pid, signal.SIGKILL)
+                os.killpg(self.process.pid, signal.SIGKILL)  # pid-safe: own_group checked the leader's start time; the group keeps its id while any member lives
             except (ProcessLookupError, PermissionError):
                 pass
         if self.process.poll() is None:

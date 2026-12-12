@@ -16,6 +16,8 @@ python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT onboard --execute
 
 一般安裝用 `install --mode general --execute`，保留已設定的 Hook 選項。專案使用工作區沙箱且寫入宿主設定被擋時，自動信任失敗，照上面改走工具路徑。
 
+**CLI（`codex exec`）實跑的寫入範圍（5.0.0 實跑發現）** `worktree.py` 預設把隔離工作樹開在專案旁的 `<專案>-wt`，而 workspace-write 沙箱裡專案的 `.git` 是唯讀，兩處都寫不了就派不出工單。用 CLI 跑時先給這兩處寫入權：第一輪 `codex exec -s workspace-write -C <專案> --add-dir <專案>-wt --add-dir <專案>/.git`；`codex exec resume` 不收 `--add-dir`，改帶 `-c 'sandbox_workspace_write.writable_roots=["<專案>-wt","<專案>/.git"]'`。Desktop 用完整存取，或在設定把這兩個路徑加進可寫範圍。這是啟動前的環境設定，不是開工後叫使用者動手。
+
 **核准與開工** PO 在聊天中確認初衷。原話、時間及核准快照是真正的安全關卡，沒有人要手動跑命令。啟用 Hook 時，`UserPromptSubmit` 記下使用者打的字；代理跑 `spec_gate.py approve` 時，Hook 用這個對話 rollout 裡使用者自己的原話代跑基板 `approve --from-chat`，結果寫在回給代理的訊息裡（`CDX_SPEC_APPROVAL: PASS` 或 `FAIL`）。代理自己說的話、子代理的對話、命令事後加進紀錄的行都不算。工具路徑用 `cdxdw.py approve`：從 `CODEX_HOME` 下本專案最新的主對話 rollout 唯讀取使用者原話，也可用 `--transcript`、`--session` 指定。總監只讀、派工與審查。取得開工同意後，工作者用 `spec-check` 查規格再施工，總監用 `prepare` 與 `dispatch` 交辦。這兩個入口各自查規格。
 
 `VARIANT.json` 集中登記預設強度 `standard` 和規則來源 `AGENTS.md`。既有專案明寫的強度沿用。Hook 會呼叫基板 `hook_guard.py`，安裝時不要加 `--skip-optional`。既有工具由基板安裝器備份後再換版。
