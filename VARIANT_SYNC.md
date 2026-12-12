@@ -1,6 +1,6 @@
 # 變體版本同步表（VARIANT_SYNC）
 
-本變體（`cdx-DIRECTOR-WORKER` `4.0.1+cdx.16`）跟隨基板 `4.0.1`＋5.0.0 第 3 批整合（基板整合分支 `v410-b3w` 的 commit `4144630`；5.0.0 發版時改成發版 commit）。基板重新凍結後，合併時一併更新 `BASE_COMMIT`。
+本變體（`cdx-DIRECTOR-WORKER` `4.0.1+cdx.16`）跟隨基板 `4.0.1`＋5.0.0 第 3 批整合與第 4 批基板 C4B（基板整合分支 `v410-b3w` 的 commit `4376dd6`；5.0.0 發版時改成發版 commit）。基板重新凍結後，合併時一併更新 `BASE_COMMIT`。
 
 檢查（不寫檔、不花額度）：
 
@@ -12,7 +12,7 @@ python -I -X utf8 tools/base_sync_check.py --sync --latest <最新基板版號�
 
 ```text
 BASE_VERSION = 4.0.1        # 跟的基板版本，要和 BASE_VERSION 檔一樣
-BASE_COMMIT = 41446308dbe913d753585bb3f7c4a6e0ddc3f9e1       # 合併進來的基板 commit（7～40 位 hex）
+BASE_COMMIT = 4376dd679895f8efd75ac9ad67bb7d6f76766a53       # 合併進來的基板 commit（7～40 位 hex）
 MAX_BEHIND_MINOR = 1        # 最新基板多出幾個 MINOR 還算可以；超過就 WARN
 ```
 
