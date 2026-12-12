@@ -28,6 +28,7 @@
 - C4V A5／CDX4（KI-235、KI-247）：`VARIANT.json` 加 `history_writers`，`spec_gate` 知道 Codex 的核准（`cdx_approval.approve`，由 Hook 或 `cdxdw approve` 叫）也會寫 `brief-history/`；核准後的快照照基板記進 `brief-history/HASHES/`，`spec-check` 不報 APPROVAL_BROKEN 或 KI-235 稽核缺口。A6 不用改：對話核准本來就經基板 `approve --from-chat`，核准紀錄會點名 `BRIEF.md@revN`（加測試鎖住）。
 - C4V A7：`VARIANT.json` 加 `rule_files`：`AGENTS.md`、`AGENTS.override.md`，加上兩者的 `**/` 形式（Codex 每輪會讀的規則檔）。
 - 新增的 9 個測試登記在 `adapters/codex/REGRESSIONS.json`（`layer: cdx`）。基板 KI-138、159、160、161、178、189、190 的測試在本變體 3.11、3.9 各跑一次，23 個全過。
+- C4V 補做 KI-161 ④（總監指示，P1 不延後）：Codex 也有 `PostToolUse`，安裝時接上，只對會寫檔的工具（`apply_patch`、`Edit`、`Write`、`exec`、`js`）。補丁（含 `exec` 程式碼裡的補丁）改到規則檔（`AGENTS.md`、`AGENTS.override.md`、config.toml `project_doc_fallback_filenames` 列的檔名，任何一層）時，Hook 用基板 `rule_change.user_rule_edit` 和 `audit_log` 在稽核鏈加一行 `kind=rule_change`（檔名和輸入雜湊，不留內容；Add File 記 added、Delete File 記 removed），和基板 `audit_log.py append` 對 Claude 做的一樣。讀檔、指令、其他檔案、失敗的補丁不記；紀錄寫不進去只印警告。A2 的 `hooks` 清單因此是 7 個事件。測試 `test_ki_161_rules_file_edit_logged_after_the_tool`。
 
 對齊初衷：使用者只在對話裡說話，其餘由代理做完；擋下的只有危險動作。
 
@@ -37,6 +38,7 @@
 - KI-246：`runtime.git` 原本丟掉所有 `GIT_*` 環境變數，連 `GIT_CONFIG_GLOBAL`／`GIT_CONFIG_SYSTEM`／`GIT_CONFIG_NOSYSTEM` 也丟，所以 cdx 自測吃到本機 `~/.gitconfig`（簽章、hooksPath、範本），基板 KI-062 的隔離沒有作用。現在留這三個（只決定讀哪個設定檔），`GIT_DIR`、`GIT_WORK_TREE`、`GIT_CONFIG_COUNT`／`KEY_n`／`VALUE_n`／`PARAMETERS` 照舊丟掉；`selftest_cdx.py` 開頭也跑基板 `seal_git_env`。有設這三個變數的使用者，cdx 工具裡的 git 現在照它們讀設定。
 - C4V A4（L4 第 7 點，KI-256）：安裝寫 `.gitignore` 改用基板 `_runtime.ensure_gitignore`：只補缺的行，留住檔案原本的 BOM 和 CRLF。舊版一律用 LF 接在後面，CRLF 檔會變成混用換行。`DIRECTOR/.gitignore` 已存在時照舊不動。
 - C4V A8：Codex 用 `spawn_agent` 開子代理時，訊息沒寫回覆語言會收到基板 H-182 提醒（放在 `systemMessage`）。基板 `rule_hints` 只看 Agent／Task 工具，Codex 原本收不到。只是提醒：被擋或要詢問的呼叫不加，提醒出錯也不影響放行。
+- C4V KI-161：安裝後的 `.codex/hooks.json` 多一個 `PostToolUse` Hook（只對寫檔工具）。補丁改到規則檔時稽核鏈多一行 `kind=rule_change`，不擋任何動作。新加的這個 Hook 也要經 Codex 信任：重跑 `onboard --execute` 時照舊查信任狀態，未受信任就照 KI-026 改走工具關卡。
 
 ### 升級
 

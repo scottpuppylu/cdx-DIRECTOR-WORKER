@@ -2024,6 +2024,69 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("H-182", reply.get("systemMessage", ""))
         self.assertNotIn("hookSpecificOutput", reply)
 
+    def test_ki_161_rules_file_edit_logged_after_the_tool(self):
+        # 5.0.0 KI-161 ④ (C4V follow-up): the base PostToolUse audit hook adds a kind=rule_change line when a call
+        # wrote one of the project's rule files. Codex runs PostToolUse too, so the adapter installs it and, for a
+        # patch (apply_patch, or a patch inside exec code) that wrote AGENTS.md / AGENTS.override.md / a
+        # project_doc_fallback_filenames name, adds that line itself with the base rule_change.user_rule_edit and
+        # audit_log: the file and a digest of the input, never the new text. Other files, reads, shell commands and
+        # a failed patch add nothing; the chain still verifies.
+        home = self.root / "codex home"
+        home.mkdir()
+        previous = os.environ.get("CODEX_HOME")
+        os.environ["CODEX_HOME"] = str(home)
+        self.addCleanup(lambda: os.environ.pop("CODEX_HOME") if previous is None
+                        else os.environ.__setitem__("CODEX_HOME", previous))
+        self.install()
+        project = self.repo / ".codex" / "config.toml"
+        project.write_text((project.read_text(encoding="utf-8") if project.exists() else "")
+                           + '\nproject_doc_fallback_filenames = ["TEAM_GUIDE.md"]\n', encoding="utf-8")
+        log = cdx_hook.audit_path(str(self.repo), self.director)
+
+        def after(name, arg, response=None):
+            before = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+            call = dict(self.event(name, arg, "PostToolUse"), session_id="sess-161",
+                        tool_response="Success." if response is None else response)
+            self.assertEqual(self.call_hook(call), {})
+            lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+            return [json.loads(line) for line in lines[len(before):]]
+
+        secret = "hunter2-rule-text"
+        written = [("apply_patch", {"command": f"*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-a\n+{secret}\n"
+                                               "*** End Patch"}, "AGENTS.md", "changed"),
+                   ("apply_patch", {"command": f"*** Begin Patch\n*** Add File: sub/AGENTS.override.md\n+{secret}\n"
+                                               "*** End Patch"}, "sub/AGENTS.override.md", "added"),
+                   ("exec", {"code": f'await tools.apply_patch("*** Begin Patch\\n*** Update File: agents.md\\n+{secret}\\n'
+                                     '*** End Patch")'}, "agents.md", "changed"),
+                   ("apply_patch", {"command": "*** Begin Patch\n*** Delete File: docs/TEAM_GUIDE.md\n*** End Patch"},
+                    "docs/TEAM_GUIDE.md", "removed")]
+        for name, arg, file, status in written:
+            with self.subTest(logged=file):
+                entries = after(name, arg)
+                self.assertEqual([entry["kind"] for entry in entries], ["rule_change"], entries)
+                self.assertEqual(entries[0]["result"], {"status": status, "file": file, "anchor": "-"})
+                self.assertEqual(entries[0]["session_id"], "sess-161")
+                self.assertRegex(entries[0]["reason"], rf"^{name} {Path(file).name} input_sha256=[0-9a-f]{{16}}$")
+                self.assertNotIn(secret, json.dumps(entries, ensure_ascii=False))
+        quiet = [("apply_patch", {"command": "*** Begin Patch\n*** Update File: product.txt\n+x\n*** End Patch"}, None),
+                 ("apply_patch", {"command": "*** Begin Patch\n*** Add File: docs/AGENTS-notes.md\n+x\n*** End Patch"},
+                  None),
+                 ("Bash", {"command": "cat AGENTS.md"}, None),
+                 ("Read", {"file_path": "AGENTS.md"}, None),
+                 ("apply_patch", {"command": "*** Begin Patch\n*** Update File: AGENTS.md\n+x\n*** End Patch"},
+                  {"success": False, "output": "patch did not apply"})]
+        for name, arg, response in quiet:
+            with self.subTest(quiet=name, arg=arg):
+                self.assertEqual(after(name, arg, response), [])
+        verify = tool("audit_log", "verify", "--log", log)
+        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+        # the hook is installed for the tools that can write a file (Codex matches PostToolUse on the tool name)
+        self.assertEqual(EVENTS.get("PostToolUse"), "^(apply_patch|Edit|Write|exec|js)$")
+        installed = json.loads((self.repo / ".codex" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        self.assertIn("PostToolUse", installed)
+        variant = json.loads((self.director / "adapters" / "codex" / "VARIANT.json").read_text(encoding="utf-8"))
+        self.assertIn("PostToolUse", [hook["event"] for hook in variant["hooks"]])
+
 # 5.0.0 (KI-003, cdx layer): tools/regress_all.py runs a registered test as a function of this module and reads the
 # `checks`, `failures` and `skipped` it leaves; each function below runs that one AdapterTest test.
 checks = 0
@@ -2072,6 +2135,7 @@ def main(registered=(
         "test_a6_chat_approval_names_its_items",
         "test_a7_rule_files_listed",
         "test_a8_spawn_agent_language_hint",
+        "test_ki_161_rules_file_edit_logged_after_the_tool",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

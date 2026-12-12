@@ -328,6 +328,65 @@ def audit_denial(call, result, director):
         print(f"cdxdw: 稽核紀錄沒有寫入（{type(error).__name__}: {str(error)[:200]}）；這次照樣擋下", file=sys.stderr)
 
 
+PATCH_STATUS = re.compile(r"^\*\*\* (Add|Delete) File: (.+)$", re.M)
+
+
+def tool_failed(response):
+    """True when Codex says the tool did not run through (success false, an error, a non-zero exit code)."""
+    if not isinstance(response, dict):
+        return False
+    code = response.get("exit_code", response.get("exitCode"))
+    return (response.get("success") is False or bool(response.get("is_error") or response.get("error"))
+            or (type(code) is int and code != 0))
+
+
+def rule_edits(call, director, work):
+    """5.0.0 KI-161 ④ (C4V): after a patch (apply_patch, or one inside exec / js code) wrote a rules file, one
+    kind=rule_change audit line per file, as the base PostToolUse audit hook (audit_log.py append) writes for Claude.
+    The base rule_change.user_rule_edit decides and builds the fields (file, digest of the input; no new text); the
+    adapter only gives it one call per patched path (a patch has no path field), marks an Add / Delete File as
+    added / removed, and treats the project_doc_fallback_filenames names (KI-218) as rules files too. Returns the
+    number of lines written; a failed tool writes none."""
+    if tool_failed(call.get("tool_response")):
+        return 0
+    paths = [probe["tool_input"]["file_path"] for probe in rules_file_probes(call, work)
+             if probe.get("tool_name") == "Edit"]
+    if not paths:
+        return 0
+    change, module = base_module("rule_change"), audit_module()
+    data = call.get("tool_input")
+    data = dict(data) if isinstance(data, dict) else {"code": data}
+    body = "\n".join(str(value) for value in data.values()).replace("\\n", "\n")
+    status = {Path(name.strip()).as_posix().lower(): ("added" if kind == "Add" else "removed")
+              for kind, name in PATCH_STATUS.findall(body)}
+    extra = {name.lower() for name in fallback_names(call.get("cwd") or work)}
+    origin = Path(call.get("cwd") or work)
+    written = 0
+    for path in dict.fromkeys(paths):  # the path as the patch names it (the base keeps the name it was given)
+        shown = Path(path).as_posix()
+        for inside, root in ((Path(path), origin), (Path(path).resolve(), origin.resolve())):
+            try:
+                shown = inside.relative_to(root).as_posix()
+                break
+            except ValueError:
+                continue
+        probe = {"hook_event_name": "PostToolUse", "tool_name": "apply_patch", "session_id": call.get("session_id"),
+                 "tool_input": dict(data, file_path=shown)}
+        fields = change.user_rule_edit(probe)
+        if fields is None and Path(shown).name.lower() in extra:  # a KI-218 name the base list does not know
+            digest = module.input_digest(probe["tool_input"])
+            fields = {"kind": "rule_change", "rule": "-", "reason": f"apply_patch {Path(shown).name} "
+                      f"input_sha256={digest[:16]}", "result": {"status": "changed", "file": shown, "anchor": "-"},
+                      "session_id": probe["session_id"] if isinstance(probe["session_id"], str) else None}
+        if not fields:
+            continue
+        fields["reason"] = re.sub(r"^apply_patch ", f"{call.get('tool_name')} ", fields["reason"])
+        fields["result"]["status"] = status.get(shown.lower(), fields["result"]["status"])
+        module.append_entry(audit_path(work, director), module.event_entry(**fields))
+        written += 1
+    return written
+
+
 def gate(director):
     """The spec gate as a decision: {} when the brief is approved, else its reason under CDX_SPEC_BEFORE_LOCK."""
     try:
@@ -568,7 +627,8 @@ def check_tool(call, director, work):
 
 def respond(call, director):
     event = call.get("hook_event_name")
-    if event not in ("PreToolUse", "SessionStart", "SubagentStart", "PostCompact", "UserPromptSubmit", "Stop"):
+    if event not in ("PreToolUse", "PostToolUse", "SessionStart", "SubagentStart", "PostCompact", "UserPromptSubmit",
+                     "Stop"):
         return {}
     work = checkout(call["cwd"], timeout=2)
     if primary(work, timeout=2) != director.parent or director.name != "DIRECTOR":
@@ -585,6 +645,12 @@ def respond(call, director):
         if note:
             result["systemMessage"] = note
         return result
+    if event == "PostToolUse":  # 5.0.0 KI-161 ④: the tool already ran; the record never changes anything
+        try:
+            rule_edits(call, director, work)
+        except Exception as error:  # noqa: BLE001 - a record that cannot be written is a warning, never a stop
+            print(f"cdxdw: 規則檔改動紀錄沒有寫入（{type(error).__name__}: {str(error)[:200]}）", file=sys.stderr)
+        return {}
     if event == "Stop":
         blocked, note = stopping(call, director)
         result = {"decision": "block", "reason": blocked} if blocked else {}

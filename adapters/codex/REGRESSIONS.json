@@ -220,6 +220,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "C3W hook #1 / H-182: a Codex spawn_agent message without the project's language (language.user) gets the H-182 reminder as systemMessage and is not stopped; a message with a LANG line gets none"
+    },
+    {
+      "name": "test_ki_161_rules_file_edit_logged_after_the_tool",
+      "ki": "KI-161",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "KI-161 4: Codex PostToolUse is installed for the writing tools; a patch (apply_patch or one in exec code) that wrote AGENTS.md / AGENTS.override.md / a project_doc_fallback_filenames name adds one base kind=rule_change audit line (file, input digest, added / changed / removed, no new text); other files, reads, shell commands and a failed patch add none; the chain verifies"
     }
   ]
 }

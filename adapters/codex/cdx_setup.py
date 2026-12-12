@@ -9,8 +9,11 @@ import sys
 from runtime import HERE, ROOT, Refused, base_common, base_module, git, require, run, tool
 
 
+# 5.0.0 KI-161 (C4V): PostToolUse only for the tools that can write a file (a patch, or exec / js code holding one):
+# cdx_hook adds the base kind=rule_change audit line when one of them wrote a rules file.
 EVENTS = {"PreToolUse": ".*", "SessionStart": "^(startup|resume|clear|compact|fork)$",
-          "PostCompact": "^(manual|auto)$", "SubagentStart": ".*", "UserPromptSubmit": None, "Stop": None}
+          "PostCompact": "^(manual|auto)$", "SubagentStart": ".*", "UserPromptSubmit": None, "Stop": None,
+          "PostToolUse": "^(apply_patch|Edit|Write|exec|js)$"}
 BEGIN = "<!-- cdxdw:begin -->"
 END = "<!-- cdxdw:end -->"
 PROFILE = "adapters/codex/SETUP.json"
