@@ -1,7 +1,7 @@
 {
   "schema": "dw-base-sync/1",
   "adapter": "adapters/codex/",
-  "base_commit": "9ab58a9024e5b31d7b4597b93a5f4c36d7e9821c",
+  "base_commit": "d7c0ef58cfd0b15a68679d9160b4627bd3959af1",
   "overrides": {
     "README.md": {
       "why": "Codex entry point, series, installation and platform choices; 5.0.0 release: the base README only moved the series table to 5.0.0 / cld.5 / ds.11 / cdx.17 / agy.10, which this README's series table has too",

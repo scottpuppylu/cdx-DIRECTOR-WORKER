@@ -4,6 +4,7 @@
 
 跟上基板 DIRECTOR-WORK 5.0.0（標籤 `v5.0.0`）。基板的改動見 `CHANGELOG-upstream.md` 的 5.0.0 段；這裡只寫 cdx 自己的部分。
 
+- KI-279（發版後）：帶入只改測試的基板提交 `d7c0ef5`：`tools/selftest.py` 的時間測試在 UTC 機器（GitHub CI）也成立；KI-113 測試在沒有公開基板提交 `a046408` 的變體不再跳過，改查手上有的 `80942a9` 的樹。`BASE_COMMIT` 跟著改成 `d7c0ef5`。
 - KI-021：Hook 認得 Codex 現在的工具名。`wait`、`sleep`、對使用者說話的工具照跑；`spawn_agent`、`send_input` 等開代理或送話給代理的工具核准前等規格。`exec`／`js` 裡寫死的命令逐條當殼層命令查，內含的補丁照路徑查，殼層命令是清單時看真正跑的那段。MCP 工具看名稱的動詞決定：讀的照跑、寫的等規格、寄出／推送／刪除／購買要使用者原話。Hook 不認得的工具照跑，並記進 `DIRECTOR/.dw_state/codex-unlisted.jsonl`（`ALLOW_UNLISTED`）給總監查，不擋。每條擋下規則寫在 `cdx_hook.BLOCK_RULES`，列出目的、為何提醒不夠、合法出口和至少 3 個要放行的例子，測試逐一跑過。
 - KI-022：工具路徑的 `check-tool` 跟 Hook 用同一套命令表、受保護路徑和規格關卡，不再只跑基板 `hook_guard`。
 - KI-023：核准不用人跑命令。`UserPromptSubmit` 記下使用者打的字；代理跑 `spec_gate.py approve` 時，Hook 拿這個對話 rollout 裡使用者的原話代跑基板 `approve --from-chat`，回 `CDX_SPEC_APPROVAL: PASS`／`FAIL`。代理自己的話、子代理的對話、事後被加進紀錄的行都不算。工具路徑新增 `cdxdw.py approve`，從 `CODEX_HOME` 唯讀取本專案最新的主對話 rollout。
