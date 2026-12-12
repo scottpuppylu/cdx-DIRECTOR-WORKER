@@ -228,6 +228,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "KI-161 4: Codex PostToolUse is installed for the writing tools; a patch (apply_patch or one in exec code) that wrote AGENTS.md / AGENTS.override.md / a project_doc_fallback_filenames name adds one base kind=rule_change audit line (file, input digest, added / changed / removed, no new text); other files, reads, shell commands and a failed patch add none; the chain verifies"
+    },
+    {
+      "name": "test_ki_190_quota_report_reads_codex_rollouts",
+      "ki": "KI-190",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "KI-190: tools/quota_report.py --reader adapters/codex/cdx_usage.py (checkout and installed) reads Codex rollouts: exit 0 with one call per token_usage_record id (older rollouts: token_count whose totals moved), cached / cache-write tokens out of input_tokens, a subagent thread as subagent, tests and waits from the tools; read_messages gives the user's typed words"
     }
   ]
 }

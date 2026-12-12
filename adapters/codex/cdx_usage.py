@@ -1,8 +1,18 @@
-"""Adapt Codex JSONL event fields to the common usage accounting."""
+"""Adapt Codex JSONL event fields to the common usage accounting.
+
+5.0.0 KI-190 (C4V): also a base transcript reader for tools/quota_report.py (--reader adapters/codex/cdx_usage.py
+--transcript ~/.codex/sessions/...): read_messages(source), usage_calls(source) and TOOL_MAP read a Codex rollout
+(JSONL). Each model call is one token_usage_record line (older rollouts: an event_msg token_count whose
+total_token_usage moved); its tools are the function / custom tool calls since the call before, a tool inside exec /
+js code counted on its own (tools.NAME(...)). Codex counts cached and cache-write tokens inside input_tokens and
+reasoning inside output_tokens, so input = input - cached - write, cache read = cached, cache write = write. A thread
+that is not the user's own (a subagent's, an agent-made one) is a side chain. The rollout format is not an official
+interface: fields that are not there count as 0, values that are not numbers go to the base as PARTIAL.
+"""
 
 import json
-
-from runtime import base_common
+import pathlib
+import re
 
 EXEC_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 RPC_FIELDS = ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens", "totalTokens")
@@ -40,6 +50,7 @@ def quota_snapshot(result):
 
 
 def usage_report(path, kind):
+    from runtime import base_common  # here, so quota_report can load this file as a reader by its path
     common = base_common()
     invalid = []
     turns = 0
@@ -83,3 +94,163 @@ def usage_report(path, kind):
         return dict(facts, source="codex-exec-jsonl", completed_turns=turns,
                     total={field: totals[field] if field in observed else None for field in EXEC_FIELDS} if turns else None)
     return dict(facts, source="codex-app-server", threads=threads)
+
+
+# 5.0.0 KI-190: the base reader interface (tools/transcript_reader.py) for quota_report.
+TOOL_MAP = {"exec_command": "Bash", "shell": "Bash", "shell_command": "Bash", "local_shell": "Bash",
+            "unified_exec": "Bash", "exec": "Bash", "js": "Bash", "apply_patch": "Edit", "spawn_agent": "Agent",
+            "wait": "Monitor", "wait_agent": "Monitor", "sleep": "Monitor", "view_image": "Read"}
+CODE_TOOLS = ("exec", "js")
+NESTED = re.compile(r"\btools\.([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.M)
+USAGE_FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
+
+
+def rollout_lines(source):
+    """The JSON object lines of a rollout: a path, a list of dicts, or JSONL text with newlines."""
+    if isinstance(source, (list, tuple)):
+        rows = source
+    else:
+        text = source if isinstance(source, str) and "\n" in source else \
+            pathlib.Path(source).read_bytes().decode("utf-8-sig")
+        rows = []
+        for raw in text.splitlines():
+            try:
+                rows.append(json.loads(raw))
+            except ValueError:
+                continue
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def payload_of(entry):
+    payload = entry.get("payload")
+    return payload if isinstance(payload, dict) else {}
+
+
+def thread_of(entries):
+    """(main, session id): main is False for a subagent's or an agent-made thread (as cdx_approval reads it), None
+    when the first line is not session_meta."""
+    first = entries[0] if entries else {}
+    if first.get("type") != "session_meta":
+        return None, None
+    meta = payload_of(first)
+    return (isinstance(meta.get("source"), str) and meta.get("thread_source", "user") == "user"), meta.get("id")
+
+
+def text_of(parts):
+    return "\n".join(part["text"] for part in parts if isinstance(part, dict) and isinstance(part.get("text"), str)) \
+        if isinstance(parts, list) else ""
+
+
+def read_messages(source):
+    """The user's typed messages (event_msg item_completed UserMessage, older rollouts user_message) and the
+    assistant's text (response_item message). In a thread that is not the user's own they are system / system."""
+    entries = rollout_lines(source)
+    main = thread_of(entries)[0] is not False
+    typed = any(payload_of(e).get("type") == "item_completed" and isinstance(payload_of(e).get("item"), dict)
+                and payload_of(e)["item"].get("type") == "UserMessage" for e in entries)
+    out = []
+    for seq, entry in enumerate(entries):
+        payload, role, text = payload_of(entry), None, ""
+        item = payload.get("item") if isinstance(payload.get("item"), dict) else {}
+        if entry.get("type") == "event_msg" and payload.get("type") == "item_completed" and \
+                item.get("type") == "UserMessage":
+            role, text = "user", text_of(item.get("content"))
+        elif entry.get("type") == "event_msg" and payload.get("type") == "user_message" and not typed:
+            role, text = "user", payload.get("message") if isinstance(payload.get("message"), str) else ""
+        elif entry.get("type") == "response_item" and payload.get("type") == "message" and \
+                payload.get("role") == "assistant":
+            role, text = "assistant", text_of(payload.get("content"))
+        if not role or not text:
+            continue
+        if main:
+            out.append({"role": role, "content": text, "timestamp": entry.get("timestamp"), "kind": "text",
+                        "meta": {"seq": seq}})
+        else:
+            out.append({"role": "system", "content": text, "timestamp": entry.get("timestamp"), "kind": "system",
+                        "meta": {"seq": seq, "sidechain": True}})
+    return out
+
+
+def tools_of(item):
+    """[{"name", "input"}] of one function_call / custom_tool_call / local_shell_call, in Codex names."""
+    if item.get("type") == "local_shell_call":
+        action = item.get("action") if isinstance(item.get("action"), dict) else {}
+        command = action.get("command")
+        return [{"name": "local_shell", "input": {"command": " ".join(map(str, command)) if isinstance(command, list)
+                                                  else str(command or "")}}]
+    name = str(item.get("name") or "")
+    raw = item.get("arguments") if item.get("type") == "function_call" else item.get("input")
+    try:
+        args = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        args = None
+    if not isinstance(args, dict):
+        args = {"input": raw if isinstance(raw, str) else ""}
+    if name in CODE_TOOLS:
+        code = str(args.get("code") or args.get("input") or "")
+        inner = NESTED.findall(code)
+        if not inner:
+            return [{"name": name, "input": {"command": code}}]
+        return [one_tool(nested, {"cmd": code, "input": code}) for nested in inner]
+    return [one_tool(name, args)]
+
+
+def one_tool(name, args):
+    if TOOL_MAP.get(name) == "Bash":
+        command = args.get("cmd", args.get("command", args.get("input", "")))
+        return {"name": name, "input": {"command": " ".join(map(str, command)) if isinstance(command, list)
+                                        else str(command or "")}}
+    if name == "apply_patch":
+        files = PATCH_FILE.findall(str(args.get("input") or args.get("patch") or ""))
+        return {"name": name, "input": {"file_path": files[0] if files else "", "files": files}}
+    if name == "view_image":
+        return {"name": name, "input": {"file_path": str(args.get("path") or "")}}
+    return {"name": name, "input": args}
+
+
+def call_usage(usage):
+    """Codex usage -> the base four; a field that is there but not a non-negative number -> None (base: PARTIAL)."""
+    usage = usage if isinstance(usage, dict) else {}
+    got = {}
+    for field in USAGE_FIELDS:
+        value = usage.get(field, 0)
+        got[field] = value if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else None
+    inside = [got[f] for f in USAGE_FIELDS[:3]]
+    return {"input_tokens": None if None in inside else max(0, inside[0] - inside[1] - inside[2]),
+            "cache_creation_input_tokens": got["cache_write_input_tokens"],
+            "cache_read_input_tokens": got["cached_input_tokens"], "output_tokens": got["output_tokens"]}
+
+
+def usage_calls(source):
+    """[{"id", "timestamp", "model", "usage", "tools", "meta": {"seq", "sidechain"}}], one per model call of a
+    Codex rollout (see the module docstring); tool names are Codex's, the base maps them with TOOL_MAP."""
+    entries = rollout_lines(source)
+    main, session = thread_of(entries)
+    records = any(entry.get("type") == "token_usage_record" for entry in entries)
+    model, tools, calls, last_total = None, [], [], None
+    for seq, entry in enumerate(entries):
+        kind, payload = entry.get("type"), payload_of(entry)
+        usage = None
+        if kind == "turn_context" and payload.get("model"):
+            model = str(payload["model"])
+        elif kind == "response_item" and payload.get("type") in ("function_call", "custom_tool_call",
+                                                                    "local_shell_call"):
+            tools += tools_of(payload)
+        elif records and kind == "token_usage_record":
+            usage = payload.get("usage")
+            call_id = payload.get("response_id") or \
+                f"{payload.get('session_id') or session}:{entry.get('ordinal', seq)}"
+        elif not records and kind == "event_msg" and payload.get("type") == "token_count":
+            info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
+            total = info.get("total_token_usage")
+            if not isinstance(total, dict) or total == last_total:  # the same totals again: no new call
+                continue
+            last_total, usage = total, info.get("last_token_usage")
+            call_id = f"{session}:{total.get('total_tokens', seq)}"
+        if usage is None:
+            continue
+        calls.append({"id": call_id, "timestamp": entry.get("timestamp"), "model": payload.get("model") or model,
+                      "usage": call_usage(usage), "tools": tools, "meta": {"seq": seq, "sidechain": main is False}})
+        tools = []
+    return calls

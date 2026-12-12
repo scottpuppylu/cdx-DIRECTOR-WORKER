@@ -2087,6 +2087,92 @@ class AdapterTest(unittest.TestCase):
         variant = json.loads((self.director / "adapters" / "codex" / "VARIANT.json").read_text(encoding="utf-8"))
         self.assertIn("PostToolUse", [hook["event"] for hook in variant["hooks"]])
 
+    def test_ki_190_quota_report_reads_codex_rollouts(self):
+        """5.0.0 KI-190 (C4V): the base quota_report gives a report for Codex rollouts with cdx_usage as its reader
+        (in the checkout and installed): one call per token_usage_record (a repeated id once, the token_count beside
+        it not again; older rollouts by token_count whose totals moved), Codex's cached / cache-write tokens taken out
+        of input_tokens, a subagent's thread as a subagent, the tools since the call before (a test run inside exec
+        code counted as tests), and the user's typed words as read_messages. Exit 0, never the old exit 2."""
+        moment = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        day = moment.astimezone().date().isoformat()
+        stamp = moment.isoformat().replace("+00:00", "Z")
+
+        def line(kind, payload, **extra):
+            return json.dumps(dict({"timestamp": stamp, "type": kind, "payload": payload}, **extra))
+
+        def usage(total, cached, write, out):
+            return {"input_tokens": total, "cached_input_tokens": cached, "cache_write_input_tokens": write,
+                    "output_tokens": out, "reasoning_output_tokens": 0, "total_tokens": total + out}
+
+        sessions = self.root / "codex-sessions"
+        rollouts = {
+            "main": [line("session_meta", {"id": "thread-main", "source": "cli", "thread_source": "user"}),
+                     line("turn_context", {"model": "gpt-test-5"}),
+                     line("event_msg", {"type": "item_completed", "item": {
+                         "type": "UserMessage", "content": [{"type": "text", "text": "run the tests"}]}}),
+                     line("response_item", {"type": "custom_tool_call", "name": "exec", "call_id": "c1",
+                                            "input": 'await tools.exec_command({cmd: "python -m pytest -q"})'}),
+                     line("token_usage_record", {"response_id": "resp-1", "session_id": "thread-main",
+                                                 "usage": usage(1000, 600, 100, 50)}, ordinal=1),
+                     line("event_msg", {"type": "token_count", "info": {
+                         "last_token_usage": usage(1000, 600, 100, 50), "total_token_usage": usage(1000, 600, 100, 50)}}),
+                     line("response_item", {"type": "function_call", "name": "apply_patch", "call_id": "c2",
+                                            "arguments": json.dumps({"input": "*** Begin Patch\n*** Update File: app.py\n"
+                                                                     "+x = 1\n*** End Patch"})}),
+                     line("response_item", {"type": "message", "role": "assistant",
+                                            "content": [{"type": "output_text", "text": "done"}]}),
+                     line("token_usage_record", {"response_id": "resp-2", "session_id": "thread-main",
+                                                 "usage": usage(2000, 1500, 0, 10)}, ordinal=2),
+                     line("token_usage_record", {"response_id": "resp-2", "session_id": "thread-main",
+                                                 "usage": usage(2000, 1500, 0, 10)}, ordinal=2)],
+            "sub": [line("session_meta", {"id": "thread-sub", "source": {"subagent": {"thread_spawn": {}}},
+                                          "thread_source": "agent"}),
+                    line("turn_context", {"model": "gpt-test-mini"}),
+                    line("event_msg", {"type": "item_completed", "item": {
+                        "type": "UserMessage", "content": [{"type": "text", "text": "the parent's task"}]}}),
+                    line("response_item", {"type": "function_call", "name": "wait", "call_id": "c3", "arguments": "{}"}),
+                    line("token_usage_record", {"response_id": "resp-3", "session_id": "thread-sub",
+                                                "usage": usage(500, 0, 0, 5)}, ordinal=1)],
+            "old": [line("session_meta", {"id": "thread-old", "source": "vscode"}),
+                    line("turn_context", {"model": "gpt-test-old"}),
+                    line("event_msg", {"type": "user_message", "message": "older format"}),
+                    line("event_msg", {"type": "token_count", "info": {
+                        "last_token_usage": usage(100, 0, 0, 0), "total_token_usage": usage(100, 0, 0, 0)}}),
+                    line("event_msg", {"type": "token_count", "info": {
+                        "last_token_usage": usage(100, 0, 0, 0), "total_token_usage": usage(100, 0, 0, 0)}}),
+                    line("event_msg", {"type": "token_count", "info": {
+                        "last_token_usage": usage(150, 0, 0, 10), "total_token_usage": usage(250, 0, 0, 10)}})]}
+        for name, rows in rollouts.items():
+            path = sessions / "2026" / f"rollout-{name}.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        # input 300 + write 100*1.25 + read 600*0.1 + out 50*5 = 735; 500 + 150 + 50 = 700; 500 + 25 = 525;
+        # 100; 150 + 50 = 200
+        expected_quota = 735 + 700 + 525 + 100 + 200
+        self.install()
+        installed = self.director / "adapters" / "codex" / "cdx_usage.py"
+        for where, report, reader in (("checkout", ROOT / "tools" / "quota_report.py", HERE / "cdx_usage.py"),
+                                      ("installed", self.director / "tools" / "quota_report.py", installed)):
+            with self.subTest(where=where):
+                process = run(sys.executable, "-I", "-B", "-X", "utf8", report, "--transcript", sessions,
+                              "--reader", reader, "--since", day, "--until", day, "--json", cwd=self.root)
+                self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+                found = json.loads(process.stdout)
+                self.assertEqual(found["calls"], 5)
+                self.assertEqual(found["quota"], expected_quota)
+                self.assertEqual({k: v["calls"] for k, v in found["by_agent"].items()}, {"main": 4, "subagent": 1})
+                self.assertEqual({k: v["calls"] for k, v in found["by_model"].items()},
+                                 {"gpt-test-5": 2, "gpt-test-mini": 1, "gpt-test-old": 2})
+                self.assertEqual(found["tests"]["calls"], 1)
+                self.assertEqual(found["waiting"]["calls"], 1)
+                self.assertEqual(found["context"]["max"], 2000)
+                self.assertEqual(found["partial"], [])
+        reader_mod = runtime.base_module("transcript_reader")
+        reader = reader_mod.load_reader(str(installed))
+        typed = [m["content"] for path in sorted((sessions / "2026").iterdir())
+                 for m in reader_mod.read_messages(path, reader) if reader_mod.is_user(m, reader)]
+        self.assertEqual(typed, ["run the tests", "older format"])
+
 # 5.0.0 (KI-003, cdx layer): tools/regress_all.py runs a registered test as a function of this module and reads the
 # `checks`, `failures` and `skipped` it leaves; each function below runs that one AdapterTest test.
 checks = 0
@@ -2136,6 +2222,7 @@ def main(registered=(
         "test_a7_rule_files_listed",
         "test_a8_spawn_agent_language_hint",
         "test_ki_161_rules_file_edit_logged_after_the_tool",
+        "test_ki_190_quota_report_reads_codex_rollouts",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

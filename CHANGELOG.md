@@ -29,6 +29,7 @@
 - C4V A7：`VARIANT.json` 加 `rule_files`：`AGENTS.md`、`AGENTS.override.md`，加上兩者的 `**/` 形式（Codex 每輪會讀的規則檔）。
 - 新增的 9 個測試登記在 `adapters/codex/REGRESSIONS.json`（`layer: cdx`）。基板 KI-138、159、160、161、178、189、190 的測試在本變體 3.11、3.9 各跑一次，23 個全過。
 - C4V 補做 KI-161 ④（總監指示，P1 不延後）：Codex 也有 `PostToolUse`，安裝時接上，只對會寫檔的工具（`apply_patch`、`Edit`、`Write`、`exec`、`js`）。補丁（含 `exec` 程式碼裡的補丁）改到規則檔（`AGENTS.md`、`AGENTS.override.md`、config.toml `project_doc_fallback_filenames` 列的檔名，任何一層）時，Hook 用基板 `rule_change.user_rule_edit` 和 `audit_log` 在稽核鏈加一行 `kind=rule_change`（檔名和輸入雜湊，不留內容；Add File 記 added、Delete File 記 removed），和基板 `audit_log.py append` 對 Claude 做的一樣。讀檔、指令、其他檔案、失敗的補丁不記；紀錄寫不進去只印警告。A2 的 `hooks` 清單因此是 7 個事件。測試 `test_ki_161_rules_file_edit_logged_after_the_tool`。
+- C4V 補做 KI-190（總監指示）：`cdx_usage.py` 加上基板讀取器介面（`read_messages`、`usage_calls`、`TOOL_MAP`），基板 `quota_report.py --reader adapters/codex/cdx_usage.py --transcript <Codex sessions 資料夾>` 現在出報告（exit 0），不再是 exit 2。舊版載入時就要 `runtime`，用路徑載入會失敗，也沒有 `usage_calls`。每個 `token_usage_record` 算一次呼叫（同一個 response_id 只算一次；舊格式改看總量有變的 `token_count`）；Codex 把讀快取和寫快取算在 `input_tokens` 裡，這裡先扣掉再分別算；不是使用者本人開的對話（子代理）算子代理；`exec` 程式碼裡的 `tools.NAME(...)` 各算一個工具，跑測試、等待照基板分類。`read_messages` 給使用者打的字和助理的文字，子代理對話裡的都標成 system。測試 `test_ki_190_quota_report_reads_codex_rollouts`。
 
 對齊初衷：使用者只在對話裡說話，其餘由代理做完；擋下的只有危險動作。
 
