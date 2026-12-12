@@ -2107,12 +2107,12 @@ class AdapterTest(unittest.TestCase):
             lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
             return [json.loads(line) for line in lines[len(before):]]
 
-        secret = "hunter2-rule-text"
-        written = [("apply_patch", {"command": f"*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-a\n+{secret}\n"
+        body_text = "private-rule-body-161"
+        written = [("apply_patch", {"command": f"*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-a\n+{body_text}\n"
                                                "*** End Patch"}, "AGENTS.md", "changed"),
-                   ("apply_patch", {"command": f"*** Begin Patch\n*** Add File: sub/AGENTS.override.md\n+{secret}\n"
+                   ("apply_patch", {"command": f"*** Begin Patch\n*** Add File: sub/AGENTS.override.md\n+{body_text}\n"
                                                "*** End Patch"}, "sub/AGENTS.override.md", "added"),
-                   ("exec", {"code": f'await tools.apply_patch("*** Begin Patch\\n*** Update File: agents.md\\n+{secret}\\n'
+                   ("exec", {"code": f'await tools.apply_patch("*** Begin Patch\\n*** Update File: agents.md\\n+{body_text}\\n'
                                      '*** End Patch")'}, "agents.md", "changed"),
                    ("apply_patch", {"command": "*** Begin Patch\n*** Delete File: docs/TEAM_GUIDE.md\n*** End Patch"},
                     "docs/TEAM_GUIDE.md", "removed")]
@@ -2123,7 +2123,7 @@ class AdapterTest(unittest.TestCase):
                 self.assertEqual(entries[0]["result"], {"status": status, "file": file, "anchor": "-"})
                 self.assertEqual(entries[0]["session_id"], "sess-161")
                 self.assertRegex(entries[0]["reason"], rf"^{name} {Path(file).name} input_sha256=[0-9a-f]{{16}}$")
-                self.assertNotIn(secret, json.dumps(entries, ensure_ascii=False))
+                self.assertNotIn(body_text, json.dumps(entries, ensure_ascii=False))
         quiet = [("apply_patch", {"command": "*** Begin Patch\n*** Update File: product.txt\n+x\n*** End Patch"}, None),
                  ("apply_patch", {"command": "*** Begin Patch\n*** Add File: docs/AGENTS-notes.md\n+x\n*** End Patch"},
                   None),
