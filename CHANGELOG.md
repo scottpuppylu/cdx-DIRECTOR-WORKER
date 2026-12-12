@@ -40,6 +40,8 @@
 - C4S A9（KI-187、KI-192）：新檔 `adapters/codex/RULES_REGISTRY.json`，Codex Hook 的 6 條擋下規則（`CDX_SPEC_BEFORE_LOCK`、`CDX_IRREVERSIBLE`、`CDX_PROTECTED_PATHS`、`CDX_AGENTS_MD`、`CDX_COMPOUND`、`CDX_CANNOT_CHECK`）各登記一列 `form: block`。目的、為什麼不能只提醒、3 個以上反例、合法出口照舊寫在 `cdx_hook.BLOCK_RULES`，基板 `rules_registry` 從 `block_rule_modules` 讀到並確認齊全。列的 `enforced_by` 寫 `cdx_hook.py` 的函式和 `selftest_cdx.py` 的測試名（基板 KI-272 起認 unittest 類別方法）。測試 `test_ki_187_192_a9_block_rows_registered`。
 - C4S KI-273：`VARIANT.json` 不加 `config_keys`。cdx 自己的程式只讀 director_work.json 的 `mode`、`language`、`runtime`、`audit_log`，都是基板已認得的 key；寫入的新設定照抄基板的 `director_work.example.json`，沒有 cdx 自己的 key。C4S-2（KI-275）照舊不加：基板新認得的 9 個頂層 key 和 5 個 release key，cdx 程式都不讀；`adapters/codex` 也沒有 CONFIG_KEYS／RELEASE_KEYS 副本，不用補。
 
+跟隨基板 5.0.0 改到的規則檔：docs/02、docs/04、docs/06b、docs/07、docs/10、docs/11、docs/12、docs/12a、docs/14、docs/15、`templates/AGENTS.md`、`guard_rules.json`。改了什麼見 `CHANGELOG-upstream.md` 的 5.0.0 段；變體自己的改動在上面各段。
+
 對齊初衷：使用者只在對話裡說話，其餘由代理做完；擋下的只有危險動作。
 
 ### 行為改變
