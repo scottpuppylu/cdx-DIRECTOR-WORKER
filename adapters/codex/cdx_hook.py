@@ -15,8 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cdx_approval
 from cdx_setup import doctor_command, hooks_enabled
 from cdx_lifecycle import (CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
-                           code_text, language, language_line, nested_tools, patch_targets, pre_tool, record_rules,
-                           shell_commands, shell_view, stopping)
+                           agent_hints, code_text, language, language_line, nested_tools, patch_targets, pre_tool,
+                           record_rules, shell_commands, shell_view, stopping)
 from runtime import TOOLS, Refused, base_module, checkout, contained, git, primary, specification
 
 READ_COMMANDS = {"ls", "pwd", "rg", "grep", "cat", "get-location", "get-content",
@@ -55,13 +55,16 @@ MCP_CONSENT = {"send": "send", "post": "send", "share": "send", "forward": "send
                "charge": "pay", "refund": "pay"}
 COMPOUND = "看不出實際動作的複合命令：請拆成單一命令分次執行。"
 # 5.0.0 common rule 3: every stop this hook makes, why a reminder is not enough, the way out, and calls that must
-# pass (selftest_cdx test_ki_021_block_rules_have_purpose_and_counterexamples runs each `allow` through check_tool).
+# pass (`negatives`, at least 3). 5.0.0 KI-251 (C4V CDX1): the field is `negatives` as in the base modules, this file
+# is listed in VARIANT.json block_rule_modules, so the base rules_purpose_check reads this table too and runs each
+# negative through false_block_probe below; selftest_cdx test_ki_021 also runs each one through the installed hook.
+# `refines`: the base guard_rules.json rule this one is the Codex form of (hook_guard.first puts it first).
 BLOCK_RULES = [
     {"id": "CDX_SPEC_BEFORE_LOCK",
      "purpose": "產品寫入、開工作樹、派工、在 Codex 跑非唯讀命令前，初衷卡要先由使用者在對話裡確認（R6）",
      "why_not_remind": "還沒談定就動手，做出來的東西要整批重做；提醒擋不住已經跑掉的寫入和派工",
      "way_out": "把初衷卡給使用者看；使用者在對話裡說確認，原話寫進卡，代理跑 approve，Hook 自動核准",
-     "allow": [{"tool_name": "Bash", "tool_input": {"command": "git status"}},
+     "negatives": [{"tool_name": "Bash", "tool_input": {"command": "git status"}},
                {"tool_name": "exec", "tool_input": 'await tools.exec_command({cmd: "rg -n \\"a|b\\" docs"})'},
                {"tool_name": "apply_patch", "tool_input": {"command": "*** Add File: DIRECTOR/NOTES.md\n+x"}},
                {"tool_name": "wait", "tool_input": {"cell_id": "1"}},
@@ -71,7 +74,7 @@ BLOCK_RULES = [
      "purpose": "push、tag、發布、部署、刪除、reset、強制、對外發送、付款這類收不回來的動作，要使用者親口說要做",
      "why_not_remind": "動作一跑就收不回來（遠端、別人的信箱、錢）；提醒在動作之後才看得到",
      "way_out": "在對話裡說要做什麼；使用者最新一則訊息說「可以 push」之類的同意，代理就執行",
-     "allow": [{"tool_name": "Bash", "tool_input": {"command": 'git commit -m "release notes"'}, "locked": True},
+     "negatives": [{"tool_name": "Bash", "tool_input": {"command": 'git commit -m "release notes"'}, "locked": True},
                {"tool_name": "Bash", "tool_input": {"command": "git stash list"}, "locked": True},
                {"tool_name": "Bash", "tool_input": {"command": "git push origin topic"}, "locked": True,
                 "said": "好，可以 push 上去"},
@@ -80,7 +83,7 @@ BLOCK_RULES = [
      "purpose": "閘門程式、快照、核准紀錄和 .git／.codex 等設定不由代理改",
      "why_not_remind": "改了閘門就等於沒有閘門；事後提醒時紀錄已經被換掉",
      "way_out": "要改閘門或設定，在對話裡說明原因，交給總監的工單處理；一般產品檔照常改",
-     "allow": [{"tool_name": "apply_patch", "tool_input": {"command": "*** Update File: product.txt\n+x"},
+     "negatives": [{"tool_name": "apply_patch", "tool_input": {"command": "*** Update File: product.txt\n+x"},
                 "locked": True},
                {"tool_name": "apply_patch", "tool_input": {"command": "*** Add File: DIRECTOR/RESUME_STATE.md\n+x"}},
                {"tool_name": "Write", "tool_input": {"file_path": "DIRECTOR/INDEX.md"}}]},
@@ -91,7 +94,8 @@ BLOCK_RULES = [
      "why_not_remind": "代理改掉自己的規則檔，就能拿掉其他所有護欄；提醒出現時規則已經換掉，下一輪起就照新規則走",
      "way_out": "使用者自己改這個檔；總監的對話裡，使用者最新一則訊息明說「可以，改 AGENTS.md」就放行（Codex 沒有確認視窗）；"
                 "讀、搜尋、寫別的檔照常",
-     "allow": [{"tool_name": "Bash", "tool_input": {"command": "cat AGENTS.md"}},
+     "refines": "G40",
+     "negatives": [{"tool_name": "Bash", "tool_input": {"command": "cat AGENTS.md"}},
                {"tool_name": "Bash", "tool_input": {"command": 'rg -n "rule" AGENTS.md'}},
                {"tool_name": "Bash", "tool_input": {"command": "git diff AGENTS.md"}},
                {"tool_name": "apply_patch", "tool_input": {"command": "*** Add File: docs/AGENTS-notes.md\n+x"},
@@ -102,14 +106,14 @@ BLOCK_RULES = [
      "purpose": "看不出實際動作的串接命令（; && | 重導向、$() ）不猜，請拆開",
      "why_not_remind": "串接裡可以藏 push 或刪除，Hook 讀不出來就等於沒檢查",
      "way_out": "拆成一個一個的命令；搜尋字串裡的 | 放在引號裡照常可用",
-     "allow": [{"tool_name": "Bash", "tool_input": {"command": 'rg -n "foo|bar" docs'}},
+     "negatives": [{"tool_name": "Bash", "tool_input": {"command": 'rg -n "foo|bar" docs'}},
                {"tool_name": "Bash", "tool_input": {"command": "Select-String -Pattern 'a;b' notes.md"}},
                {"tool_name": "Bash", "tool_input": {"command": "git log --oneline -3"}}]},
     {"id": "CDX_CANNOT_CHECK",
      "purpose": "Hook 讀不出這個呼叫（內容讀不到、看不出命令或檔案）或檢查本身出錯、逾時時，先停下這一步",
      "why_not_remind": "讀不出來就等於沒檢查，push 或刪除可能夾在裡面溜過去；提醒時動作已經跑完",
      "way_out": "改用一般寫法重送：一次一個命令、寫明檔名；檢查出錯就照訊息修好或跑 cdxdw doctor，不必關 Hook",
-     "allow": [{"tool_name": "Bash", "tool_input": {"command": "git diff --stat"}},
+     "negatives": [{"tool_name": "Bash", "tool_input": {"command": "git diff --stat"}},
                {"tool_name": "Write", "tool_input": {"file_path": "DIRECTOR/NOTES.md"}},
                {"tool_name": "apply_patch", "tool_input": {"command": "*** Update File: product.txt\n+x"},
                 "locked": True}]},
@@ -574,6 +578,10 @@ def respond(call, director):
     if event == "PreToolUse":
         blocked, note = pre_tool(call, director)
         result = base_denial(blocked) if blocked else check_tool(call, director, work)
+        decision = result.get("hookSpecificOutput", {}).get("permissionDecision")
+        if decision not in ("deny", "ask"):  # 5.0.0 C4V A8: reminders come after every stop check, never instead
+            hints = [line for line in agent_hints(call, director) if line not in note]
+            note = "\n".join(([note] if note else []) + hints)
         if note:
             result["systemMessage"] = note
         return result
@@ -598,6 +606,38 @@ def respond(call, director):
     if event == "PostCompact":
         return {"systemMessage": message}
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
+
+
+def false_block_probe(rule_id, negative):
+    """5.0.0 KI-251 (C4V CDX1): True when check_tool would still stop the call of one BLOCK_RULES entry (a negative of
+    `rule_id` that is stopped is a false block). The call runs in a throwaway project: `locked` stands for an approved
+    brief (the spec gate answers as if approved, else as before approval), `said` is the user's latest message in the
+    chat (else none), and CODEX_HOME is an empty folder, so the host's Codex settings and rollouts are never read.
+    Any stop counts (deny or ask), whichever rule gives it. rule_id is not needed to decide: each negative must pass."""
+    import tempfile
+    call = negative if isinstance(negative, dict) else {}
+    saved_gate, saved_words, saved_home = globals()["gate"], cdx_approval.latest_words, os.environ.get("CODEX_HOME")
+    with tempfile.TemporaryDirectory(prefix="dw-cdx-probe-") as temporary:
+        work = Path(temporary).resolve() / "project"
+        (work / ".git").mkdir(parents=True)
+        (work / "DIRECTOR").mkdir()
+        (work.parent / "codex-home").mkdir()
+        os.environ["CODEX_HOME"] = str(work.parent / "codex-home")
+        globals()["gate"] = (lambda director: {}) if call.get("locked") else (
+            lambda director: denial("初衷卡還沒核准", "CDX_SPEC_BEFORE_LOCK"))
+        cdx_approval.latest_words = lambda each, director: str(call.get("said") or "")
+        try:
+            reply = check_tool({"hook_event_name": "PreToolUse", "tool_name": call.get("tool_name"),
+                                "tool_input": call.get("tool_input"), "cwd": str(work), "session_id": "probe"},
+                               work / "DIRECTOR", work)
+        finally:
+            globals()["gate"], cdx_approval.latest_words = saved_gate, saved_words
+            if saved_home is None:
+                os.environ.pop("CODEX_HOME", None)
+            else:
+                os.environ["CODEX_HOME"] = saved_home
+    decision = (reply or {}).get("hookSpecificOutput", {}).get("permissionDecision")
+    return decision in ("deny", "ask")
 
 
 def main():

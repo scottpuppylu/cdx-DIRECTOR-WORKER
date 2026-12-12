@@ -22,8 +22,21 @@
 - KI-218：`CDX_AGENTS_MD` 也保護 Codex 設定 `project_doc_fallback_filenames` 列的檔名（任何一層），設定從 Codex 全域的 `config.toml`（`CODEX_HOME`／`~/.codex`）和專案自己的 `.codex/config.toml`（從專案根到目前資料夾）讀。設定不存在、讀不懂或清單是空的，就維持原本範圍，不會因此擋下或報錯。3.11 起用內建 `tomllib`；3.9／3.10 沒有，只用最小解析讀這一個鍵，沒加任何依賴。
 - 基板同步（Phase 2）：跟上基板整合線 `v410-b3w` 的 `4144630`（5.0.0 第 3 批 L1～L7、C3W、C3L5B），基板檔逐位元組帶進來，`CHANGELOG-upstream.md` 換成該 commit 的基板 CHANGELOG；`README.md`、`CHANGELOG.md` 兩個覆寫照新基板重審（基板 README 只把「依序讀」改成「讀」，cdx README 本來就沒寫固定順序；基板 CHANGELOG 的改動只在 `CHANGELOG-upstream.md`），`base_sha256` 換新。
 - 新增的 19 個測試登記在 `tools/REGRESSIONS.json`（`layer: cdx`），`regress_all.py --layer cdx` 會跑。
+- C4V（Phase 2 變體線）KI-251／CDX1：`cdx_hook.BLOCK_RULES` 每條的放行例子欄位從 `allow` 改名 `negatives`（和基板模組同名，每條至少 3 個），加 `false_block_probe(rule_id, negative)`：在暫存專案裡把一個例子送進 `check_tool`（`locked` 當作初衷卡已核准，`said` 當作使用者最新一則話，`CODEX_HOME` 指向空資料夾，不讀本機 Codex 設定），還被擋就回 True。`VARIANT.json` 登記 `block_rule_modules: ["adapters/codex/cdx_hook.py"]`，基板 `rules_purpose_check.py check --tools-dir` 在本 repo 和安裝後的 `DIRECTOR/tools` 都沒有輸出。
+- C4V CDX2（KI-249 實測）：寫 `AGENTS.md` 被擋時，第一個訊息是 `[CDX_AGENTS_MD]`，不是基板 G40；實測確認基板 pre-tool 檢查不對 `AGENTS.md` 出 G40，所以沒有 KI-249 的排序問題。`CDX_AGENTS_MD` 加 `refines: "G40"`，兩條同時命中時 `hook_guard.first` 也是 Codex 這條先。
+- C4V A2：`VARIANT.json` 加 `hooks`，列出 Codex Hook 的 6 個事件（PreToolUse、SessionStart、PostCompact、SubagentStart、UserPromptSubmit、Stop），各自的檔案、安裝位置 `{director}/adapters/codex/cdx_hook.py` 和修復命令；基板 `doctor` 看得到 Hook 檔不見時報 NOT_ENFORCED，附 `cdxdw.py --repo <專案> install --execute`。
+- C4V A5／CDX4（KI-235、KI-247）：`VARIANT.json` 加 `history_writers`，`spec_gate` 知道 Codex 的核准（`cdx_approval.approve`，由 Hook 或 `cdxdw approve` 叫）也會寫 `brief-history/`；核准後的快照照基板記進 `brief-history/HASHES/`，`spec-check` 不報 APPROVAL_BROKEN 或 KI-235 稽核缺口。A6 不用改：對話核准本來就經基板 `approve --from-chat`，核准紀錄會點名 `BRIEF.md@revN`（加測試鎖住）。
+- C4V A7：`VARIANT.json` 加 `rule_files`：`AGENTS.md`、`AGENTS.override.md`，加上兩者的 `**/` 形式（Codex 每輪會讀的規則檔）。
+- 新增的 9 個測試登記在 `adapters/codex/REGRESSIONS.json`（`layer: cdx`）。基板 KI-138、159、160、161、178、189、190 的測試在本變體 3.11、3.9 各跑一次，23 個全過。
 
 對齊初衷：使用者只在對話裡說話，其餘由代理做完；擋下的只有危險動作。
+
+### 行為改變
+
+- KI-248：Codex Hook 擋下時的訊息格式跟 4.0.x 不同。4.0.x（cdx.15、cdx.16）只寫原因，沒有規則代號；5.0.0 起和基板 `hook_guard` 一樣寫成 `[規則代號] 原因. Allowed: 合法出口`，例如 `[CDX_AGENTS_MD] … Allowed: …`，基板規則擋下的標基板代號（`[D02]`、`[USAGE_STOP]`）。比對舊訊息原文的腳本或文件要改成看開頭的 `[代號]`。建置中短暫用過的 `原因［代號］ Allowed: …` 全形括號版沒有發版。
+- KI-246：`runtime.git` 原本丟掉所有 `GIT_*` 環境變數，連 `GIT_CONFIG_GLOBAL`／`GIT_CONFIG_SYSTEM`／`GIT_CONFIG_NOSYSTEM` 也丟，所以 cdx 自測吃到本機 `~/.gitconfig`（簽章、hooksPath、範本），基板 KI-062 的隔離沒有作用。現在留這三個（只決定讀哪個設定檔），`GIT_DIR`、`GIT_WORK_TREE`、`GIT_CONFIG_COUNT`／`KEY_n`／`VALUE_n`／`PARAMETERS` 照舊丟掉；`selftest_cdx.py` 開頭也跑基板 `seal_git_env`。有設這三個變數的使用者，cdx 工具裡的 git 現在照它們讀設定。
+- C4V A4（L4 第 7 點，KI-256）：安裝寫 `.gitignore` 改用基板 `_runtime.ensure_gitignore`：只補缺的行，留住檔案原本的 BOM 和 CRLF。舊版一律用 LF 接在後面，CRLF 檔會變成混用換行。`DIRECTOR/.gitignore` 已存在時照舊不動。
+- C4V A8：Codex 用 `spawn_agent` 開子代理時，訊息沒寫回覆語言會收到基板 H-182 提醒（放在 `systemMessage`）。基板 `rule_hints` 只看 Agent／Task 工具，Codex 原本收不到。只是提醒：被擋或要詢問的呼叫不加，提醒出錯也不影響放行。
 
 ### 升級
 

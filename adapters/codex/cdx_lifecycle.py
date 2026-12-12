@@ -9,7 +9,7 @@ import tempfile
 from time import monotonic
 
 from cdx_setup import director_config, language_settings
-from runtime import Refused, require, tool
+from runtime import Refused, base_module, require, tool
 
 PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Delete File|Update File|Move to): (.+)$", re.M)
 PATCH_TOOLS = ("apply_patch", "Edit", "Write")
@@ -167,6 +167,27 @@ def pre_tool(call, director):
         if note:
             notes.append(note)
     return "", "\n".join(notes)
+
+
+# 5.0.0 C4V A8: Codex starts a subagent with spawn_agent {"message": ...}; the base rule_hints reads the prompt of
+# Agent / Task calls only, so H-182 (a worker brief without the reply language) never reached Codex users.
+AGENT_TOOLS = {"spawn_agent"}
+
+
+def agent_hints(call, director):
+    """Reminder lines (rule_hints, e.g. H-182) for a Codex subagent start: the call is shown to the base as an Agent
+    call with the message as its prompt. Reminders only: any error gives none and never stops the call."""
+    try:
+        if call.get("tool_name") not in AGENT_TOOLS or not isinstance(call.get("tool_input"), dict):
+            return []
+        message = call["tool_input"].get("message") or call["tool_input"].get("prompt") or ""
+        settings, base = base_module("_runtime").load_runtime(Path(director) / "director_work.json")
+        state = Path((settings.get("stop_gate") or {}).get("state_dir") or ".dw_state")
+        shown = dict(call, tool_name="Agent", tool_input={"prompt": str(message)})
+        return base_module("rule_hints").hook_lines("PreToolUse", shown, base,
+                                                    state_dir=state if state.is_absolute() else base / state)
+    except Exception:  # noqa: BLE001 - see the docstring
+        return []
 
 
 def codex_transcript(path):

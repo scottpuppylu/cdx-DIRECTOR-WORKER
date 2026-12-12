@@ -35,6 +35,9 @@ spec.loader.exec_module(base)
 
 
 BASE_RT = runtime.base_module("_runtime")
+# 5.0.0 KI-246: seal this suite's own environment as the base self-test does (KI-062), so no git call of a test reads
+# the host's global or system git config; runtime.git keeps the GIT_CONFIG_GLOBAL / SYSTEM / NOSYSTEM this sets.
+BASE_RT.seal_git_env(os.environ)
 
 
 def end_started(started):
@@ -99,6 +102,15 @@ class AdapterTest(unittest.TestCase):
     def assertDenied(self, reply):
         self.assertEqual(reply.get("hookSpecificOutput", {}).get("permissionDecision"), "deny", reply)
 
+    @staticmethod
+    def without_hints(reply):
+        """The reply without a systemMessage made only of rule_hints reminders (HINT lines; 5.0.0 C4V A8: spawn_agent
+        without a reply language gets H-182). A reminder never changes whether the call runs."""
+        lines = str(reply.get("systemMessage", "")).splitlines()
+        if lines and all(line.startswith("HINT ") for line in lines):
+            return {key: value for key, value in reply.items() if key != "systemMessage"}
+        return reply
+
     def test_preview_writes_nothing(self):
         self.assertIn("CDX_INSTALL: PLAN", self.cli("install", "--mode", "beginner"))
         self.assertFalse(self.director.exists())
@@ -122,8 +134,9 @@ class AdapterTest(unittest.TestCase):
         config = json.loads((self.director / "director_work.json").read_bytes())
         self.assertEqual(config["mode"], "beginner")
         self.assertNotIn("strength", config)
-        self.assertEqual(json.loads((self.director / "adapters/codex/VARIANT.json").read_bytes()),
-                         {"default_strength": "standard", "rules_section": "AGENTS.md"})
+        installed = json.loads((self.director / "adapters/codex/VARIANT.json").read_bytes())
+        self.assertEqual(installed, json.loads((HERE / "VARIANT.json").read_bytes()))
+        self.assertEqual((installed["default_strength"], installed["rules_section"]), ("standard", "AGENTS.md"))
         self.assertTrue((self.director / "tools/hook_guard.py").is_file())
         self.assertTrue((self.director / "tools/setup_project_settings.py").is_file())
         strength = run(sys.executable, "-I", "-B", "-X", "utf8", self.director / "tools/safety_gate.py", "--show")
@@ -338,7 +351,7 @@ class AdapterTest(unittest.TestCase):
             self.assertDenied(self.hook(name, arg))
         self.approve()
         for name, arg in calls:
-            self.assertEqual(self.hook(name, arg), {})
+            self.assertEqual(self.without_hints(self.hook(name, arg)), {})
         self.brief(lambda text: text.replace("不花錢", "不用連線"))
         self.assertDenied(self.hook(*calls[0]))
 
@@ -1055,7 +1068,7 @@ class AdapterTest(unittest.TestCase):
         self.approve()
         for name, arg in quiet + gated + [unknown]:
             with self.subTest(name=name, locked=True):
-                self.assertEqual(self.hook(name, arg), {})
+                self.assertEqual(self.without_hints(self.hook(name, arg)), {})
         self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 2)
         for name in ("mcp__mail__send_message", "mcp__github__push_files", "mcp__drive__delete_file",
                      "mcp__shop__buy_item"):
@@ -1107,8 +1120,8 @@ class AdapterTest(unittest.TestCase):
             with self.subTest(rule=rule["id"]):
                 for key in ("purpose", "why_not_remind", "way_out"):
                     self.assertGreater(len(rule.get(key, "").strip()), 8, key)
-                self.assertGreaterEqual(len(rule["allow"]), 3)
-                entries += [(rule["id"], n, entry) for n, entry in enumerate(rule["allow"])]
+                self.assertGreaterEqual(len(rule["negatives"]), 3)
+                entries += [(rule["id"], n, entry) for n, entry in enumerate(rule["negatives"])]
         for locked in (False, True):
             if locked:
                 self.approve()
@@ -1821,6 +1834,196 @@ class AdapterTest(unittest.TestCase):
             with self.subTest(fallback=text):
                 self.assertIsNone(read(text))
 
+    # 5.0.0 Phase 2 (C4V, V-cdx): KI-246, KI-251 / CDX1, CDX2, A2, A4, A5 / CDX4, A6, A7, A8.
+    def test_ki_246_selftest_git_is_sealed(self):
+        # KI-246 (ruling 4: looked at first): this suite's git is runtime.git, which drops every GIT_* variable, so the
+        # base seal (GIT_CONFIG_GLOBAL=os.devnull, _runtime.seal_git_env) never reached git and the host ~/.gitconfig
+        # (signing, hooksPath, templates) leaked into the test repos. The suite seals its own environment at import,
+        # and runtime.git keeps the three variables that only pick which config files git reads; the ones that inject
+        # settings (GIT_CONFIG_COUNT / KEY_n / VALUE_n / PARAMETERS) and those that move the repo (GIT_DIR) stay dropped.
+        import re
+        self.assertEqual(os.environ.get("GIT_CONFIG_GLOBAL"), os.devnull)
+        home = self.root / "host home"
+        (home / ".config" / "git").mkdir(parents=True)
+        for path in (home / ".gitconfig", home / ".config" / "git" / "config"):
+            path.write_text("[dw]\n\tki246 = leak\n", encoding="utf-8")
+        chosen = self.root / "chosen.gitconfig"
+        chosen.write_text("[dw]\n\tki246 = chosen\n", encoding="utf-8")
+        place = {"HOME": str(home), "USERPROFILE": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
+        with patch.dict(os.environ, dict(place, GIT_CONFIG_GLOBAL=os.devnull)):
+            with self.assertRaises(Refused):
+                git(self.repo, "config", "--get", "dw.ki246")
+        with patch.dict(os.environ, dict(place, GIT_CONFIG_GLOBAL=str(chosen))):
+            self.assertEqual(git(self.repo, "config", "--get", "dw.ki246"), "chosen")
+        with patch.dict(os.environ, dict(place, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="dw.ki246",
+                                         GIT_CONFIG_VALUE_0="injected", GIT_CONFIG_PARAMETERS="'dw.ki246'='injected'")):
+            with self.assertRaises(Refused):
+                git(self.repo, "config", "--get", "dw.ki246")
+        other = self.root / "other"
+        other.mkdir()
+        git(other, "init", "--template=", "-b", "main")
+        with patch.dict(os.environ, {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}):
+            self.assertEqual(runtime.checkout(self.repo), self.repo)
+        sealed = re.search(r"^BASE_RT\.seal_git_env\(os\.environ\)$", Path(__file__).read_text(encoding="utf-8"), re.M)
+        self.assertIsNotNone(sealed, "the suite does not seal its own environment at import")
+
+    def test_ki_251_block_rule_module_passes_purpose_check(self):
+        # KI-251 / A1 / CDX1: cdx_hook.py is listed in VARIANT.json block_rule_modules; each BLOCK_RULES entry has its
+        # counter-examples under `negatives` (>= 3) and the module has false_block_probe, so the base
+        # rules_purpose_check finds nothing, in this checkout and in an installed DIRECTOR/tools. The probe answers
+        # False (no stop) for every negative and True for calls these rules really stop.
+        variant = json.loads((HERE / "VARIANT.json").read_text(encoding="utf-8"))
+        self.assertEqual(variant.get("block_rule_modules"), ["adapters/codex/cdx_hook.py"])
+        check = ROOT / "tools" / "rules_purpose_check.py"
+        for tools_dir in (ROOT / "tools", None):
+            if tools_dir is None:
+                self.install()
+                tools_dir = self.director / "tools"
+            with self.subTest(tools=str(tools_dir)):
+                p = run(sys.executable, "-I", "-B", "-X", "utf8", tools_dir / "rules_purpose_check.py", "check",
+                        "--tools-dir", tools_dir)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
+        self.assertTrue(check.is_file())
+        for rule in cdx_hook.BLOCK_RULES:
+            with self.subTest(rule=rule["id"]):
+                self.assertNotIn("allow", rule)
+                self.assertGreaterEqual(len(rule["negatives"]), 3)
+                for negative in rule["negatives"]:
+                    self.assertFalse(cdx_hook.false_block_probe(rule["id"], negative), negative)
+        stops = [("CDX_IRREVERSIBLE", {"tool_name": "Bash", "tool_input": {"command": "git push origin main"},
+                                       "locked": True}),
+                 ("CDX_SPEC_BEFORE_LOCK", {"tool_name": "apply_patch",
+                                           "tool_input": {"command": "*** Add File: product.md\n+x"}}),
+                 ("CDX_AGENTS_MD", {"tool_name": "Write", "tool_input": {"file_path": "AGENTS.md"}, "locked": True}),
+                 ("CDX_COMPOUND", {"tool_name": "Bash", "tool_input": {"command": "git status; git push"},
+                                   "locked": True}),
+                 ("CDX_PROTECTED_PATHS", {"tool_name": "Write", "tool_input": {"file_path": ".codex/config.toml"},
+                                          "locked": True})]
+        for rule, call in stops:
+            with self.subTest(stop=rule):
+                self.assertTrue(cdx_hook.false_block_probe(rule, call))
+
+    def test_cdx2_agents_md_message_first(self):
+        # CDX2 (L1 section 10, KI-249 check): the base pre-tool hook has no G40, so a write to AGENTS.md is stopped by
+        # check_tool's own CDX_AGENTS_MD and its message comes first: [CDX_AGENTS_MD] ... Allowed: <its way>, never a
+        # [G40] text ahead of it. CDX_AGENTS_MD names the base rule it refines (G40), so base code that orders
+        # variant and base hits (hook_guard.first) puts it first as well.
+        self.install()
+        self.approve()
+        calls = [("Write", {"file_path": "AGENTS.md"}), ("Bash", {"command": "Set-Content -Path AGENTS.md -Value x"}),
+                 ("apply_patch", {"command": "*** Update File: docs/AGENTS.override.md\n+x"})]
+        for name, arg in calls:
+            with self.subTest(tool=name):
+                self.assertEqual(cdx_lifecycle.pre_tool(self.event(name, arg), self.director)[0], "")
+                text = self.reason(self.act(name, arg))
+                self.assertTrue(text.startswith("[CDX_AGENTS_MD] "), text)
+                self.assertNotIn("[G40]", text)
+                self.assertTrue(text.endswith("Allowed: " + cdx_hook.WAYS["CDX_AGENTS_MD"]), text)
+        rule = next(r for r in cdx_hook.BLOCK_RULES if r["id"] == "CDX_AGENTS_MD")
+        self.assertEqual(rule.get("refines"), "G40")
+        guard = runtime.base_module("hook_guard")
+        hits = [("deny", "G40", "base"), ("deny", "CDX_AGENTS_MD", "variant")]
+        self.assertEqual(guard.first(hits, "deny", guard.refines_of(cdx_hook.BLOCK_RULES))[1], "CDX_AGENTS_MD")
+
+    def test_a2_variant_hooks_found_by_doctor(self):
+        # A2 (S5): VARIANT.json "hooks" lists the Codex hook entry for each event it is installed for; the base doctor
+        # finds it after install and, when the installed hook file is gone, reports NOT_ENFORCED for each event with
+        # the repair command that reinstalls it into this project.
+        variant = json.loads((HERE / "VARIANT.json").read_text(encoding="utf-8"))
+        hooks = variant.get("hooks")
+        self.assertEqual(sorted(entry["event"] for entry in hooks), sorted(EVENTS))
+        for entry in hooks:
+            self.assertEqual(entry["path"], "adapters/codex/cdx_hook.py")
+            self.assertEqual(entry["installed_as"], "{director}/adapters/codex/cdx_hook.py")
+        self.install()
+        doctor = runtime.base_module("doctor")
+        self.assertEqual(doctor.variant_hook_gaps(self.repo, variant=self.director / "tools", director=self.director), [])
+        (self.director / "adapters" / "codex" / "cdx_hook.py").unlink()
+        gaps = doctor.variant_hook_gaps(self.repo, variant=self.director / "tools", director=self.director)
+        self.assertEqual([gap[0] for gap in gaps], ["NOT_ENFORCED"] * len(EVENTS))
+        for gap in gaps:
+            self.assertIn(f"--repo {self.repo.as_posix()} install --execute", gap[2])
+
+    def test_a4_gitignore_lines_keep_bom_and_crlf(self):
+        # A4 (L4 S9, KI-256): install writes its .gitignore lines with the base _runtime.ensure_gitignore: a project
+        # .gitignore with a BOM and CRLF keeps both and gets `/DIRECTOR/` in CRLF; a second install adds nothing;
+        # DIRECTOR/.gitignore is `*` (one already there is left as it is, KI-095).
+        ignore = self.repo / ".gitignore"
+        ignore.write_bytes(b"\xef\xbb\xbfnode_modules/\r\n")
+        self.install()
+        self.assertEqual(ignore.read_bytes(), b"\xef\xbb\xbfnode_modules/\r\n/DIRECTOR/\r\n")
+        self.assertEqual((self.director / ".gitignore").read_bytes(), b"*\n")
+        (self.director / ".gitignore").write_bytes(b"# mine\n")
+        self.install()
+        self.assertEqual(ignore.read_bytes(), b"\xef\xbb\xbfnode_modules/\r\n/DIRECTOR/\r\n")
+        self.assertEqual((self.director / ".gitignore").read_bytes(), b"# mine\n")
+        self.assertIn(".gitignore", git(self.repo, "status", "--porcelain"))
+        self.assertNotIn("DIRECTOR", git(self.repo, "status", "--porcelain"))
+
+    def test_a5_history_writers_and_hashes_after_chat_approval(self):
+        # A5 / CDX4 (KI-235, KI-247): the Codex approval (cdx_approval.approve, from the hook or `cdxdw approve`) is
+        # a brief-history writer: VARIANT.json lists it in history_writers, so spec_gate names it, in this checkout
+        # and installed; it records the hashes after writing, so the check after a chat approval finds no gap.
+        writer = "cdxdw approve（Codex Hook 核准：cdx_approval.approve）"
+        spec = runtime.base_module("spec_gate")
+        self.assertIn(writer, spec.history_writers(ROOT / "tools"))
+        self.install()
+        self.assertIn(writer, spec.history_writers(self.director / "tools"))
+        self.brief()
+        words = "對，就是這樣，開始做"
+        said = self.user_rollout("先看一下初衷卡", words, name="rollout-a5.jsonl")
+        self.say(words, said)
+        command = {"command": "python DIRECTOR/tools/spec_gate.py approve --brief DIRECTOR/BRIEF.md"}
+        self.assertIn("CDX_SPEC_APPROVAL: PASS", self.reason(self.act("Bash", command, said)))
+        output = self.cli("spec-check")
+        self.assertNotIn("APPROVAL_BROKEN", output)
+        self.assertNotIn("KI-235", output)
+        # 5.0.0 KI-233: one <file>.sha256 per <版次>-<sha256>.md snapshot in brief-history/HASHES/ (no HASHES.json)
+        snapshots = [path.name for _, path in spec.snapshots(self.director / "brief-history")]
+        self.assertTrue(snapshots)
+        for name in snapshots:
+            self.assertTrue((self.director / "brief-history" / "HASHES" / f"{name}.sha256").is_file(), name)
+
+    def test_a6_chat_approval_names_its_items(self):
+        # A6 (R-4, KI-185): the chat approval goes through the base approve, which keeps it in <project>/.dw_state/
+        # approvals.json with the item it settles (the brief and its revision), so no APPROVAL_NO_ITEMS.
+        self.install()
+        self.brief()
+        words = "對，就是這樣，開始做"
+        said = self.user_rollout("先看一下初衷卡", words, name="rollout-a6.jsonl")
+        self.say(words, said)
+        command = {"command": "python DIRECTOR/tools/spec_gate.py approve --brief DIRECTOR/BRIEF.md"}
+        reply = self.reason(self.act("Bash", command, said))
+        self.assertIn("CDX_SPEC_APPROVAL: PASS", reply)
+        self.assertNotIn("APPROVAL_NO_ITEMS", reply)
+        kept = json.loads((self.repo / ".dw_state" / "approvals.json").read_text(encoding="utf-8"))
+        self.assertRegex(kept[-1]["items"][0], r"^BRIEF\.md@rev\d+$")
+        self.assertEqual(len(kept[-1]["items"]), 1)
+
+    def test_a7_rule_files_listed(self):
+        # A7 (S5): VARIANT.json rule_files names the rule files Codex loads every turn, as globs from the project root
+        # (AGENTS.md and AGENTS.override.md at any depth); the installed copy carries the same list.
+        want = ["AGENTS.md", "AGENTS.override.md", "**/AGENTS.md", "**/AGENTS.override.md"]
+        self.assertEqual(json.loads((HERE / "VARIANT.json").read_text(encoding="utf-8")).get("rule_files"), want)
+        self.install()
+        installed = json.loads((self.director / "adapters" / "codex" / "VARIANT.json").read_text(encoding="utf-8"))
+        self.assertEqual(installed.get("rule_files"), want)
+
+    def test_a8_spawn_agent_language_hint(self):
+        # A8 (C3W hook #1): Codex starts a subagent with spawn_agent {"message": ...}; the base rule_hints only knows
+        # Agent / Task {"prompt": ...}, so the hook asks rule_hints with the message as the prompt: a message without
+        # the project's language gets the H-182 reminder as a systemMessage; the call is not stopped by it. A message
+        # with a LANG line gets none.
+        self.install()
+        self.approve()
+        user = json.loads((self.director / "director_work.json").read_text(encoding="utf-8"))["language"]["user"]
+        reply = self.act("spawn_agent", {"message": "draft a worker report"}, session="sess-a8-1")
+        self.assertNotIn("hookSpecificOutput", reply)
+        self.assertIn("H-182", reply.get("systemMessage", ""))
+        reply = self.act("spawn_agent", {"message": f"LANG = {user}\ndraft a worker report"}, session="sess-a8-2")
+        self.assertNotIn("H-182", reply.get("systemMessage", ""))
+        self.assertNotIn("hookSpecificOutput", reply)
+
 # 5.0.0 (KI-003, cdx layer): tools/regress_all.py runs a registered test as a function of this module and reads the
 # `checks`, `failures` and `skipped` it leaves; each function below runs that one AdapterTest test.
 checks = 0
@@ -1860,6 +2063,15 @@ def main(registered=(
         "test_ki_198_deny_is_written_to_the_action_log",
         "test_ki_217_agents_md_is_guarded_like_claude_md",
         "test_ki_218_fallback_rules_files_from_config_toml",
+        "test_ki_246_selftest_git_is_sealed",
+        "test_ki_251_block_rule_module_passes_purpose_check",
+        "test_cdx2_agents_md_message_first",
+        "test_a2_variant_hooks_found_by_doctor",
+        "test_a4_gitignore_lines_keep_bom_and_crlf",
+        "test_a5_history_writers_and_hashes_after_chat_approval",
+        "test_a6_chat_approval_names_its_items",
+        "test_a7_rule_files_listed",
+        "test_a8_spawn_agent_language_hint",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

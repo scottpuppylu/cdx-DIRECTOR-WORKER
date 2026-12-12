@@ -145,6 +145,81 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "names listed in project_doc_fallback_filenames of the Codex home config.toml and the project .codex/config.toml are CDX_AGENTS_MD at any depth (write, patch, shell write / move / delete); reading a listed file, other .md names and paths only containing the name pass; a missing, broken, empty, non-list or table-scoped key keeps the KI-217 scope and stops nothing extra; the reader without tomllib (3.9) reads the same key"
+    },
+    {
+      "name": "test_ki_246_selftest_git_is_sealed",
+      "ki": "KI-246",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the cdx self-test seals git like the base (KI-062): GIT_CONFIG_GLOBAL is os.devnull in the suite and runtime.git keeps it, so a host ~/.gitconfig or XDG git config never reaches a test repo; a GIT_CONFIG_GLOBAL the caller chose is read; GIT_CONFIG_COUNT/KEY/VALUE/PARAMETERS and GIT_DIR / GIT_WORK_TREE stay dropped (KI-246 finding: runtime.git dropped every GIT_* variable, the seal included)"
+    },
+    {
+      "name": "test_ki_251_block_rule_module_passes_purpose_check",
+      "ki": "KI-251",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "docs/07 variant block-rule modules and DISPATCH_BATCH3 S5: VARIANT.json block_rule_modules lists adapters/codex/cdx_hook.py; the base rules_purpose_check.py check --tools-dir prints nothing and exits 0 in the checkout and in an installed DIRECTOR/tools; every BLOCK_RULES entry has >= 3 negatives (no `allow` key); false_block_probe is False for each negative and True for a push without the user's words, a product write before the lock, an AGENTS.md write, a compound command and a .codex write"
+    },
+    {
+      "name": "test_cdx2_agents_md_message_first",
+      "ki": "KI-249",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "C3W_PHASE2_TODO CDX2 / KI-249: a write to AGENTS.md / AGENTS.override.md (write tool, shell Set-Content, patch) is stopped by CDX_AGENTS_MD itself: the base pre-tool step passes it (no G40 there), the reason starts with [CDX_AGENTS_MD], has no [G40] and ends with its Allowed way; the rule refines G40 so hook_guard.first puts it before a G40 hit"
+    },
+    {
+      "name": "test_a2_variant_hooks_found_by_doctor",
+      "ki": "KI-240",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "DISPATCH_BATCH3 S5 hooks: VARIANT.json hooks names cdx_hook.py for each installed event (PreToolUse, SessionStart, PostCompact, SubagentStart, UserPromptSubmit, Stop) at {director}/adapters/codex/cdx_hook.py; base doctor.variant_hook_gaps is empty after install and NOT_ENFORCED for each event once the file is gone, with a repair that reinstalls into this --repo"
+    },
+    {
+      "name": "test_a4_gitignore_lines_keep_bom_and_crlf",
+      "ki": "KI-256",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "L4 S9: install writes .gitignore lines with _runtime.ensure_gitignore: a BOM + CRLF project .gitignore keeps both and gets /DIRECTOR/ in CRLF, once; DIRECTOR/.gitignore is `*` and one already there is left as it is (KI-095)"
+    },
+    {
+      "name": "test_a5_history_writers_and_hashes_after_chat_approval",
+      "ki": [
+        "KI-235",
+        "KI-247"
+      ],
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "L2 section 5: VARIANT.json history_writers names the Codex chat approval (cdx_approval.approve) so spec_gate.history_writers lists it in the checkout and installed; after an approval from the user's chat words spec-check shows no APPROVAL_BROKEN / KI-235 gap and HASHES.json exists"
+    },
+    {
+      "name": "test_a6_chat_approval_names_its_items",
+      "ki": "KI-185",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "C3W R-4: a chat approval is kept in <project>/.dw_state/approvals.json with exactly one item BRIEF.md@rev<n>; no APPROVAL_NO_ITEMS"
+    },
+    {
+      "name": "test_a7_rule_files_listed",
+      "ki": "KI-161",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "DISPATCH_BATCH3 S5 rule_files: the rule files Codex loads every turn, as globs from the project root (AGENTS.md, AGENTS.override.md, at any depth), in the checkout and in the installed VARIANT.json"
+    },
+    {
+      "name": "test_a8_spawn_agent_language_hint",
+      "ki": "KI-182",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "C3W hook #1 / H-182: a Codex spawn_agent message without the project's language (language.user) gets the H-182 reminder as systemMessage and is not stopped; a message with a LANG line gets none"
     }
   ]
 }

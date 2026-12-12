@@ -43,8 +43,15 @@ def require(result, label, marker=None):
     return result.stdout.strip()
 
 
+# 5.0.0 KI-246: GIT_* variables are dropped so a caller's GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE never points git at
+# another repo, and GIT_CONFIG_COUNT / KEY_n / VALUE_n / PARAMETERS never inject settings. These three only choose which
+# config files git reads and are kept: without them the base seal (_runtime.seal_git_env: GIT_CONFIG_GLOBAL=os.devnull)
+# never reached git, and the host ~/.gitconfig (signing, hooksPath, templates) leaked into the self-test repos.
+KEEP_GIT = {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"}
+
+
 def git(repo, *args, timeout=45):
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_") or k.upper() in KEEP_GIT}
     return require(run("git", "--no-replace-objects", "-C", repo, *args, env=env, timeout=timeout), "Git")
 
 

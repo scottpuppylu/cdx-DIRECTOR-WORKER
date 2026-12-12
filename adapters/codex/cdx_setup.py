@@ -273,10 +273,7 @@ def install(repo, director, mode, execute, hooks=None, *, configure_host=True):
     rules_load.setdefault("log", ".dw_state/codex-rules.jsonl")
     rules_load.setdefault("expect", ["AGENTS.md"])
     agents, rules = project_agents(repo, language)
-    ignore = path_at(repo, ".gitignore")
-    raw = read_existing(ignore)
-    if b"/DIRECTOR/" not in raw.splitlines():
-        raw += (b"\n" if raw and not raw.endswith(b"\n") else b"") + b"/DIRECTOR/\n"
+    path_at(repo, ".gitignore")  # the path check only; the line is written below with ensure_gitignore
     install_args = ("install", "--rules", ROOT, "--to", director / "tools")
     installer = tool("install", *install_args)
     text = require(installer, "共用工具安裝預覽")
@@ -288,7 +285,10 @@ def install(repo, director, mode, execute, hooks=None, *, configure_host=True):
         print(f"CDX_INSTALL: PLAN mode={effective_mode} hooks={hook_mode} DIRECTOR/ AGENTS.md .gitignore")
         return
     common = base_common()
-    common.write_bytes_atomic(ignore, raw)
+    # 5.0.0 C4V A4 (L4 S9, KI-256): the base _runtime.ensure_gitignore writes the line, as every install path does: it
+    # adds only what is missing, at the end, and keeps the file's BOM and its LF or CRLF (this used to append LF).
+    ensure_gitignore = base_module("_runtime").ensure_gitignore
+    ensure_gitignore(repo, ["/DIRECTOR/"])
     require(tool_git_ignore(repo, "DIRECTOR/INDEX.md"), "DIRECTOR 必須被 Git 忽略")
     done = require(tool("install", *install_args, "--execute"),
                    "共用工具安裝")
@@ -323,7 +323,7 @@ def install(repo, director, mode, execute, hooks=None, *, configure_host=True):
     # folder also ignores itself (`*`); a DIRECTOR/.gitignore already there is left as it is
     own = path_at(director, ".gitignore")
     if not os.path.lexists(own):
-        common.write_bytes_atomic(own, b"*\n")
+        ensure_gitignore(director, ["*"])
     common.write_bytes_atomic(agents, rules)
     if configure_host:
         configure_worktree(repo, director, enabled)

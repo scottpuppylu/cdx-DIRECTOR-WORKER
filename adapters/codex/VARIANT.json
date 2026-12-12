@@ -1,4 +1,60 @@
 {
   "default_strength": "standard",
-  "rules_section": "AGENTS.md"
+  "rules_section": "AGENTS.md",
+  "hooks": [
+    {
+      "name": "cdx_hook",
+      "event": "PreToolUse",
+      "path": "adapters/codex/cdx_hook.py",
+      "installed_as": "{director}/adapters/codex/cdx_hook.py",
+      "repair": "python -I -B -X utf8 <DW 規則包>/adapters/codex/cdxdw.py --repo {repo} install --execute"
+    },
+    {
+      "name": "cdx_hook",
+      "event": "SessionStart",
+      "path": "adapters/codex/cdx_hook.py",
+      "installed_as": "{director}/adapters/codex/cdx_hook.py",
+      "repair": "python -I -B -X utf8 <DW 規則包>/adapters/codex/cdxdw.py --repo {repo} install --execute"
+    },
+    {
+      "name": "cdx_hook",
+      "event": "PostCompact",
+      "path": "adapters/codex/cdx_hook.py",
+      "installed_as": "{director}/adapters/codex/cdx_hook.py",
+      "repair": "python -I -B -X utf8 <DW 規則包>/adapters/codex/cdxdw.py --repo {repo} install --execute"
+    },
+    {
+      "name": "cdx_hook",
+      "event": "SubagentStart",
+      "path": "adapters/codex/cdx_hook.py",
+      "installed_as": "{director}/adapters/codex/cdx_hook.py",
+      "repair": "python -I -B -X utf8 <DW 規則包>/adapters/codex/cdxdw.py --repo {repo} install --execute"
+    },
+    {
+      "name": "cdx_hook",
+      "event": "UserPromptSubmit",
+      "path": "adapters/codex/cdx_hook.py",
+      "installed_as": "{director}/adapters/codex/cdx_hook.py",
+      "repair": "python -I -B -X utf8 <DW 規則包>/adapters/codex/cdxdw.py --repo {repo} install --execute"
+    },
+    {
+      "name": "cdx_hook",
+      "event": "Stop",
+      "path": "adapters/codex/cdx_hook.py",
+      "installed_as": "{director}/adapters/codex/cdx_hook.py",
+      "repair": "python -I -B -X utf8 <DW 規則包>/adapters/codex/cdxdw.py --repo {repo} install --execute"
+    }
+  ],
+  "block_rule_modules": [
+    "adapters/codex/cdx_hook.py"
+  ],
+  "rule_files": [
+    "AGENTS.md",
+    "AGENTS.override.md",
+    "**/AGENTS.md",
+    "**/AGENTS.override.md"
+  ],
+  "history_writers": [
+    "cdxdw approve（Codex Hook 核准：cdx_approval.approve）"
+  ]
 }
