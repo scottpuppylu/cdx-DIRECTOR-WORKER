@@ -11,8 +11,8 @@
       "enforced_by": [
         "adapters/codex/cdx_hook.py:gate",
         "adapters/codex/cdx_hook.py:check_tool",
-        "adapters/codex/selftest_cdx.py:test_hook_blocks_product_worktree_dispatch_until_approval_and_reblocks_changed_brief",
-        "adapters/codex/selftest_cdx.py:test_missing_and_incomplete_spec_all_profiles"
+        "test_hook_blocks_product_worktree_dispatch_until_approval_and_reblocks_changed_brief",
+        "test_missing_and_incomplete_spec_all_profiles"
       ],
       "added": "5.0.0",
       "ki": "KI-187"
@@ -26,7 +26,7 @@
       "enforced_by": [
         "adapters/codex/cdx_hook.py:operator",
         "adapters/codex/cdx_hook.py:check_tool",
-        "adapters/codex/selftest_cdx.py:test_ki_024_irreversible_needs_user_words"
+        "test_ki_024_irreversible_needs_user_words"
       ],
       "added": "5.0.0",
       "ki": "KI-187"
@@ -39,8 +39,8 @@
       "form": "block",
       "enforced_by": [
         "adapters/codex/cdx_hook.py:check_patch",
-        "adapters/codex/selftest_cdx.py:test_director_patch_is_checked_per_path_against_director_may_write",
-        "adapters/codex/selftest_cdx.py:test_ki_042_deny_names_rule_and_way"
+        "test_director_patch_is_checked_per_path_against_director_may_write",
+        "test_ki_042_deny_names_rule_and_way"
       ],
       "added": "5.0.0",
       "ki": "KI-187"
@@ -53,8 +53,8 @@
       "form": "block",
       "enforced_by": [
         "adapters/codex/cdx_hook.py:rules_file_check",
-        "adapters/codex/selftest_cdx.py:test_ki_217_agents_md_is_guarded_like_claude_md",
-        "adapters/codex/selftest_cdx.py:test_cdx2_agents_md_message_first"
+        "test_ki_217_agents_md_is_guarded_like_claude_md",
+        "test_cdx2_agents_md_message_first"
       ],
       "added": "5.0.0",
       "ki": "KI-187"
@@ -67,7 +67,7 @@
       "form": "block",
       "enforced_by": [
         "adapters/codex/cdx_hook.py:check_command",
-        "adapters/codex/selftest_cdx.py:test_ki_042_deny_names_rule_and_way"
+        "test_ki_042_deny_names_rule_and_way"
       ],
       "added": "5.0.0",
       "ki": "KI-187"
@@ -81,8 +81,8 @@
       "enforced_by": [
         "adapters/codex/cdx_hook.py:denial",
         "adapters/codex/cdx_hook.py:check_code",
-        "adapters/codex/selftest_cdx.py:test_ki_042_deny_names_rule_and_way",
-        "adapters/codex/selftest_cdx.py:test_worktree_gate_and_hook_reject_timeout_or_missing_exit"
+        "test_ki_042_deny_names_rule_and_way",
+        "test_worktree_gate_and_hook_reject_timeout_or_missing_exit"
       ],
       "added": "5.0.0",
       "ki": "KI-187"
