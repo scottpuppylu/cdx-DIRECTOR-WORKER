@@ -1,6 +1,8 @@
 # CHANGELOG
 
-## 5.0.0+cdx.17 — 未發版（批次 2 線 D，建置中）
+## 5.0.0+cdx.17 — 2026-12-13
+
+跟上基板 DIRECTOR-WORK 5.0.0（標籤 `v5.0.0`）。基板的改動見 `CHANGELOG-upstream.md` 的 5.0.0 段；這裡只寫 cdx 自己的部分。
 
 - KI-021：Hook 認得 Codex 現在的工具名。`wait`、`sleep`、對使用者說話的工具照跑；`spawn_agent`、`send_input` 等開代理或送話給代理的工具核准前等規格。`exec`／`js` 裡寫死的命令逐條當殼層命令查，內含的補丁照路徑查，殼層命令是清單時看真正跑的那段。MCP 工具看名稱的動詞決定：讀的照跑、寫的等規格、寄出／推送／刪除／購買要使用者原話。Hook 不認得的工具照跑，並記進 `DIRECTOR/.dw_state/codex-unlisted.jsonl`（`ALLOW_UNLISTED`）給總監查，不擋。每條擋下規則寫在 `cdx_hook.BLOCK_RULES`，列出目的、為何提醒不夠、合法出口和至少 3 個要放行的例子，測試逐一跑過。
 - KI-022：工具路徑的 `check-tool` 跟 Hook 用同一套命令表、受保護路徑和規格關卡，不再只跑基板 `hook_guard`。
@@ -48,11 +50,25 @@
 - C4V A8、C4S（KI-260）：Codex 用 `spawn_agent` 開子代理時，訊息沒寫回覆語言會收到基板 H-182 提醒（放在 `systemMessage`）。4.0.x 收不到：基板 `rule_hints` 原本只看 Agent／Task 工具。5.0.0 起 `VARIANT.json` 的 `agent_tools` 告訴基板 `spawn_agent` 的提示詞在 `message` 欄，提醒由基板 `hook_guard` 給，和其他規則提醒走同一條路。只是提醒，不影響放行。C4V 時是轉接器自己轉（`cdx_lifecycle.agent_hints`），被擋或要詢問的呼叫不加；C4S 拿掉自己轉的那段後，被 Codex Hook 擋下的呼叫也照樣帶著提醒，因為基板印出就算提醒過，不帶上就會漏掉。
 - C4V KI-161：安裝後的 `.codex/hooks.json` 多一個 `PostToolUse` Hook（只對寫檔工具）。補丁改到規則檔時稽核鏈多一行 `kind=rule_change`，不擋任何動作。新加的這個 Hook 也要經 Codex 信任：重跑 `onboard --execute` 時照舊查信任狀態，未受信任就照 KI-026 改走工具關卡。
 
-### 升級
+### 從 4.x 升級
 
+- 先照基板 5.0.0 的「從 4.x 升級」做（`CHANGELOG-upstream.md` 的 5.0.0 段），再做下面變體自己的步驟。
 - 已導入的專案重跑 `onboard --execute`（新檔 `cdx_approval.py` 會裝進 `DIRECTOR/adapters/codex/`）。
 - 原本用 `--no-auto-trust` 等使用者確認 Hook 的：現在不再等，直接改走工具關卡；要等就明確加 `--wait N`，結束碼由 3 改成 0。
 - 原本由使用者本人執行的 `spec_gate.py approve` 和 push：改成使用者在對話裡說一句，代理去跑。
+
+### 延後
+
+- 沒有（已知問題總表沒有未結的列）。
+
+### 經決定延後或不做（總表已關閉）
+
+5.0.0 發版時，已知問題總表 278 列中 271 列已完成並附修前失敗、修後通過的證據；下面 7 列依決定表延後或不做，在總表裡已關閉：
+
+- KI-027（P0，延到下一版）：cdx 在真實 Codex Desktop 上的實測還沒做（hook 自動信任、真實對話、Stop hook 路徑、hook 逾時加長後要不要重新信任、workspace-write 沙箱會不會擋寫設定）。目前只用合成輸入驗過。
+- KI-149、KI-150、KI-151（P2，延到下一版）：一個使用中的專案同步 4.0.x 的剩餘工作：一份提案和 BRIEF 定稿、容器登入與小工單實測、一條被引用規則的出處補寫和它的回歸測試。
+- KI-278（P2，延到 5.0.x）：實跑發現三處說明不足：`stop_gate wake --write` 會直接建立作業系統排程，指令旁沒寫明；手動刪掉 `.dw_state/wake_os.json` 後要重跑才恢復狀態；cld 的 brief 沒經過 spec_gate 時顯示 UNVERIFIED，但沒寫下一步。三項都不影響安全。
+- KI-131、KI-144（P2，不做）：`trace_report --impact` 和 OTel gen_ai 欄位，評估後決定不做。
 
 ## 4.0.1+cdx.16 — 2026-12-05
 
