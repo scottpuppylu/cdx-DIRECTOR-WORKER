@@ -16,8 +16,10 @@ jobs:
         os: [windows-latest, ubuntu-24.04]
         python: ['3.9', '3.12']
     runs-on: ${{ matrix.os }}
-    # 5.0.0 KI-065 sync: a hung step stops here, not at GitHub's 6-hour default; the selftest_cdx run takes about
-    # 5 minutes on this computer, the frozen-base clone well under one
+    # 5.0.0 KI-065 sync: a hung step stops here, not at GitHub's 6-hour default. The number is each project's own
+    # (director_work.json ci.timeout_minutes, written by tools/ci_timeout.py, which also reads this job; 5.0.0 C2W:
+    # no number of the adapter's own). DW's own: the selftest_cdx run takes about 5 minutes, the frozen-base clone
+    # well under one, so 30.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

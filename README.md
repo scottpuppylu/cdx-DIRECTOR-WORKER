@@ -36,7 +36,7 @@ cdxdw 用 **Codex Desktop 或 CLI** 定規格、派工和驗收。選好專案�
 
 ## 沿用上游（和基板逐位元組相同）
 
-共用工具沿用基板，以 `tools/base_sync_check.py` 核對。只覆寫 `README.md`、`CHANGELOG.md`、`VERSION` 和 `tools/REGRESSIONS.json`（加 cdx 層測試），登記在 `adapters/codex/BASE_SYNC.json`。
+共用工具沿用基板，以 `tools/base_sync_check.py` 核對。只覆寫 `README.md`、`CHANGELOG.md` 和 `VERSION`；cdx 層測試登記在 `adapters/codex/REGRESSIONS.json`（5.0.0 起基板 `regress_all` 讀各變體自己的登記檔），`tools/REGRESSIONS.json` 和基板相同。覆寫登記在 `adapters/codex/BASE_SYNC.json`。
 
 ## 拿掉（NOT_PORTED）
 

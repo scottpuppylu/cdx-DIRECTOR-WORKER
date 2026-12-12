@@ -139,9 +139,22 @@ class WindowsProcesses:
             times = [self.ctypes.c_uint64() for _ in range(4)]
             if (self.kernel.GetProcessTimes(process, *(self.ctypes.byref(t) for t in times))
                     and times[0].value == start):
-                self.kernel.TerminateProcess(process, 1)
+                self.kernel.TerminateProcess(process, 1)  # pid-safe: by the handle whose start time was just checked
         finally:
             self.kernel.CloseHandle(process)
+
+
+def base_runtime():
+    from runtime import base_module  # adapters/codex/runtime.py: the base tools beside this adapter
+    return base_module("_runtime")
+
+
+def start_time(pid):
+    """A live process's start time in Unix seconds (the base _runtime.process_created), or None."""
+    try:
+        return base_runtime().process_created(pid)
+    except Exception:  # noqa: BLE001 - unknown: own_group then treats the group as this App Server's
+        return None
 
 
 class RPCTimeout(RuntimeError):
@@ -229,6 +242,7 @@ class AppServer:
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", env=self.env,
                                         **group)
         self.job, self.tree, self.windows = None, {}, None
+        self.born = None if os.name == "nt" else start_time(self.process.pid)  # KI-104: the group leader's start
         self.tree_lock, self.watching = threading.Lock(), False
         if os.name == "nt":
             self.start_windows()
@@ -309,14 +323,27 @@ class AppServer:
             for pid, start in reversed(list(tree.items())):  # without a job: each one written down, if still the same
                 if self.windows is not None and pid != self.process.pid:
                     self.windows.end(pid, start)
-        else:
+        elif self.own_group():
             try:
-                os.killpg(self.process.pid, signal.SIGKILL)  # the group keeps its id while any member lives
+                # pid-safe: own_group checked the leader's start time; the group keeps its id while any member lives
+                os.killpg(self.process.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
         if self.process.poll() is None:
             self.process.kill()
         self.process.wait(timeout=5)
+
+    def own_group(self):
+        """5.0.0 (KI-104, BASE_PULLBACK_B2): False only when the App Server's PID now is another process (another start
+        time): its process group is then not the one this App Server led. A leader that is gone keeps the group id
+        while any member lives (the kernel does not hand out a PID that is a live group's id)."""
+        now = start_time(self.process.pid)
+        if now is None or not self.born or not now:
+            return True
+        try:
+            return bool(base_runtime().same_start(self.born, now))
+        except Exception:  # noqa: BLE001 - the base _runtime cannot be read: the start times decide alone
+            return abs(float(self.born) - float(now)) <= 1.0
 
     def read(self):
         try:

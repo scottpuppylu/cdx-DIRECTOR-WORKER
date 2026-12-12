@@ -1,0 +1,150 @@
+{
+  "schema": "dw-regressions/1",
+  "about": "This variant's own registered regression tests (5.0.0 C2W: moved here from tools/REGRESSIONS.json, which is now the base file byte for byte). tools/regress_all.py reads tools/REGRESSIONS.json plus this file; a name in both is REG_DUPLICATE. Fields: tools/README.md.",
+  "tests": [
+    {
+      "name": "test_ki_021_unlisted_after_lock_policy",
+      "ki": "KI-021",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "Codex tool names seen in local rollouts 2026-12-12 (wait, spawn_agent, send_input, mcp__*); policy in adapters/codex/README.md"
+    },
+    {
+      "name": "test_ki_021_exec_js_as_shell",
+      "ki": "KI-021",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "exec / js / exec_command / shell-list inputs in the shape of local Codex rollouts; command rules in adapters/codex/README.md"
+    },
+    {
+      "name": "test_ki_021_block_rules_have_purpose_and_counterexamples",
+      "ki": "KI-021",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "5.0.0 common rule 3 (purpose, why not a reminder, way out, >=3 counterexamples) for cdx_hook.BLOCK_RULES"
+    },
+    {
+      "name": "test_ki_022_check_tool_command_list",
+      "ki": "KI-022",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the hook's command list and protected paths (cdx_hook) applied to cdxdw.py check-tool; exit codes from adapters/codex/README.md"
+    },
+    {
+      "name": "test_ki_023_chat_approval_userpromptsubmit",
+      "ki": "KI-023",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "base spec_gate approve --from-chat record fields; Codex rollout session_meta / UserMessage fields from local rollouts"
+    },
+    {
+      "name": "test_ki_023_chat_approval_tool_route",
+      "ki": "KI-023",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "CODEX_HOME/sessions rollout layout from local Codex files; base spec_gate approval record"
+    },
+    {
+      "name": "test_ki_024_irreversible_needs_user_words",
+      "ki": "KI-024",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the user's latest message in the Codex rollout; hand-written consent / negation phrases; base D01 for force push"
+    },
+    {
+      "name": "test_ki_025_auto_resume",
+      "ki": "KI-025",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "base stop_gate WAKE_AT line; `codex exec resume` command form; Windows DETACHED_PROCESS|CREATE_NEW_PROCESS_GROUP flags"
+    },
+    {
+      "name": "test_ki_026_no_review_hooks_text",
+      "ki": "KI-026",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "fake App Server hooks/list inventory (untrusted); onboarding fallback lines in adapters/codex/README.md"
+    },
+    {
+      "name": "test_ki_127_appserver_reaped",
+      "ki": "KI-127",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a fake codex wrapper (codex.cmd / sh) -> host -> helper; Windows job object / POSIX process group semantics"
+    },
+    {
+      "name": "test_ki_100_moment_uses_base_parser",
+      "ki": "KI-100",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "cdxdw moment() reads Z, a 7-digit fraction and an offset on every supported Python; no zone = UTC; empty, words and None are refused (the base _runtime.parse_iso rules)"
+    },
+    {
+      "name": "test_ki_095_director_ignores_itself",
+      "ki": "KI-095",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "install with hooks off writes DIRECTOR/.gitignore = '*'; with the repo .gitignore emptied git still lists nothing under DIRECTOR; an existing DIRECTOR/.gitignore is kept"
+    },
+    {
+      "name": "test_ki_042_deny_names_rule_and_way",
+      "ki": "KI-042",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "every deny of the Codex hook carries its BLOCK_RULES id and ends with 'Allowed: ' + that rule's way_out; all 5 rules reached"
+    },
+    {
+      "name": "test_ki_094_prepare_uses_base_worktree_folder",
+      "ki": "KI-094",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "cdxdw prepare without --root sets up <repo name>-wt/<order> (hooks.json and the resume skill), no ../wt; a relative --root is read from the project folder"
+    },
+    {
+      "name": "test_ki_199_tree_ended_after_root_is_gone",
+      "ki": "KI-199",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "with no job object, or a job made 1.5 s late, the host's helper is gone after the host ended by itself and the App Server closed; Windows: the helper is inside the job, the job has KILL_ON_JOB_CLOSE and no breakaway; a bystander keeps running"
+    },
+    {
+      "name": "test_ki_198_deny_is_written_to_the_action_log",
+      "ki": "KI-198",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "each Codex hook deny is one base audit_log decision line (rule CDX_COMPOUND / base D02, reason = deny text) that audit_log verify accepts; a base deny names its base rule; director_work.json audit_log is used; an unwritable log keeps the same deny plus one warning; allowed calls write nothing"
+    },
+    {
+      "name": "test_ki_217_agents_md_is_guarded_like_claude_md",
+      "ki": "KI-217",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "writing, moving or deleting AGENTS.md / AGENTS.override.md at any depth or in the Codex home (write tool, patch, code tool patch, shell >, mv, rm, sed -i, Set-Content, Remove-Item) is CDX_AGENTS_MD with G40's strength from guard_rules.json: worker deny even with the user's words; director allowed only when the user's latest words name the change; G40 director deny in guard_rules.json closes that; reading, grep, git diff and other files pass; the installer still writes its AGENTS.md block"
+    },
+    {
+      "name": "test_ki_218_fallback_rules_files_from_config_toml",
+      "ki": "KI-218",
+      "added": "5.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "names listed in project_doc_fallback_filenames of the Codex home config.toml and the project .codex/config.toml are CDX_AGENTS_MD at any depth (write, patch, shell write / move / delete); reading a listed file, other .md names and paths only containing the name pass; a missing, broken, empty, non-list or table-scoped key keeps the KI-217 scope and stops nothing extra; the reader without tomllib (3.9) reads the same key"
+    }
+  ]
+}

@@ -125,18 +125,22 @@ BASE_WAY = "照上面原因寫的做法改；這條基板規則不適用這個�
 # {container}.jsonl). The log is a record: when it cannot be written the deny stays a deny (one warning line on
 # stderr), and an allowed call is never logged or stopped because of it. It is written in main(), not in denial():
 # cdxdw check-tool previews a call with check_tool and must not log it. The lock wait is cut to AUDIT_LOCK_WAIT so
-# the hook stays inside its limit.
-AUDIT_FILE = ("director-audit", "{worktree}-{container}.jsonl")
+# the hook stays inside its limit. 5.0.0 C2W: the default file is the base formula (audit_log.default_log_path), not a
+# copy of it here.
 AUDIT_LOCK_WAIT = 3
-DENY_RULE = re.compile(r"［([^］]+)］ Allowed: ")
+DENY_RULE = re.compile(r"^\[([^\]\s]+)\] ")
 
 
 def denial(reason, rule="CDX_CANNOT_CHECK", way=None):
-    """5.0.0 (KI-042 sync, C1A ruling 13): a deny names its rule and ends with the allowed way, as the base hook_guard
-    does ("Allowed: ..."); the default rule is the one for a call this hook cannot read or check."""
-    text = f"{str(reason).rstrip()}［{rule}］ Allowed: {way or WAYS[rule]}"
+    """5.0.0 (KI-042 sync, C1A ruling 13): a deny names its rule and ends with the allowed way; the default rule is
+    the one for a call this hook cannot read or check. 5.0.0 C2W: the form is the base one, hook_guard.denial
+    (`[RULE] text. Allowed: way`), shared by every adapter; written here only when hook_guard cannot be loaded."""
+    way = way or WAYS[rule]
+    guard = base_guard()
+    if guard is not None and hasattr(guard, "denial"):
+        return guard.denial(reason, rule, way)
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": text}}
+                                   "permissionDecisionReason": f"[{rule}] {str(reason).rstrip()}. Allowed: {way}"}}
 
 
 def base_denial(reason):
@@ -160,8 +164,8 @@ def base_denial(reason):
 # KI-218: the names in project_doc_fallback_filenames (read where Codex reads it: the Codex home config.toml and each
 # project .codex/config.toml from the project root down to the cwd, learn.chatgpt.com/docs/config-file/config-advanced)
 # are rules files too, at any depth. A config that is missing, cannot be read or lists nothing keeps the scope above;
-# it never stops a call by itself. Python 3.11+ reads it with tomllib; 3.9 / 3.10 (no tomllib, and the base has no
-# TOML reader) read only this top-level key with toml_names_fallback. No new dependency.
+# it never stops a call by itself. 5.0.0 C2W: the key is read with the base _runtime.toml_key (tomllib on 3.11+, its
+# own top-level reader on 3.9 / 3.10); no TOML reader of its own here. No new dependency.
 RULES_FILE_NAMES = ("AGENTS.md", "AGENTS.override.md")
 FALLBACK_KEY = "project_doc_fallback_filenames"
 CONFIG_LIMIT = 1 << 20
@@ -169,61 +173,14 @@ RULES_FILE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"]
 RULES_FILE_MIRRORS = "G40"
 RULES_FILE_TEXT = ("AGENTS.md／AGENTS.override.md（以及 config.toml 的 project_doc_fallback_filenames 列的檔名）是 Codex "
                    "每輪都讀的規則檔（等同 Claude 的 CLAUDE.md），由使用者或總監維護，代理不寫、不搬、不刪。")
-TOML_BASIC = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
-
-
-def toml_names_fallback(text):
-    """The top-level project_doc_fallback_filenames array of a TOML text, read without a TOML library; None when the
-    key is absent, not top-level or not a plain array of one-line strings."""
-    start = None
-    for match in re.finditer(r'(?m)^[ \t]*(\[|"?' + FALLBACK_KEY + r'"?[ \t]*=[ \t]*)', text):
-        if match.group(1) == "[":
-            return None  # a table starts first: the key is not at the top level
-        start = match.end()
-        break
-    if start is None or text[start:start + 1] != "[":
-        return None
-    names, i = [], start + 1
-    while i < len(text):
-        char = text[i]
-        if char in " \t\r\n,":
-            i += 1
-        elif char == "#":
-            end = text.find("\n", i)
-            i = len(text) if end < 0 else end
-        elif char == "]":
-            return names
-        elif char == "'":
-            end = text.find("'", i + 1)
-            if end < 0 or "\n" in text[i + 1:end]:
-                return None
-            names.append(text[i + 1:end])
-            i = end + 1
-        elif char == '"':
-            match = TOML_BASIC.match(text, i)
-            if not match:
-                return None
-            try:
-                names.append(json.loads(match.group(0)))
-            except ValueError:
-                return None
-            i = match.end()
-        else:
-            return None
-    return None
 
 
 def toml_names(text):
     """The file names of project_doc_fallback_filenames in one config.toml text; [] when unreadable or absent."""
     try:
-        import tomllib
-    except ImportError:
-        value = toml_names_fallback(text.lstrip("\ufeff"))
-    else:
-        try:
-            value = tomllib.loads(text.lstrip("\ufeff")).get(FALLBACK_KEY)
-        except (tomllib.TOMLDecodeError, ValueError, TypeError):
-            return []
+        value = base_module("_runtime").toml_key(text, FALLBACK_KEY)
+    except (ImportError, AttributeError):
+        return []
     if not isinstance(value, list):
         return []
     return [name for name in value if isinstance(name, str) and name and name == name.strip() and len(name) <= 255
@@ -286,14 +243,14 @@ def rules_file_probes(call, work):
     return probes
 
 
-def mirrored_decision(guard):
-    """G40's decision per profile from the guard_rules.json installed beside the base tools; unreadable: deny."""
+def mirrored_decision(guard, profile):
+    """G40's decision for PROFILE from the guard_rules.json installed beside the base tools (5.0.0 C2W: the base
+    hook_guard.rule_strength); a rules file that cannot be read or has no G40 decision: deny."""
     try:
-        rules = guard.load_rules(str(TOOLS / "guard_rules.json"))["rules"]
-        found = next(rule["decision"] for rule in rules if rule.get("id") == RULES_FILE_MIRRORS)
-        return {profile: str(found[profile]) for profile in ("worker", "director")}
+        data = guard.load_rules(str(TOOLS / "guard_rules.json"))
     except Exception:  # noqa: BLE001 - a rules file that cannot be read never opens the rules files
-        return {"worker": "deny", "director": "deny"}
+        return "deny"
+    return guard.rule_strength(data, RULES_FILE_MIRRORS, profile, default="deny")
 
 
 def session_profile(call, director):
@@ -317,11 +274,9 @@ def rules_file_check(call, director, work):
             "reason": RULES_FILE_TEXT, "match": {"kind": "path", "tools": RULES_FILE_TOOLS,
                                                   "globs": rules_file_globs(call.get("cwd") or work),
                                                   "shell_write": True}}
-    data = {"schema_version": 1, "rules": [rule]}
-    if not any(hit[1] == rule["id"] for probe in probes
-               for hit in guard.decide(data, "worker", probe, TOOLS / "guard_rules.json")):
-        return None
-    decision = mirrored_decision(guard).get(session_profile(call, director), "deny")
+    if not any(guard.check_rule(rule, probe, "worker", TOOLS / "guard_rules.json") for probe in probes):
+        return None  # 5.0.0 C2W: one rule checked with the base matcher (hook_guard.check_rule)
+    decision = mirrored_decision(guard, session_profile(call, director))
     if decision == "ask":
         why = cdx_approval.consent(call, director, {"rules"})
         return denial(f"{RULES_FILE_TEXT}{why}", "CDX_AGENTS_MD") if why else None
@@ -348,7 +303,7 @@ def audit_path(work, director):
     if not isinstance(chosen, str) or not chosen.strip():
         common = Path(git(work, "rev-parse", "--git-common-dir", timeout=2))
         common = (common if common.is_absolute() else Path(work) / common).resolve()
-        chosen = common.joinpath(*AUDIT_FILE).as_posix()
+        chosen = audit_module().default_log_path(common)
     return Path(work) / audit_module().expand(chosen, folder=work)  # an absolute path stays as it is
 
 
@@ -358,7 +313,7 @@ def audit_denial(call, result, director):
     if not isinstance(output, dict) or output.get("permissionDecision") != "deny":
         return
     text = str(output.get("permissionDecisionReason", ""))
-    rules = DENY_RULE.findall(text)
+    rules = DENY_RULE.findall(text)  # the rule hook_guard.denial puts first: [RULE]
     try:
         call = call if isinstance(call, dict) else {}
         work = call.get("cwd") if isinstance(call.get("cwd"), str) and call.get("cwd") else str(Path.cwd())

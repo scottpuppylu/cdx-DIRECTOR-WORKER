@@ -33,6 +33,19 @@ base = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
 
 
+
+BASE_RT = runtime.base_module("_runtime")
+
+
+def end_started(started):
+    """5.0.0 (KI-104, BASE_PULLBACK_B2): end the (PID, start time) pairs a test started, never by a bare PID: the base
+    pause_ctl.kill_tree takes a process only when it started no later than its recorded start (a reused PID started
+    later and is left alone); a start that could not be read is not ended."""
+    kill_tree = runtime.base_module("pause_ctl").kill_tree
+    for pid, born in started:
+        if born:
+            kill_tree(pid, [pid], born + 1)
+
 class AdapterTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="dw-codex-test-")
@@ -769,7 +782,7 @@ class AdapterTest(unittest.TestCase):
         for product in (dict(inside, cwd=str(self.repo)), {"tool_name": "apply_patch", "tool_input": notes}):
             text = self.reason(cdx_hook.check_tool(product, self.director, self.repo))
             self.assertIn("規格關卡", text)
-            self.assertIn("［CDX_SPEC_BEFORE_LOCK］", text)
+            self.assertIn("[CDX_SPEC_BEFORE_LOCK]", text)
         rooted = self.mutant("cdx_lifecycle", [('    origin = Path(call.get("cwd") or fallback)',
                                                 "    origin = Path(fallback)")])
         with patch.object(cdx_hook, "patch_targets", rooted.patch_targets):
@@ -1364,7 +1377,7 @@ class AdapterTest(unittest.TestCase):
                     with no_job if not job else nullcontext():
                         server = AppServer(str(wrapper), str(self.root), env=env).__enter__()
                     host, helper = (int(pid) for pid in record.read_text(encoding="utf-8").split())
-                    started += [host, helper]
+                    started += [(pid, BASE_RT.process_created(pid)) for pid in (host, helper)]
                     self.assertTrue(alive(helper))
                     closing = threading.Thread(target=server.__exit__, daemon=True)
                     closing.start()
@@ -1378,9 +1391,7 @@ class AdapterTest(unittest.TestCase):
         finally:
             bystander.kill()
             bystander.wait(timeout=10)
-            for pid in started:  # only the processes this test started (they are left when the fix is missing)
-                if alive(pid):
-                    os.kill(pid, signal.SIGTERM)
+            end_started(started)  # only the processes this test started (they are left when the fix is missing)
 
     def test_ki_066_must_read_margin_crlf_2k(self):
         # 5.0.0 KI-066 (WO-410-34, AR-010, AR-056): the must-read chain keeps at least 2 KB (2,048 B) under the 24 KB
@@ -1478,7 +1489,7 @@ class AdapterTest(unittest.TestCase):
                     continue
                 with self.subTest(rule=rule, name=name, arg=arg):
                     text = self.reason(self.act(name, arg))
-                    self.assertIn(f"［{rule}］", text)
+                    self.assertTrue(text.startswith(f"[{rule}] "), text)
                     self.assertTrue(text.endswith("Allowed: " + cdx_hook.WAYS[rule]), text)
                     seen.add(rule)
         self.assertEqual(seen, {entry["id"] for entry in cdx_hook.BLOCK_RULES})
@@ -1584,7 +1595,7 @@ class AdapterTest(unittest.TestCase):
                     with making:
                         server = AppServer(str(wrapper), str(self.root), env=env).__enter__()
                     host, helper = (int(pid) for pid in record.read_text(encoding="utf-8").split())
-                    started += [host, helper]
+                    started += [(pid, BASE_RT.process_created(pid)) for pid in (host, helper)]
                     self.assertTrue(alive(helper))
                     if name == "slow job":
                         self.assertIsNotNone(server.job)
@@ -1608,9 +1619,7 @@ class AdapterTest(unittest.TestCase):
         finally:
             bystander.kill()
             bystander.wait(timeout=10)
-            for pid in started:  # only the processes this test started (they are left when the fix is missing)
-                if alive(pid):
-                    os.kill(pid, signal.SIGTERM)
+            end_started(started)  # only the processes this test started (they are left when the fix is missing)
 
     def test_ki_198_deny_is_written_to_the_action_log(self):
         # 5.0.0 KI-198: every deny of the Codex hook is a decision line of the base action log (fields, hash chain and
@@ -1633,7 +1642,7 @@ class AdapterTest(unittest.TestCase):
         own = self.reason(ask("Bash", {"command": "git status ; git push"})[0])
         base = self.reason(ask("Bash", {"command": "git reset --hard"})[0])
         rule = base.split("DANGER_BLOCKED [", 1)[1].split("]", 1)[0]
-        self.assertIn(f"［{rule}］ Allowed: ", base)
+        self.assertTrue(base.startswith(f"[{rule}] "), base)
         self.assertNotIn("CDX_CANNOT_CHECK", base)
         self.assertEqual(base.count("Allowed: "), 1, base)
         found = sorted(logs.glob("*.jsonl"))
@@ -1709,13 +1718,13 @@ class AdapterTest(unittest.TestCase):
                   ("apply_patch", {"command": "*** Begin Patch\n*** Add File: docs/agents_guide.md\n+x\n*** End Patch"})]
         for name, arg in writes:
             with self.subTest(worker=name, arg=arg):
-                self.assertIn("［CDX_AGENTS_MD］", self.reason(self.act(name, arg)))
+                self.assertIn("[CDX_AGENTS_MD]", self.reason(self.act(name, arg)))
         for name, arg in passes:
             with self.subTest(passes=name, arg=arg):
                 self.assertEqual(self.act(name, arg), {})
         # a worker's own words do not open it (G40 worker: deny)
         said = self.user_rollout("可以，改 AGENTS.md", name="rollout-worker.jsonl")
-        self.assertIn("［CDX_AGENTS_MD］", self.reason(self.act("Bash", {"command": "echo x > AGENTS.md"}, said)))
+        self.assertIn("[CDX_AGENTS_MD]", self.reason(self.act("Bash", {"command": "echo x > AGENTS.md"}, said)))
         # director (G40 director: ask; DW6 lets it write AGENTS.md here): the user's latest words decide; a no is a no
         self.set_roles(director_sessions=["director-test"], director_may_write=["**/AGENTS.md"])
         edit = ("apply_patch", {"command": "*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-a\n+b\n*** End Patch"})
@@ -1727,7 +1736,7 @@ class AdapterTest(unittest.TestCase):
                 if allowed:
                     self.assertEqual(reply, {})
                 else:
-                    self.assertIn("［CDX_AGENTS_MD］", self.reason(reply))
+                    self.assertIn("[CDX_AGENTS_MD]", self.reason(reply))
         # the strength comes from guard_rules.json, not from the adapter: G40 director deny -> no words open it
         rules_file = self.director / "tools" / "guard_rules.json"
         rules = json.loads(rules_file.read_bytes())
@@ -1735,7 +1744,7 @@ class AdapterTest(unittest.TestCase):
         g40["decision"] = {"worker": "deny", "director": "deny"}
         rules_file.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
         rollout = self.user_rollout("可以，改 AGENTS.md", name="rollout-director-g40-deny.jsonl")
-        self.assertIn("［CDX_AGENTS_MD］", self.reason(self.act(*edit, rollout, session="director-test")))
+        self.assertIn("[CDX_AGENTS_MD]", self.reason(self.act(*edit, rollout, session="director-test")))
 
     def test_ki_218_fallback_rules_files_from_config_toml(self):
         # 5.0.0 KI-218: the names in project_doc_fallback_filenames (Codex home config.toml and the project's
@@ -1776,7 +1785,7 @@ class AdapterTest(unittest.TestCase):
         for name in ("TEAM_GUIDE.md", ".agents.md", "PROJECT_RULES.md", "team_guide.md"):
             for tool_name, arg in write(name):
                 with self.subTest(listed=name, call=arg):
-                    self.assertIn("［CDX_AGENTS_MD］", self.reason(self.act(tool_name, arg)))
+                    self.assertIn("[CDX_AGENTS_MD]", self.reason(self.act(tool_name, arg)))
         allowed = [("Bash", {"command": "cat TEAM_GUIDE.md"}), ("Bash", {"command": "rg -n rule sub/PROJECT_RULES.md"}),
                    ("Read", {"file_path": "TEAM_GUIDE.md"}), ("Bash", {"command": "cp TEAM_GUIDE.md notes/copy.md"}),
                    ("Write", {"file_path": "TEAM_NOTES.md"}), ("Bash", {"command": "echo x > GUIDE.md"}),
@@ -1796,12 +1805,15 @@ class AdapterTest(unittest.TestCase):
                 with self.subTest(config=user[:40], call=arg):
                     passes(tool_name, arg)
             with self.subTest(config=user[:40], agents=True):
-                self.assertIn("［CDX_AGENTS_MD］", self.reason(self.act("Bash", {"command": "echo x > AGENTS.md"})))
+                self.assertIn("[CDX_AGENTS_MD]", self.reason(self.act("Bash", {"command": "echo x > AGENTS.md"})))
         (home / "config.toml").unlink()
         project.write_text(kept, encoding="utf-8")
         passes("Write", {"file_path": "TEAM_GUIDE.md"})
-        # the reader without tomllib (Python 3.9 / 3.10) reads the same key the same way
-        read = cdx_hook.toml_names_fallback
+        # the reader without tomllib (Python 3.9 / 3.10) reads the same key the same way (5.0.0 C2W: the base
+        # _runtime.toml_key reader; a value that is not an array of names gives none)
+        def read(text):
+            value = BASE_RT._toml_fallback(text, cdx_hook.FALLBACK_KEY)
+            return value if isinstance(value, list) else None
         self.assertEqual(read('a = 1\nproject_doc_fallback_filenames = [ "A.md", \'B.md\', # c\n "C\u0044.md" ]\n[t]\n'),
                          ["A.md", "B.md", "CD.md"])
         for text in ("", "[t]\nproject_doc_fallback_filenames = [\"A.md\"]\n", "project_doc_fallback_filenames = [\"A.md\"",
@@ -1849,7 +1861,7 @@ def main(registered=(
         "test_ki_217_agents_md_is_guarded_like_claude_md",
         "test_ki_218_fallback_rules_files_from_config_toml",
         )):
-    """The whole suite. `registered` are the tests listed in tools/REGRESSIONS.json; each must still be a test here."""
+    """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]
     if missing:
         raise SystemExit(f"REGRESSIONS.json tests missing from AdapterTest: {', '.join(missing)}")

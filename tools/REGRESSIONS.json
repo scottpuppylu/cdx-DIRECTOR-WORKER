@@ -1093,7 +1093,10 @@
     },
     {
       "name": "test_ki_102_103_run_worker_leftovers",
-      "ki": "KI-102",
+      "ki": [
+        "KI-102",
+        "KI-103"
+      ],
       "added": "5.0.0",
       "expect": "run_worker removes its container on exit and sweeps leftovers of gone runs only"
     },
@@ -1206,156 +1209,358 @@
       "expect": "docs/15 copier evaluation + tracking line; docs/06b row points to it"
     },
     {
-      "name": "test_ki_021_unlisted_after_lock_policy",
-      "ki": "KI-021",
+      "name": "test_ki_072_approved_tools_tested_locally",
+      "ki": "KI-072",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "Codex tool names seen in local rollouts 2026-12-12 (wait, spawn_agent, send_input, mcp__*); policy in adapters/codex/README.md"
+      "expect": "docs/06b: the 7 tools approved in C1C ruling 5 are [本機實測 date: version, license]; ruler/rulesync not NOT_VERIFIED"
     },
     {
-      "name": "test_ki_021_exec_js_as_shell",
-      "ki": "KI-021",
+      "name": "test_ki_065_project_timeout_into_workflow",
+      "ki": "KI-065",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "exec / js / exec_command / shell-list inputs in the shape of local Codex rollouts; command rules in adapters/codex/README.md"
+      "expect": "ci_timeout.py / setup_project_settings.py --apply write director_work.json ci.timeout_minutes (number or per system / per job) into every workflow job; step timeouts and CRLF kept"
     },
     {
-      "name": "test_ki_021_block_rules_have_purpose_and_counterexamples",
-      "ki": "KI-021",
+      "name": "test_ki_065_default_timeout_when_unset",
+      "ki": "KI-065",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "5.0.0 common rule 3 (purpose, why not a reminder, way out, >=3 counterexamples) for cdx_hook.BLOCK_RULES"
+      "expect": "no ci.timeout_minutes: a job without a timeout gets 90, a job with one keeps it, a NOTE says it can be tuned; setup_check prints the hint and never fails on it"
     },
     {
-      "name": "test_ki_022_check_tool_command_list",
-      "ki": "KI-022",
+      "name": "test_ki_062_user_gitconfig_sealed",
+      "ki": "KI-062",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "the hook's command list and protected paths (cdx_hook) applied to cdxdw.py check-tool; exit codes from adapters/codex/README.md"
+      "expect": "selftest points GIT_CONFIG_GLOBAL at the empty os.devnull: an alias in the user's ~/.gitconfig or XDG git/config never reaches selftest's gits"
     },
     {
-      "name": "test_ki_023_chat_approval_userpromptsubmit",
-      "ki": "KI-023",
+      "name": "test_ki_082b_wildcard_json_not_secret",
+      "ki": "KI-082",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "base spec_gate approve --from-chat record fields; Codex rollout session_meta / UserMessage fields from local rollouts"
+      "expect": "G50: `cat *.json`, `cp *.json out/`, `grep -n x *.json` pass where no credentials file is (empty folder too); cred*.json, .en*, *.pem, ~/.claude/*.json and *.json next to a real credentials.json are still stopped"
     },
     {
-      "name": "test_ki_023_chat_approval_tool_route",
-      "ki": "KI-023",
+      "name": "test_ki_064_repeat_workflow_manual_only",
+      "ki": "KI-064",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "CODEX_HOME/sessions rollout layout from local Codex files; base spec_gate approval record"
+      "expect": "C1C ruling 6: CI can rerun the KI-064 groups N times (repeat.yml); started by hand only, has a timeout, the inputs reach bash through env (not GROUPS, a bash builtin) and are checked"
     },
     {
-      "name": "test_ki_024_irreversible_needs_user_words",
-      "ki": "KI-024",
+      "name": "test_ki_173_po_acceptance_field_strict",
+      "ki": "KI-173",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "the user's latest message in the Codex rollout; hand-written consent / negation phrases; base D01 for force push"
+      "expect": "C1A rulings 5 and 28: ART_PASS / 已驗收 needs `PO_ACCEPTANCE: <date> <source of the PO's words>` (or a .json record); WARN by default, --strict fails it and KI-174 DOWNSTREAM_SYNC; --strict works with --report"
     },
     {
-      "name": "test_ki_025_auto_resume",
-      "ki": "KI-025",
+      "name": "test_c1a_6_indirect_names_resolved",
+      "ki": "KI-054",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "base stop_gate WAKE_AT line; `codex exec resume` command form; Windows DETACHED_PROCESS|CREATE_NEW_PROCESS_GROUP flags"
+      "expect": "$NAME set on the same line or a known interpreter variable passes and every rule checks the real command; an unknown $NAME is asked, not denied; eval of an expansion, text piped into bash/sh and powershell -EncodedCommand are denied with the script-file way out"
     },
     {
-      "name": "test_ki_026_no_review_hooks_text",
-      "ki": "KI-026",
+      "name": "test_c1a_19_21_delete_guard_binding",
+      "ki": "KI-165",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "fake App Server hooks/list inventory (untrusted); onboarding fallback lines in adapters/codex/README.md"
+      "expect": "G11 (MCP delete) needs a delete_guard record like G10; deny messages write out the delete_guard line with the paths filled in; wildcard / variable / xargs deletes say 'expand into an explicit list' (listing the matches); scratch / Temp / cache still pass; xargs options are not the command name"
     },
     {
-      "name": "test_ki_127_appserver_reaped",
-      "ki": "KI-127",
+      "name": "test_c1a_29_rule_copies_content_differ_warns",
+      "ki": "KI-175",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "a fake codex wrapper (codex.cmd / sh) -> host -> helper; Windows job object / POSIX process group semantics"
+      "expect": "rule_copies compares the copies by a normalised hash: copies that say different things -> WARN COPIES_DIFFER with one VERSION line per copy; same text in other markup -> no warning; exit code unchanged"
+    },
+    {
+      "name": "test_c1a_4_transcript_corpus",
+      "ki": "KI-188",
+      "added": "5.0.0",
+      "expect": "corpus turns transcripts (files or a folder) into hook inputs with no content: no chat text, tool results, file contents, edit strings or descriptions; here-document bodies, secrets, e-mail and the home folder masked; an --out inside a git work tree is refused (exit 2); the corpus feeds replay"
+    },
+    {
+      "name": "test_c2a_11_install_first_auto",
+      "ki": "KI-097",
+      "added": "5.0.0",
+      "expect": "a first install needs no flag: only DW files -> installs as is; other files -> backup, keep them as the project's own, print the backup folder; --adopt and --clean-stale stay, both together change nothing"
+    },
+    {
+      "name": "test_c2a_quoted_name_word_split",
+      "ki": "KI-054",
+      "added": "5.0.0",
+      "expect": "G=\"rm -rf x\"; $G is rm to every rule (bash word splitting), \"$G\" stays one word; a name set on the line from other names set on it (G=\"python $D/x.py\") is put in, an unknown one is asked"
     },
     {
       "name": "test_ki_066_must_read_margin_crlf_2k",
       "ki": "KI-066",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "general and beginner chain, CRLF copies, with the Codex AGENTS.md block and with the base B8d Claude section: PASS, rules=1, at least 2,048 B free"
+      "expect": "both base must-read chains (normal, beginner) keep 2,048 B free as a CRLF checkout; memory_size_check --chain prints crlf_bytes / margin, warns under 2,048 and --min-margin makes a short margin FAIL"
     },
     {
-      "name": "test_ki_100_moment_uses_base_parser",
-      "ki": "KI-100",
+      "name": "test_ki_067_agents_md_size",
+      "ki": "KI-067",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "cdxdw moment() reads Z, a 7-digit fraction and an offset on every supported Python; no zone = UTC; empty, words and None are refused (the base _runtime.parse_iso rules)"
+      "expect": "the DW section of templates/AGENTS.md stays within 2,400 B as a CRLF checkout and keeps every rule phrase"
     },
     {
-      "name": "test_ki_095_director_ignores_itself",
-      "ki": "KI-095",
+      "name": "test_c1a_9_lang_hook_user_prints_command",
+      "ki": "KI-035",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "install with hooks off writes DIRECTOR/.gitignore = '*'; with the repo .gitignore emptied git still lists nothing under DIRECTOR; an existing DIRECTOR/.gitignore is kept"
+      "expect": "without --apply --lang-hook-user prints a ready-to-run line with --apply; running that line merges"
     },
     {
-      "name": "test_ki_042_deny_names_rule_and_way",
-      "ki": "KI-042",
+      "name": "test_c1a_10_longpaths_repo_only",
+      "ki": "KI-034",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "every deny of the Codex hook carries its BLOCK_RULES id and ends with 'Allowed: ' + that rule's way_out; all 5 rules reached"
+      "expect": "setup --apply sets core.longpaths in the repository only; the global git config file is untouched"
     },
     {
-      "name": "test_ki_094_prepare_uses_base_worktree_folder",
+      "name": "test_c1a_11_from_chat_unverified",
+      "ki": "KI-031",
+      "added": "5.0.0",
+      "expect": "approve --from-chat without a transcript records UNVERIFIED; approve, check and gate_check warn, never fail"
+    },
+    {
+      "name": "test_c1a_12_nod_only_in_chat",
+      "ki": "KI-040",
+      "added": "5.0.0",
+      "expect": "manual_step_scan: a nod is a decision only when the line says it is given in the chat; GUARD_OFF always checked"
+    },
+    {
+      "name": "test_c1a_13_ask_names_allowed_way",
+      "ki": "KI-043",
+      "added": "5.0.0",
+      "expect": "hook_guard: an ask (rule ask and --mode ask) ends with Allowed: like a deny"
+    },
+    {
+      "name": "test_c1a_15_guard_rules_all_prose",
+      "ki": "KI-043",
+      "added": "5.0.0",
+      "expect": "manual_step_scan reads reason, allowed, purpose and why_not_remind of guard_rules.json"
+    },
+    {
+      "name": "test_c1b_1_worktree_move_line",
       "ki": "KI-094",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "cdxdw prepare without --root sets up <repo name>-wt/<order> (hooks.json and the resume skill), no ../wt; a relative --root is read from the project folder"
+      "expect": "an old <REPO>/../wt default prints ready git worktree move lines; run, the new <repo>-wt is the default"
     },
     {
-      "name": "test_ki_199_tree_ended_after_root_is_gone",
-      "ki": "KI-199",
+      "name": "test_c1b_8_lesson_19_presumed",
+      "ki": "KI-109",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "with no job object, or a job made 1.5 s late, the host's helper is gone after the host ended by itself and the App Server closed; Windows: the helper is inside the job, the job has KILL_ON_JOB_CLOSE and no breakaway; a bystander keeps running"
+      "expect": "docs/10 says lesson 19 -> G-20 is presumed and keeps it out of the intake map"
     },
     {
-      "name": "test_ki_198_deny_is_written_to_the_action_log",
-      "ki": "KI-198",
+      "name": "test_c1c_2_release_order_docs",
+      "ki": "KI-073",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "each Codex hook deny is one base audit_log decision line (rule CDX_COMPOUND / base D02, reason = deny text) that audit_log verify accepts; a base deny names its base rule; director_work.json audit_log is used; an unwritable log keeps the same deny plus one warning; allowed calls write nothing"
+      "expect": "docs/02 and docs/07 give the release order: push branch, CI green, delivery.py ci receipt, then tag"
     },
     {
-      "name": "test_ki_217_agents_md_is_guarded_like_claude_md",
-      "ki": "KI-217",
+      "name": "test_ki_196_lang_hook_user_apply_asks",
+      "ki": "KI-196",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "writing, moving or deleting AGENTS.md / AGENTS.override.md at any depth or in the Codex home (write tool, patch, code tool patch, shell >, mv, rm, sed -i, Set-Content, Remove-Item) is CDX_AGENTS_MD with G40's strength from guard_rules.json: worker deny even with the user's words; director allowed only when the user's latest words name the change; G40 director deny in guard_rules.json closes that; reading, grep, git diff and other files pass; the installer still writes its AGENTS.md block"
+      "expect": "an agent running setup_project_settings --lang-hook-user --apply gets ask (G44) with Allowed:; counter examples pass"
     },
     {
-      "name": "test_ki_218_fallback_rules_files_from_config_toml",
-      "ki": "KI-218",
+      "name": "test_ki_197_variant_changelog_layout",
+      "ki": "KI-197",
       "added": "5.0.0",
-      "layer": "cdx",
-      "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "names listed in project_doc_fallback_filenames of the Codex home config.toml and the project .codex/config.toml are CDX_AGENTS_MD at any depth (write, patch, shell write / move / delete); reading a listed file, other .md names and paths only containing the name pass; a missing, broken, empty, non-list or table-scoped key keeps the KI-217 scope and stops nothing extra; the reader without tomllib (3.9) reads the same key"
+      "expect": "test_ki_113 and test_purpose run in a variant layout (BASE_VERSION + CHANGELOG-upstream.md, no CHANGELOG.md)"
+    },
+    {
+      "name": "test_ki_206_hook_args_any_quoting",
+      "ki": "KI-206",
+      "added": "5.0.0",
+      "expect": "doctor, setup_project_settings and same_command read hook arguments in double, single and '\\'' quoting (plain, $, space and apostrophe paths)"
+    },
+    {
+      "name": "test_ki_208_regress_needs_counter",
+      "ki": "KI-208",
+      "added": "5.0.0",
+      "expect": "REPORT_C2B (2): a suite without total/checks gave PASS checks=0; agy counts in CHECKS/FAILURES (uppercase)"
+    },
+    {
+      "name": "test_ki_209_negated_words_not_approval",
+      "ki": "KI-209",
+      "added": "5.0.0",
+      "expect": "REPORT_C2B (6): the user's words were matched by containment only, so 「不要核准規格」 approved a card whose words are 「核准規格」"
+    },
+    {
+      "name": "test_ki_210_words_after_the_spec",
+      "ki": "KI-210",
+      "added": "5.0.0",
+      "expect": "REPORT_C2B (7): user words said before the spec was written (or before the last change / approval) approved it"
+    },
+    {
+      "name": "test_ki_215_pid_scan_covers_adapters",
+      "ki": "KI-215",
+      "added": "5.0.0",
+      "expect": "REPORT_C2B (16): the KI-104 bare-PID scan read only tools/*.py, so a kill in tools/<sub>/ or in a variant's adapters/ (plugin scripts) was never checked"
+    },
+    {
+      "name": "test_ki_216_skeleton_has_the_500_fields",
+      "ki": "KI-216",
+      "added": "5.0.0",
+      "expect": "REPORT_C2B (22): gate_check --report-skeleton wrote none of the 5.0.0 TASK_REPORT fields BLOCKED_BY_GUARD, REVIEW_PACK, RESEARCH, REFERENCES_TRIED, PO_ACCEPTANCE; nothing tied the skeleton to templates/TASK_REPORT.md"
+    },
+    {
+      "name": "test_ki_214_approval_way_per_platform",
+      "ki": "KI-214",
+      "added": "5.0.0",
+      "expect": "REPORT_C2B 2026-12-12: spec_gate's NOT_APPROVED / CHANGED / REAPPROVE / APPROVAL_BROKEN / unverified messages named `approve --from-chat` as the way to approve; an Antigravity agent may not run approve (SG-SELF-APPROVE), so following the message hit a wall"
+    },
+    {
+      "name": "test_ki_213_one_pause_verdict",
+      "ki": "KI-213",
+      "added": "5.0.0",
+      "expect": "REPORT_C2B 2026-12-12 (23, 26): while paused, hook_guard --pause-flag blocked WebSearch / WebFetch (and LS, pause_ctl stop) that pause_ctl --hook passed - two lists, two verdicts; the pause block and the LOOP ask messages named no `Allowed:` way"
+    },
+    {
+      "name": "test_ki_211_brief_history_spec_gate_only",
+      "ki": "KI-211",
+      "added": "5.0.0",
+      "expect": "REPORT_C2B 2026-12-12: after LOCK any tool call could rewrite brief-history/ (the locked snapshots and the user's approval records); nothing but the spec gate's own tools (spec_gate.py approve, gate_check.py --brief --snapshot) may write there, so hook_guard stops every other write"
+    },
+    {
+      "name": "test_ki_212_g50_parse_root_cause",
+      "ki": "KI-212",
+      "added": "5.0.0",
+      "expect": "REPORT_C2B 2026-12-12: G50 (reading a credential file) was bypassed through the way a line was cut into commands and words, not through a missing pattern: ${HOME} split at its brace, xargs options and the files a pipe or find -exec hands on, a name set earlier on the same line, shell keywords (then / do / !) at the head; and the pattern of grep -e / --include / Select-String -Pattern was taken as a file. One parser fix, every form blocked, search text and the KI-191 *.json forms pass"
+    },
+    {
+      "name": "test_ki_224_brace_files_and_digit_commits",
+      "ki": "KI-224",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12: known_issues_check did not see X_{red,green}.log (a shell brace list) as two evidence files, and skipped an all-digit short commit (5354888) unless the word commit was in front of it, so neither was checked to exist"
+    },
+    {
+      "name": "test_ki_221_changelog_section_by_version",
+      "ki": "KI-221",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12: test_optional_items_300 (c5, c6) took the first `## Unreleased` or `## 3.0.0` heading of the CHANGELOG; with the 5.0.0 draft on top that is the draft, so the 3.0.0 C5 / C6 rows were not found and the group failed before any change"
+    },
+    {
+      "name": "test_ki_222_groups_build_own_fixtures",
+      "ki": "KI-222",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12: test_acceptance read order_ok.md / report_ok.md that test_gate writes, and test_dispatch's --hash case needed the brief test_acceptance approves, so each failed when run alone or before the other"
+    },
+    {
+      "name": "test_ki_081_tree_rerun_less_case_git_c",
+      "ki": "KI-081",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12 (C2A3): tree -R with -L writes 00Tree.html (a write, DW6 for a director); less long options in any case (--LoG-F=FILE); git -C / -c kept apart (base already right since before 5.0.0 batch 1)"
+    },
+    {
+      "name": "test_ki_083_unless_line_mutations",
+      "ki": "KI-083",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12 (C2A3): the KI-083 fix (G51 / G10 unless_line, full match on the whole line) has mutation tests"
+    },
+    {
+      "name": "test_ki_223_locked_card_latest_yes_only",
+      "ki": "KI-223",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12 (C2A3 ruling 1): a card first written already LOCKED is spared only the 'after the spec' rule; only the yes in the user's latest message before that write counts; a transcript that cannot be read is recorded UNVERIFIED, no block"
+    },
+    {
+      "name": "test_ki_219_inline_code_writes",
+      "ki": "KI-219",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12 (C2A3): code written in the command (python -c, python - <<EOF, a pipe or here-string into python, node -e, perl -e, ruby -e) that writes a guarded path gets the same verdict as a shell write of it"
+    },
+    {
+      "name": "test_ki_219_brief_history_hashes",
+      "ki": "KI-219",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12 (C2A3): a script file is not read; brief-history/HASHES.json written by approve and gate_check --snapshot lets spec_gate check find a changed, missing or stray file afterwards (APPROVAL_BROKEN)"
+    },
+    {
+      "name": "test_ki_212_secret_folder_exit",
+      "ki": "KI-212",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12 (C2A3): the three stricter KI-212 blocks (ls ~/.ssh | xargs cat, Get-ChildItem ~/.ssh | Get-Content, find ~/.ssh with -o) are kept; the block message names the rewrite (cat ~/.ssh/*.pub, -Filter *.pub, one find -name) as the allowed way, and that rewrite passes"
+    },
+    {
+      "name": "test_ki_225_short_option_groups",
+      "ki": "KI-225",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12: the output option of sort / less inside a short-option group (sort -ro FILE, less -NoFILE) was not read, so G40 / G00 let such a write of CLAUDE.md, the settings or the guard files through"
+    },
+    {
+      "name": "test_ki_220_substitutions_and_unknown_reads",
+      "ki": "KI-220",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12: forms KI-212 could not see let a read of a secret file (or a write of CLAUDE.md) through: $(...) / backticks whose output the line tells, $'...', the positional names of sh -c SCRIPT _ ARGS (also {} of find -exec / xargs), PowerShell foreach ('a', 'b'); and a read whose file is only known when the line runs (while read, $X as the command, $(...) of another command) was never counted, even on a line naming .env"
+    },
+    {
+      "name": "test_ki_226_value_without_equals",
+      "ki": "KI-226",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12: X=\"a b\"; f=$X crashed hook_guard (IndexError in set_values), and a crashed hook lets the call through, so X=\"a b\"; f=$X; cat .env read the secret file with no rule looking"
+    },
+    {
+      "name": "test_ki_227_redirect_to_a_name",
+      "ki": "KI-227",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12: a > target written as a name the line set before (F=CLAUDE.md; echo x > $F) was read as the text $F, so the write of CLAUDE.md (G40) or of the guard files (G00) went unseen"
+    },
+    {
+      "name": "test_ki_228_hook_error_fails_closed",
+      "ki": "KI-228",
+      "added": "5.0.0",
+      "expect": "總監 2026-12-12 (C2W): an error inside hook_guard's checks ended the hook with exit 1, which the platform runs as allowed (KI-226 read .env that way); now a worker is denied and the Director asked (HOOK_ERROR), with the error and the way out"
+    },
+    {
+      "name": "test_pb2_g40_agents_rule_entry_toml",
+      "ki": ["KI-217", "KI-218"],
+      "added": "5.0.0",
+      "expect": "總監 C2W order step 3 (BASE_PULLBACK_B2): G40 also guards AGENTS.md / AGENTS.override.md at every level (agy and cdx each had a copy); one-rule check entry hook_guard.check_rule, base rule strength hook_guard.rule_strength, and the TOML reader _runtime.toml_key (3.9 fallback) are shared"
+    },
+    {
+      "name": "test_pb2_g54_beginner_config_dir",
+      "ki": ["KI-166"],
+      "added": "5.0.0",
+      "expect": "總監 C2W ruling B (REPORT_C2C question 6): the beginner install gets G54 alone (hook_guard --only G54, setup_project_settings --guard-only G54 --guard-mode block); G54 globs start with {claude_config}, so a CLAUDE_CONFIG_DIR folder's transcripts are covered too"
+    },
+    {
+      "name": "test_pb2_regress_own_tmp_adapter_registry",
+      "ki": ["KI-003"],
+      "added": "5.0.0",
+      "expect": "總監 C2W ruling B (REPORT_C2C question 10, REPORT_C2D question 6): a stand-in suite whose two tests make the same file name passes only when each test has its own temp folder; a stand-in adapters/x suite runs only when adapters/x/REGRESSIONS.json is read; a name in both files is REG_DUPLICATE"
+    },
+    {
+      "name": "test_pb2_seal_git_env_shared",
+      "ki": ["KI-062"],
+      "added": "5.0.0",
+      "expect": "總監 C2W ruling B (REPORT_C2C question 8): git's documented GIT_CONFIG_* variables; a host dict with git -c entries, GLOBAL, SYSTEM and NOSYSTEM comes out as only the selftests' own list with GIT_CONFIG_GLOBAL=os.devnull; one definition, in tools/_runtime.py"
+    },
+    {
+      "name": "test_pb2_hook_quote_shell",
+      "ki": ["KI-205", "KI-206"],
+      "added": "5.0.0",
+      "expect": "總監 C2W ruling B (cld KI-205 pulled into the base, one set with KI-206 hook_words): in a repo under a folder named a$dw the written hook command has the $ words in single quotes and the plain ones in double quotes, the hook shell (Git Bash) finds the pause flag, a hook in the old double quotes is MISSING (hook quoting) and --apply rewrites it, shell_command / plain_command read back (apostrophe and $ reach the shell as written)"
+    },
+    {
+      "name": "test_pb2_must_read_param",
+      "ki": ["KI-066"],
+      "added": "5.0.0",
+      "expect": "總監 C2W ruling B (REPORT_C2D 應放基板): memory_size_check --must-read ROOT [--beginner] gives the same CHAIN line as the listed README / BOOTSTRAP / 每輪必讀 docs / 12a files; only the map's 每輪必讀 rows count; --chain files are added; a README without the map is MISSING; --beginner alone is a usage error"
+    },
+    {
+      "name": "test_pb2_audit_default_log_path",
+      "ki": ["KI-198"],
+      "added": "5.0.0",
+      "expect": "總監 C2W ruling B (REPORT_C2D 追加): audit_log.default_log_path(common_dir) gives <git common dir>/director-audit/{worktree}-{container}.jsonl; setup_project_settings --runtime-guard uses it (no copy of the formula in tools/); the report shows that path"
+    },
+    {
+      "name": "test_pb2_denial_shared",
+      "ki": ["KI-042"],
+      "added": "5.0.0",
+      "expect": "總監 C2W ruling B (REPORT_C2D 應放基板): hook_guard.denial(text, rule, way, decision) gives [RULE] text. Allowed: way (a text with its own Allowed: gets ; or way), decision_output is the only place hook_guard writes the PreToolUse decision JSON, and a real ask has that form"
+    },
+    {
+      "name": "test_pb2_parse_iso_local",
+      "ki": ["KI-100"],
+      "added": "5.0.0",
+      "expect": "總監 C2W ruling B (dsh uses the base parse_iso): _runtime.parse_iso(text, local=True) reads a zone-less time as local time, Z or z is UTC, a long fraction is read, the default stays UTC"
     }
   ]
 }

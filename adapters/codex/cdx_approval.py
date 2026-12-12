@@ -232,6 +232,11 @@ def approve(call, director):
                   "rollout_checked": rollout is not None,
                   "chat_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest()})
     base_common().write_bytes_atomic(target, (json.dumps(saved, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    # 5.0.0 C2W (base KI-219): the base keeps brief-history/HASHES.json of what its own tools wrote; this hook rewrote
+    # the record, so its new hash goes on the list (else spec_gate check says APPROVAL_BROKEN)
+    if hasattr(spec, "record_hashes") and not spec.record_hashes(folder, [target.name]):
+        return False, (f"CDX_SPEC_APPROVAL: FAIL 核准紀錄 {target.name} 寫好了，但 brief-history/HASHES.json 讀不出來、沒有記進去；"
+                       "規格關卡會判 APPROVAL_BROKEN。請使用者決定怎麼處理 HASHES.json。")
     locked = next((line.strip() for line in output.splitlines() if "BRIEF_LOCKED" in line), "")
     return True, (f"CDX_SPEC_APPROVAL: PASS {locked}；Hook 已用使用者在對話裡打的字核准、寫好快照和核准紀錄"
                   f"（{target.name}），這個指令不用再跑，直接做下一步。")
