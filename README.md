@@ -25,8 +25,8 @@ cdxdw 用 **Codex Desktop 或 CLI** 定規格、派工和驗收。選好專案�
 | repo | 平台 | 版號 | 適合什麼情況用 |
 |---|---|---|---|
 | [DW](https://github.com/scottpuppylu/DIRECTOR-WORK) | 共用 | `5.0.1` | 共用規則 |
-| [clddw](https://github.com/scottpuppylu/cld-DIRECTOR-WORKER) | Claude Code | `5.0.1+cld.6` | Claude Hooks |
-| [dshdw](https://github.com/scottpuppylu/dsh-DIRECTOR-WORKER) | DeepSeek | `5.0.1+ds.12` | 輕量派工 |
+| [clddw](https://github.com/scottpuppylu/cld-DIRECTOR-WORKER) | Claude Code | `5.0.1+cld.5` | Claude Hooks |
+| [dshdw](https://github.com/scottpuppylu/dsh-DIRECTOR-WORKER) | DeepSeek | `5.0.1+ds.11` | 輕量派工 |
 | [cdxdw](https://github.com/scottpuppylu/cdx-DIRECTOR-WORKER) | Codex | `5.0.1+cdx.18` | Desktop 工作樹 |
 | [agydw](https://github.com/scottpuppylu/agy-DIRECTOR-WORKER) | Antigravity | `5.0.1+agy.11` | Antigravity 工作區 |
 
