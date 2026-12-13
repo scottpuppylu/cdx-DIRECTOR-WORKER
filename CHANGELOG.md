@@ -1,5 +1,30 @@
 # CHANGELOG
 
+## 5.0.1+cdx.18 — 2026-12-13
+
+跟上基板 DIRECTOR-WORK 5.0.1（標籤 `v5.0.1`，commit `955c64c`）。PATCH：只修 bug，規則不變，舊檔案和舊設定照樣通過。5.0.0 在 GitHub 的自動測試（CI）上有測試失敗或跑到一半被切斷（本機全過），原因是 GitHub 測試機和本機的環境不同。基板的改動見 `CHANGELOG-upstream.md` 的 5.0.1 段；這裡只寫 cdx 自己的部分。
+
+| 上游項目 | 怎麼處理（沿用／改寫／不做） | 理由 |
+|---|---|---|
+| 基板 5.0.1 的檔案（`tools/transcript_audit.py`、`tools/selftest.py`、`tools/REGRESSIONS.json`、`.github/workflows/selftest.yml`） | 沿用 | 逐位元組相同，`base_sync_check --strict` 是 PASS |
+| 5.0.0 之後只改測試的基板提交（KI-279：`d7c0ef5`、`60bf7b9`、`392fbed`） | 沿用 | 已包含在 5.0.1 裡，`BASE_COMMIT` 改指 `955c64c` |
+
+### 行為改變
+
+- `selftest_cdx.py`（KI-279）：KI-217／KI-218 測試裡「規則檔名大小寫不同也算同一個」這一例，只在檔名不分大小寫的系統（Windows）才檢查；Linux 檔名分大小寫，原本會失敗。
+- 基板 5.0.1 帶進來的：盲審檢查在 Windows 短檔名下不再把包裡的讀取判成包外（KI-280）；CI 時限 Windows 120 分鐘、Linux 60 分鐘；共用測試在 UTC 時區和沒有 git 的步驟也成立（KI-279）。
+- 版號、說明頁系列表、`VARIANT_SYNC.md`、`BASE_SYNC.json` 換成這一批：基板 `5.0.1`、本變體 `5.0.1+cdx.18`。
+
+### 從 5.0.0 升級
+
+- 不用做任何事，換上這一版的檔案即可；設定和 hook 不用重新套用。
+
+### 延後
+
+- 沒有新的延後。
+
+對齊初衷：初衷 5（成品要真的對：測試在 GitHub 自動測試和本機都要真的測到，不放寬比對）；不誤擋（短檔名不再讓檢查判錯）。
+
 ## 5.0.0+cdx.17 — 2026-12-13
 
 跟上基板 DIRECTOR-WORK 5.0.0（標籤 `v5.0.0`）。基板的改動見 `CHANGELOG-upstream.md` 的 5.0.0 段；這裡只寫 cdx 自己的部分。
