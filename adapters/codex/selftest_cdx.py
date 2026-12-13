@@ -1711,7 +1711,6 @@ class AdapterTest(unittest.TestCase):
         writes = [("apply_patch", {"command": "*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-a\n+b\n*** End Patch"}),
                   ("apply_patch", {"command": "*** Begin Patch\n*** Add File: sub/deep/AGENTS.md\n+x\n*** End Patch"}),
                   ("Write", {"file_path": "AGENTS.override.md"}),
-                  ("Edit", {"file_path": "sub/agents.md"}),
                   ("exec", {"code": 'apply_patch("*** Begin Patch\n*** Add File: AGENTS.md\n+x\n*** End Patch")'}),
                   ("Bash", {"command": "echo x > AGENTS.md"}),
                   ("Bash", {"command": "echo x >> sub/AGENTS.override.md"}),
@@ -1729,6 +1728,9 @@ class AdapterTest(unittest.TestCase):
                   ("Read", {"file_path": "AGENTS.md"}),
                   ("Write", {"file_path": "docs/AGENTS-notes.md"}),
                   ("apply_patch", {"command": "*** Begin Patch\n*** Add File: docs/agents_guide.md\n+x\n*** End Patch"})]
+        # 5.0.1 (KI-279): another case of the name is the same file only where names ignore case (Windows); the base
+        # matcher (hook_guard) compares case-sensitively elsewhere, where Codex would not read sub/agents.md either
+        (writes if os.name == "nt" else passes).append(("Edit", {"file_path": "sub/agents.md"}))
         for name, arg in writes:
             with self.subTest(worker=name, arg=arg):
                 self.assertIn("[CDX_AGENTS_MD]", self.reason(self.act(name, arg)))
@@ -1795,10 +1797,15 @@ class AdapterTest(unittest.TestCase):
 
         configure('model = "x"\nproject_doc_fallback_filenames = ["TEAM_GUIDE.md", \'.agents.md\']\n\n[profiles.a]\nmodel = "y"\n',
                   '\nproject_doc_fallback_filenames = [\n  "PROJECT_RULES.md",  # the project\'s own\n]\n')
-        for name in ("TEAM_GUIDE.md", ".agents.md", "PROJECT_RULES.md", "team_guide.md"):
+        # 5.0.1 (KI-279): team_guide.md is the listed TEAM_GUIDE.md only where names ignore case (Windows), as in KI-217
+        for name in ("TEAM_GUIDE.md", ".agents.md", "PROJECT_RULES.md") + (("team_guide.md",) if os.name == "nt" else ()):
             for tool_name, arg in write(name):
                 with self.subTest(listed=name, call=arg):
                     self.assertIn("[CDX_AGENTS_MD]", self.reason(self.act(tool_name, arg)))
+        if os.name != "nt":
+            for tool_name, arg in write("team_guide.md"):
+                with self.subTest(other_case=arg):
+                    passes(tool_name, arg)
         allowed = [("Bash", {"command": "cat TEAM_GUIDE.md"}), ("Bash", {"command": "rg -n rule sub/PROJECT_RULES.md"}),
                    ("Read", {"file_path": "TEAM_GUIDE.md"}), ("Bash", {"command": "cp TEAM_GUIDE.md notes/copy.md"}),
                    ("Write", {"file_path": "TEAM_NOTES.md"}), ("Bash", {"command": "echo x > GUIDE.md"}),
