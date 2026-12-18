@@ -36,7 +36,10 @@ jobs:
           $frozen = (Get-Content adapters/codex/BASE_SYNC.json -Raw | ConvertFrom-Json).base_commit
           $base = Join-Path $env:RUNNER_TEMP 'dw-frozen-base'
           $tag = 'v' + (Get-Content BASE_VERSION -Raw).Trim()
+          $PSNativeCommandUseErrorActionPreference = $false
           git clone --quiet --depth 1 --branch $tag https://github.com/scottpuppylu/DIRECTOR-WORK.git $base
+          # before the base is released its tag is not there: take its candidate branch; the commit is checked below
+          if ($LASTEXITCODE -ne 0) { git clone --quiet --depth 1 --branch ($tag -replace '^v', 'candidate/') https://github.com/scottpuppylu/DIRECTOR-WORK.git $base }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $head = (git -C $base rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -ne $frozen) { throw "Frozen base mismatch: $head, expected $frozen" }
