@@ -1,7 +1,7 @@
 {
   "schema": "dw-base-sync/1",
   "adapter": "adapters/codex/",
-  "base_commit": "09fdc1948965667768ae4f854f737b6cedd1532e",
+  "base_commit": "0fd43a7a4a951487a368f1a365942f669151a8f3",
   "overrides": {
     "README.md": {
       "why": "Codex entry point, series, installation and platform choices; 5.0.0 release: the base README only moved the series table to 5.0.0 / cld.5 / ds.11 / cdx.17 / agy.10, which this README's series table has too; 5.0.1: the base README only moved the series table to 5.0.1 / cld.6 / ds.12 / cdx.18 / agy.11, which this README's series table has too; 5.0.2: the base README only moved the series table to 5.0.2 / cld.6 / ds.12 / cdx.19 / agy.12, which this README's series table has too",
@@ -9,7 +9,7 @@
     },
     "CHANGELOG.md": {
       "why": "Variant release history and upstream handling table",
-      "base_sha256": "76a8d582a3125e470bb0323316e155c07bba181ce1054274a0d2f7eb4e8c4061"
+      "base_sha256": "4bc52973900304baaea56cfc20f7d434b4878fcc3f36582b4b0f6c64ddad83d1"
     },
     "VERSION": {
       "why": "Codex variant version 5.0.2+cdx.19; the serial continues from 4.0.0+cdx.15 and never resets",
