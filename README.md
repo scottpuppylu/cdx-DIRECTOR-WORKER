@@ -20,15 +20,15 @@ cdxdw 用 **Codex Desktop 或 CLI** 定規格、派工和驗收。選好專案�
 
 ## 所屬系列
 
-基板 DIRECTOR-WORK `5.0.1`，發版提交 `14483cb`（標籤 `v5.0.1`）。
+基板 DIRECTOR-WORK `5.0.2`，發版提交 `ad8ebdd`（標籤 `v5.0.2`）。
 
 | repo | 平台 | 版號 | 適合什麼情況用 |
 |---|---|---|---|
-| [DW](https://github.com/scottpuppylu/DIRECTOR-WORK) | 共用 | `5.0.1` | 共用規則 |
-| [clddw](https://github.com/scottpuppylu/cld-DIRECTOR-WORKER) | Claude Code | `5.0.1+cld.5` | Claude Hooks |
-| [dshdw](https://github.com/scottpuppylu/dsh-DIRECTOR-WORKER) | DeepSeek | `5.0.1+ds.11` | 輕量派工 |
-| [cdxdw](https://github.com/scottpuppylu/cdx-DIRECTOR-WORKER) | Codex | `5.0.1+cdx.18` | Desktop 工作樹 |
-| [agydw](https://github.com/scottpuppylu/agy-DIRECTOR-WORKER) | Antigravity | `5.0.1+agy.11` | Antigravity 工作區 |
+| [DW](https://github.com/scottpuppylu/DIRECTOR-WORK) | 共用 | `5.0.2` | 共用規則 |
+| [clddw](https://github.com/scottpuppylu/cld-DIRECTOR-WORKER) | Claude Code | `5.0.2+cld.6` | Claude Hooks |
+| [dshdw](https://github.com/scottpuppylu/dsh-DIRECTOR-WORKER) | DeepSeek | `5.0.2+ds.12` | 輕量派工 |
+| [cdxdw](https://github.com/scottpuppylu/cdx-DIRECTOR-WORKER) | Codex | `5.0.2+cdx.19` | Desktop 工作樹 |
+| [agydw](https://github.com/scottpuppylu/agy-DIRECTOR-WORKER) | Antigravity | `5.0.2+agy.12` | Antigravity 工作區 |
 
 ## 新增（只有這個變體有）
 
