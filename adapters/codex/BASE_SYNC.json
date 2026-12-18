@@ -1,19 +1,19 @@
 {
   "schema": "dw-base-sync/1",
   "adapter": "adapters/codex/",
-  "base_commit": "400347fb320e9c40b1c9cf15d5ed8ba784ee526d",
+  "base_commit": "cec4ab0f6e39da3a7dbff29bebba3a9e48deabff",
   "overrides": {
     "README.md": {
-      "why": "Codex entry point, series, installation and platform choices; 5.0.0 release: the base README only moved the series table to 5.0.0 / cld.5 / ds.11 / cdx.17 / agy.10, which this README's series table has too; 5.0.1: the base README only moved the series table to 5.0.1 / cld.6 / ds.12 / cdx.18 / agy.11, which this README's series table has too; 5.0.2: the base README only moved the series table to 5.0.2 / cld.6 / ds.12 / cdx.19 / agy.12, which this README's series table has too",
-      "base_sha256": "fa8c92bc809c27e82917dfde09d926bd4f6af1876a529a9abc23fec6504c3208"
+      "why": "Codex entry point, series, installation and platform choices; 5.0.0 release: the base README only moved the series table to 5.0.0 / cld.5 / ds.11 / cdx.17 / agy.10, which this README's series table has too; 5.0.1: the base README only moved the series table to 5.0.1 / cld.6 / ds.12 / cdx.18 / agy.11, which this README's series table has too; 5.1.0: the base README only moved the series table to 5.1.0 / cld.6 / ds.12 / cdx.19 / agy.12, which this README's series table has too",
+      "base_sha256": "2cbe9d57a81ac32acd9a70fa3a557bb36ef987facee625438f96004d3ace2db8"
     },
     "CHANGELOG.md": {
       "why": "Variant release history and upstream handling table",
-      "base_sha256": "42c5b1679004eb86f61c9d808d3041808a2b98de52a91692f12591af4aff4878"
+      "base_sha256": "18919b7c1f604b214203323f8e9e4ea3510c9a09685ea68e43a64044f85f47bc"
     },
     "VERSION": {
-      "why": "Codex variant version 5.0.2+cdx.19; the serial continues from 4.0.0+cdx.15 and never resets",
-      "base_sha256": "b0030f953c21ed54bbf3c25cc17f3556f6b618eec0d3365867464a69a2abe3ff"
+      "why": "Codex variant version 5.1.0+cdx.19; the serial continues from 4.0.0+cdx.15 and never resets",
+      "base_sha256": "c0eacacd7e27bbf341d21e7e0e2997a363840a210d8e358d4babaebd765b5bfd"
     }
   },
   "not_ported": {},
