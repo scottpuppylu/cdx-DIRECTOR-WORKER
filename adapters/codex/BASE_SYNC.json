@@ -18,6 +18,8 @@
   },
   "not_ported": {},
   "variant_files": {
+    "interim_5.1.0/README.md": "Interim for KI-347 / KI-348 until the next version has it built in: a project check and its steps, the same in all five repos",
+    "interim_5.1.0/request_ledger.py": "Interim for KI-347 / KI-348 until the next version has it built in: a project check and its steps, the same in all five repos",
     "AGENTS.md": "Codex native resident rules derived from the common project rules",
     "BASE_VERSION": "Frozen upstream version",
     "CHANGELOG-upstream.md": "Frozen upstream CHANGELOG.md",

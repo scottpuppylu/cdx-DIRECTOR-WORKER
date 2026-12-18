@@ -18,6 +18,10 @@ cdxdw 用 **Codex Desktop 或 CLI** 定規格、派工和驗收。選好專案�
 
 **沒寫過程式就選小白模式。** 差別見 `docs/14`「一般模式和小白模式」。
 
+## 防漏查（5.1.0 必做）
+
+裝好 `DIRECTOR/tools/` 後，總監照 [`interim_5.1.0/README.md`](interim_5.1.0/README.md) 做一次；已裝的也補做。防止「做好了，使用者卻拿不到」。
+
 ## 所屬系列
 
 基板 DIRECTOR-WORK `5.1.0`，發版提交 `b60e9b9`（標籤 `v5.1.0`）。
