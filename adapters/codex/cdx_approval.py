@@ -9,7 +9,7 @@ the agent cannot patch brief-history/ (cdx_hook STATE_PROTECTED).
   session (brief-history/<版次>-<sha256>.chat.jsonl, kept as evidence), so the card's 使用者確認原話 must be words the
   user typed. The base writes the snapshot and the approval record (source=transcript, verified=true); the hook adds
   the Codex fields. The agent's own command is not run then: it would write the record again without the evidence.
-- KI-024 actions that cannot be called back are decided by cdx_consent.py since 5.2.0 (KI-372): the agent reads what the
+- KI-024 actions that cannot be called back are decided by cdx_consent.py since 6.0.0 (KI-372): the agent reads what the
   user meant and records it, the program checks facts. The word lists that did this here are gone.
 
 Cross-check against the Codex rollout (`transcript_path`): a chat line counts only when it is also a message the user
@@ -60,7 +60,7 @@ def record(call, director):
 
 def rollout_messages(path):
     """(main, texts) of a Codex rollout: main is False for a subagent's or an agent-made thread; texts are the
-    messages the user typed, in order. None when the file is not a readable rollout. 5.2.0: as for a consent
+    messages the user typed, in order. None when the file is not a readable rollout. 6.0.0: as for a consent
     (cdx_consent.spoken), a message without client_id was handed in by a program (`codex exec`, a relay) and is not
     his, unless the thread is a terminal one ("cli"); the older user_message event has no such field."""
     try:
@@ -137,7 +137,7 @@ def user_rows(call, director):
 
 def approve(call, director, read=None):
     """KI-023: run the base approve with the user's own messages as the transcript. (passed, text). read: the number the base
-    printed with READ_FIRST (5.2.0, KI-372): the agent has read what the user wrote beside or after the card's words."""
+    printed with READ_FIRST (6.0.0, KI-372): the agent has read what the user wrote beside or after the card's words."""
     spec = base_module("spec_gate")
     brief = director / "BRIEF.md"
     try:

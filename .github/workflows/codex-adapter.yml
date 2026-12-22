@@ -36,11 +36,21 @@ jobs:
           $frozen = (Get-Content adapters/codex/BASE_SYNC.json -Raw | ConvertFrom-Json).base_commit
           $base = Join-Path $env:RUNNER_TEMP 'dw-frozen-base'
           $tag = 'v' + (Get-Content BASE_VERSION -Raw).Trim()
+          $url = 'https://github.com/scottpuppylu/DIRECTOR-WORK.git'
           $PSNativeCommandUseErrorActionPreference = $false
-          git clone --quiet --depth 1 --branch $tag https://github.com/scottpuppylu/DIRECTOR-WORK.git $base
-          # before the base is released its tag is not there: take its candidate branch; the commit is checked below
-          if ($LASTEXITCODE -ne 0) { git clone --quiet --depth 1 --branch ($tag -replace '^v', 'candidate/') https://github.com/scottpuppylu/DIRECTOR-WORK.git $base }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # the commit written in BASE_SYNC.json is what this variant was made from: take that one, whatever a branch holds now
+          git init --quiet $base
+          git -C $base fetch --quiet --depth 1 $url $frozen
+          if ($LASTEXITCODE -ne 0) { throw "Base commit $frozen (adapters/codex/BASE_SYNC.json) is not on GitHub: push the base first" }
+          git -C $base checkout --quiet --detach FETCH_HEAD
           $head = (git -C $base rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -ne $frozen) { throw "Frozen base mismatch: $head, expected $frozen" }
+          # a released base has its tag, and the tag names the same commit (^{}: the commit of an annotated tag)
+          $refs = @(git ls-remote --tags $url "refs/tags/$tag" "refs/tags/$tag^{}")
+          if ($LASTEXITCODE -ne 0) { throw "The tags of the base could not be read, so $tag was not checked" }
+          # a release (a tag, main, a release run) needs that tag; a branch in development only says that it is not there yet
+          $release = $env:GITHUB_REF_TYPE -eq 'tag' -or $env:GITHUB_REF -eq 'refs/heads/main' -or $env:GITHUB_EVENT_NAME -eq 'release'
+          if ($refs.Count -eq 0 -and $release) { throw "Base tag $tag is not there: release the base first" }
+          elseif ($refs.Count -eq 0) { Write-Output "::notice::Base tag $tag is not there yet: the base is not released; checked against commit $frozen" }
+          elseif ((($refs[-1] -split '\s+')[0]) -ne $frozen) { throw "Base tag $tag is $(($refs[-1] -split '\s+')[0]), this variant was made from $frozen" }
           python -I -B -X utf8 tools/base_sync_check.py --base $base

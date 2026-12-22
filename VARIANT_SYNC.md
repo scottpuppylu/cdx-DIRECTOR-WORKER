@@ -1,6 +1,6 @@
 # 變體版本同步表（VARIANT_SYNC）
 
-本變體（`cdx-DIRECTOR-WORKER` `5.2.0+cdx.20`）跟隨基板 `5.2.0`（公開發版標籤 `v5.2.0`，commit `e3aef14`）。合入新的基板凍結版時，`BASE_COMMIT` 和〈覆寫〉表一起改。
+本變體（`cdx-DIRECTOR-WORKER` `6.0.0+cdx.20`）跟隨基板 `6.0.0`（公開發版標籤 `v6.0.0`，commit `a6f34ce`）。合入新的基板凍結版時，`BASE_COMMIT` 和〈覆寫〉表一起改。
 
 檢查（不寫檔、不花額度）：
 
@@ -11,9 +11,9 @@ python -I -X utf8 tools/base_sync_check.py --sync --latest <最新基板版號�
 下面三行由工具讀，格式照抄，只改值：
 
 ```text
-BASE_VERSION = 5.2.0        # 跟的基板版本，要和 BASE_VERSION 檔一樣
-BASE_COMMIT = e3aef14       # 合併進來的基板 commit（7～40 位 hex）
-<!-- 5.2.0：BASE_COMMIT 是基板 5.2.0 的發版提交（標籤 v5.2.0）。 -->
+BASE_VERSION = 6.0.0        # 跟的基板版本，要和 BASE_VERSION 檔一樣
+BASE_COMMIT = a6f34ce       # 合併進來的基板 commit（7～40 位 hex）
+<!-- 6.0.0：BASE_COMMIT 是基板 6.0.0 的發版提交（標籤 v6.0.0）。 -->
 MAX_BEHIND_MINOR = 1        # 最新基板多出幾個 MINOR 還算可以；超過就 WARN
 ```
 
@@ -29,7 +29,7 @@ MAX_BEHIND_MINOR = 1        # 最新基板多出幾個 MINOR 還算可以；超�
 |---|---|
 | `README.md` | Codex 變體說明頁：啟動、安裝、系列表和平台選擇 |
 | `CHANGELOG.md` | 變體自己的版本歷史（基板原檔存在 `CHANGELOG-upstream.md`） |
-| `VERSION` | 變體版號 `5.2.0+cdx.20`，接續 `4.0.0+cdx.15`（基板版號在 `BASE_VERSION`） |
+| `VERSION` | 變體版號 `6.0.0+cdx.20`，接續 `4.0.0+cdx.15`（基板版號在 `BASE_VERSION`） |
 
 ## 從別的變體借的做法
 

@@ -1,4 +1,4 @@
-"""What the user said in Codex, and what may be done because of it (5.2.0, KI-372). No list of words that mean yes or no.
+"""What the user said in Codex, and what may be done because of it (6.0.0, KI-372). No list of words that mean yes or no.
 
 Three jobs in one file:
 1. The consent_reader of VARIANT.json: spoken(), words_of(), transcript_of() let the base tools (consent.py, heard.py)
@@ -32,7 +32,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import subprocess
 import sys
 import time
 
@@ -46,6 +45,7 @@ WORTH = (b'"UserMessage"', b'"message"')  # a line with neither is a tool result
 # the commands a hook asks the agent to run: what was said, and the table of what was asked for. They write records only
 OWN_COMMANDS = {"cdx_consent.py": {"messages", "grant", "read", "done", "status"}, "request_ledger.py": {"check", "seen", "init"}}
 OWN_COMMANDS["consent.py"] = OWN_COMMANDS["cdx_consent.py"]
+OWN_COMMANDS["pause_ctl.py"] = {"on", "status"}  # KI-409: stopping needs no approved brief; `off` waits for it, as in 5.1.0
 
 
 # ---- 1. the reader ----
@@ -184,8 +184,12 @@ def book():
         return entry
 
     def same_host(kept, source):
-        """Both rollouts in the same Codex home (its sessions/ and archived_sessions/, real places as in the base, KI-380), or
-        in one folder."""
+        """One conversation, in one Codex home (its sessions/ and archived_sessions/, real places as in the base, KI-380) or one
+        folder. As in 5.1.0 a yes counts in the conversation it was said in: a `no` said in another one would not be seen."""
+        mine, given = (meta_of(str(p)).get("id") or Path(p).name for p in (kept, source))
+        if mine != given:
+            return False
+
         def home(path):
             path = module.real(path)
             return next((p.parent for p in path.parents if p.name in ("sessions", "archived_sessions")), path.parent)
@@ -226,19 +230,48 @@ def by_base(words):
         and guard().git_split(list(words[1:]))[0] in ("push", "branch", "worktree")
 
 
-def delete_targets(words):
-    head = re.split(r"[\\/]", words[0])[-1].casefold() if words else ""
-    if head not in ("rm", "del", "rmdir", "remove-item"):
+def delete_targets(words, cwd):
+    """Everything a delete command removes, one by one: a pattern is every file it matches now, so a file that came later is
+    not on the list the user saw. A word this cannot place counts as a name: then it has to be on the list too."""
+    second = next((i for i, w in enumerate(words) if i and not w.startswith("-")), 0)  # `sudo rm`, `git rm`
+    for at in (0, second) if words else ():
+        head = re.split(r"[\\/]", words[at])[-1].casefold().removesuffix(".exe")
+        if head in ("rm", "del", "rmdir", "remove-item"):
+            break
+    else:
         return []
-    return [w for w in words[1:] if not w.startswith("-")]
+    found, skip = [], False
+    for word in words[at + 1:]:
+        if skip or word.startswith("-"):
+            skip = not skip and word.casefold() in ("-erroraction", "-ea")
+            continue
+        if os.name == "nt" and head in ("del", "rmdir") and word.casefold() in ("/q", "/f"):
+            continue
+        for name in filter(None, word.split(",") if head == "remove-item" else [word]):
+            found += matching(name, cwd) or [name]
+    return list(dict.fromkeys(found))
+
+
+def matching(name, cwd):
+    """The files a pattern matches now, written as the pattern writes them (hidden files too); [] for a plain name."""
+    if not re.search(r"[*?\[]", name):
+        return []
+    path = Path(name)
+    top = Path(path.anchor) if path.is_absolute() else Path(cwd)
+    try:
+        return sorted(p.as_posix() if path.is_absolute() else p.relative_to(top).as_posix()
+                      for p in top.glob(path.relative_to(path.anchor).as_posix() if path.is_absolute() else path.as_posix()))
+    except (OSError, ValueError, NotImplementedError):
+        return []
 
 
 def exact(words, cwd, names=()):
-    """An action that is these words, in this folder. names: what it deletes, to be named in what the user read or said."""
+    """An action that is these words, in this folder. names: what it deletes. Each has to stand in a message from before the
+    user's answer: the list the agent showed him (`--context`) or his own words; he need not type a file name."""
     folder = guard().rule_path(str(cwd), None)
     return {"kind": "codex:" + json.dumps([folder, *words], ensure_ascii=False), "gone": bool(names), "hard": False,
             "folder": str(cwd), "repo": guard().common_dir(str(cwd)), "remote": None, "url": None, "names": list(names),
-            "called": {n: [re.split(r"[\\/]", n.rstrip("\\/"))[-1]] for n in names}, "at": {}, "text": " ".join(words)}
+            "called": {}, "at": {}, "text": " ".join(words)}
 
 
 def action_of(words, cwd):
@@ -253,7 +286,7 @@ def action_of(words, cwd):
             return tool_action(words[1], words[2], cwd)
         if by_base(words):
             return book().git_action(words, cwd)
-        return exact(words, cwd, delete_targets(words))
+        return exact(words, cwd, delete_targets(words, cwd))
     except guard().GitSilent as error:  # KI-383: not known is never a yes, and never `there is none`
         raise book().NoConsent(f"git 沒有回答，所以還查不了（不是沒有同意）：再跑一次同一行。{error}") from None
 
@@ -274,70 +307,6 @@ def input_mark(data):
 
 # ---- 3. the question of the hook ----
 
-OPENS = re.compile(r"\bworktree\b.{0,40}?\badd\b|\bworktree\.py\b.{0,20}?\bopen\b|\bcdxdw\.py\b.*?\bprepare\b", re.S)
-
-
-def timed_git(folder, *args):
-    """git for the base worktree checks, with a limit: a git that does not answer is never `nothing to lose`."""
-    try:
-        done = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, encoding="utf-8", errors="replace",
-                              timeout=10, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError) as error:
-        raise guard().GitSilent(f"git {args[0]}: {type(error).__name__}") from None
-    return done.returncode, (done.stdout or done.stderr).strip()
-
-
-def opened_here(source, name, born):
-    """Did a command of this conversation open the worktree folder NAME, just before git made it (BORN, seconds)?"""
-    mark = json.dumps(name, ensure_ascii=False)[1:-1].encode("utf-8")
-    for _, raw in book().lines_from(source, 0):
-        if b'_call"' not in raw or mark not in raw:
-            continue
-        entry = book().entry_of(raw) or json.loads(raw)
-        payload = entry.get("payload")
-        field = CALLS.get(payload.get("type")) if isinstance(payload, dict) else None
-        value = payload.get(field) if field else None
-        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        said = guard().when_said(entry.get("timestamp"))
-        if value and said and OPENS.search(text) and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", text) \
-                and -2 <= born - said.timestamp() <= 900:
-            return True
-    return False
-
-
-def finished_worktree(call, words, cwd):
-    """5.2.0: may `git worktree remove PATH` go without a question? Only for a worktree this conversation opened itself
-    whose commits are in the main checkout and which holds no file that would be lost (uncommitted, or ignored by git and
-    not made again by a build). All facts from git and the rollout; anything not known is no."""
-    source = transcript(call)
-    if not source or main_thread(source) is False or call.get("agent_id") or not by_base(words):
-        return False
-    action, _ = guard().release_action(words)
-    if not action or action["kind"] != "worktree":
-        return False
-    folder = str(cwd)
-    for step in action.pop("folders"):
-        folder = guard().arg_path(step, folder)
-    action["folder"] = folder
-    if guard().action_facts(action):
-        return False
-    tree = _load("worktree")
-    tree._git = timed_git
-    entries = tree.worktree_entries(folder)
-    item = next((e for e in entries[1:] if guard().rule_path(str(e.get("worktree")), None) == action["path"]), None)
-    if not item or not item.get("HEAD") or item.get("prunable") or item.get("locked"):
-        return False
-    path = item["worktree"]
-    code, tip = timed_git(entries[0]["worktree"], "rev-parse", "--verify", "HEAD^{commit}")
-    if code or timed_git(entries[0]["worktree"], "merge-base", "--is-ancestor", item["HEAD"], tip)[0] \
-            or tree.own_commits(path, item["HEAD"]) is not True or tree.uncommitted(path) \
-            or _load("check_scope").ignored_left(path) != []:
-        return False
-    code, log = timed_git(path, "reflog", "show", "--date=unix", "--format=%gd", "HEAD")
-    born = re.findall(r"@\{(\d+)\}", log) if code == 0 else []
-    return bool(born) and opened_here(source, Path(path).name, int(born[-1]))
-
-
 def own_command(words):
     """A record or a look with one of OWN_COMMANDS of this very installation, and nothing else on the line."""
     at = next((i for i, w in enumerate(words) if re.split(r"[\\/]", w)[-1] in OWN_COMMANDS), None)
@@ -349,7 +318,7 @@ def own_command(words):
         path = Path(words[at]).resolve()
     except (OSError, ValueError):
         return False
-    return path in (HERE / "cdx_consent.py", TOOLS / "consent.py", TOOLS / "request_ledger.py") \
+    return path in (HERE / "cdx_consent.py", TOOLS / "consent.py", TOOLS / "request_ledger.py", TOOLS / "pause_ctl.py") \
         and set(words[at + 1:at + 2]) & OWN_COMMANDS[path.name] != set() and "--run" not in words  # --run runs what the table says
 
 
@@ -366,8 +335,6 @@ def refusal(call, words, cwd, note="", once=False):
     (a message or a payment is sent one time)."""
     module, source = book(), transcript(call)
     try:
-        if finished_worktree(call, words, cwd):
-            return None
         action = action_of(words, cwd)
     except module.NoConsent as error:
         return f"{error}。{note}"
@@ -397,6 +364,7 @@ def refusal(call, words, cwd, note="", once=False):
             f"  1. {tool} messages {where}\n"
             f"  2. 讀懂那則是不是同意這個動作；是，就記下來：{tool} grant {where} --message <編號> -- {shlex.join(words)}\n"
             "  3. 再跑一次原本的動作\n"
+            + (f"刪檔時，要刪的每一項都要列在你問使用者的那則訊息裡，用 --context <那則的編號> 帶上（編號沒帶會印出來）。\n" if delete_targets(words, cwd) else "") +
             f"他還沒說過，就先在對話裡說明要做什麼、影響哪裡，問他。{note}")
 
 
@@ -420,4 +388,5 @@ if __name__ == "__main__":
         if not thread:
             sys.exit(print(f"CONSENT: REFUSED {missing}") or 1)
         given = [options[0], "--session", thread, *given[1:]]
+    guard().GIT_WAIT = max(guard().GIT_WAIT, 60)  # as in the base consent.py: nobody waits for a hook here
     sys.exit(book().main(given))

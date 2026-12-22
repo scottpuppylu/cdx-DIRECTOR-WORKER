@@ -19,7 +19,7 @@ from artifacts import check_assets
 from cdx_usage import quota_snapshot, usage_report
 import cdx_approval
 from cdx_hook import check_tool
-from cdx_lifecycle import language_line, pre_tool, record_rules, stopping
+from cdx_lifecycle import language_line, pre_tool, record_rules, resume_failure, resume_state, stopping
 from cdx_review import review_server, review_turn
 from cdx_rpc import AppServer, RPCError
 from cdx_setup import EVENTS, configure_worktree, doctor_command, hook_handler, install, path_at, setup_ready
@@ -218,8 +218,28 @@ def dispatch(repo, director, name):
     output = require(tool("gate_check", "--hash", order), "派工指紋")
     if not any(line.lstrip().startswith("DISPATCH ") for line in output.splitlines()):
         raise Refused("派工指紋沒有回傳 DISPATCH 行")
+    looked = same_work(repo, director, order)
     print(language_line(director))
     print(output)
+    print(looked)
+
+
+def same_work(repo, director, order):
+    """KI-405: the base dispatch_check.py on this order: is the work already going on or done, does the order say what
+    exists already. Its reminders are printed for the agent; only what the base stops with exit 1 stops the dispatch."""
+    title = next((line[2:] for line in order.read_text(encoding="utf-8-sig").splitlines() if line.startswith("# ")), "")
+    title = title.replace(order.stem, "").strip(" ：:-—")
+    try:
+        result = tool("dispatch_check", "--order", order, *(["--dup", title, "--resume", director / "RESUME_STATE.md", "--repo", repo] if title else []),
+                      "--config", director / "director_work.json")
+    except subprocess.TimeoutExpired:
+        return "DISPATCH_CHECK: NOT_CHECKED 檢查沒回應（電腦太忙）；有沒有重複派工沒查到，請再跑一次 dispatch"
+    said = result.stdout.strip()
+    if result.returncode == 1:
+        raise Refused(f"派工檢查：{said[-1200:]}")
+    if result.returncode != 0:
+        return f"DISPATCH_CHECK: NOT_CHECKED 有沒有重複派工沒查成：{(said or result.stderr.strip())[-600:]}"
+    return said if title else said + "\nDUP_CHECK: NOT_CHECKED 工單第一行標題沒有寫是什麼工作，沒辦法比對有沒有重複"
 
 
 def quota(work, director, args):
@@ -233,6 +253,9 @@ def quota(work, director, args):
     payload = json.dumps(snapshot)
     if args.write or args.wake:
         print(require(tool("usage_line", "record", "--config", config, input_text=payload), "額度紀錄"))
+    failed = resume_failure(director)  # KI-405: without hooks this is where a new conversation hears of it
+    if failed:
+        print("CDX_RESUME: FAILED " + failed)
     result = tool("usage_line", "check", "--stdin", "--config", config, input_text=payload)
     if result.returncode not in (0, 1):
         raise Refused("額度檢查未完成")
@@ -255,10 +278,6 @@ def quota(work, director, args):
 RESUME_TEXT = "繼續：先讀 DIRECTOR/INDEX.md 和 DIRECTOR/RESUME_STATE.md，照紀錄接著做還沒完成的工作。"
 WAKE_TIME = re.compile(r"^\s*(?:[-*]\s+)?WAKE_AT:\s*(\S+)", re.M)
 DETACHED = 0x00000008 | 0x00000200  # Windows DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-
-
-def resume_state(director):
-    return director / ".dw_state" / "codex-resume.json"
 
 
 def moment(text):
@@ -294,6 +313,8 @@ def schedule_resume(work, director, at, session=None, prompt=RESUME_TEXT, execut
     else:
         options["start_new_session"] = True
     with (state.parent / "codex-resume.log").open("ab") as log:
+        log.write(f"CDX_RESUME: SCHEDULED at={at}\n".encode())
+        log.flush()
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, **options)
     record = {"pid": process.pid, "at": at, "session": session or "--last", "scheduled": now_text()}
     base_common().write_bytes_atomic(state, json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"))
@@ -321,7 +342,7 @@ def run_resume(work, director, args):
     command = resume_command(args.codex, args.session, args.prompt)
     print(f"CDX_RESUME: RUN {now_text()} session={args.session or '--last'}", flush=True)
     result = subprocess.run(command, cwd=work, stdin=subprocess.DEVNULL)
-    print(f"CDX_RESUME: DONE exit={result.returncode}")
+    print(f"CDX_RESUME: DONE exit={result.returncode} pid={os.getpid()}")
     return 0 if result.returncode == 0 else 2
 
 

@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cdx_approval
 import cdx_consent
 from cdx_setup import doctor_command, hooks_enabled
-from cdx_lifecycle import (Delivery, hear, waiting_notices,
+from cdx_lifecycle import (UNSENT, Delivery, hear, resume_failure, resume_told, tell, waiting_notices,
                            CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
                            code_text, js_string, language, language_line, nested_tools, patch_targets, pre_tool,
                            record_rules, shell_commands, shell_view, stopping)
@@ -45,6 +45,7 @@ ACTION_OF = {"rm": "delete", "rmdir": "delete", "del": "delete", "remove-item": 
 QUIET_TOOLS = {"wait", "sleep", "send_message_to_user_async", "followup_task"}
 DISPATCH_TOOLS = {"Agent", "spawn_agent", "send_input", "send_message", "EnterWorktree", "create_worktree",
                   "write_stdin"}
+CONTEXT_EVENTS = {"PreToolUse", "PostToolUse", "SessionStart", "SubagentStart", "UserPromptSubmit"}  # additionalContext
 # MCP tools (mcp__server__tool) by the first word of the tool's name: reading verbs pass; sending, publishing,
 # deleting and paying need the user's words on record (KI-024, KI-372); anything else waits for the approved spec.
 MCP_READ = {"get", "list", "read", "search", "find", "query", "fetch", "describe", "show", "view", "lookup", "count",
@@ -334,7 +335,7 @@ def audit_denial(call, result, director):
         module.append_entry(audit_path(work, director), module.decision_entry(call, "deny", rules[-1] if rules
                                                                     else "CDX_CANNOT_CHECK", text))
     except Exception as error:  # noqa: BLE001 - the log is a record, never a reason to block or allow
-        print(f"cdxdw: 稽核紀錄沒有寫入（{type(error).__name__}: {str(error)[:200]}）；這次照樣擋下", file=sys.stderr)
+        tell(call, director, "audit", f"稽核紀錄沒有寫入（{type(error).__name__}: {str(error)[:200]}）；這次照樣擋下")
 
 
 PATCH_STATUS = re.compile(r"^\*\*\* (Add|Delete) File: (.+)$", re.M)
@@ -489,7 +490,7 @@ def operator_actions(words):
             found.add(ACTION_OF.get(rest[0], rest[0]))
     if rest[:1] == ["run"] and rest[1:2] and rest[1] in OPERATOR_WORDS:
         found.add(ACTION_OF.get(rest[1], rest[1]))
-    if head == "git" and base_guard() is not None:  # 5.2.0: as in the base, a branch or a worktree goes only on the user's words
+    if head == "git" and base_guard() is not None:  # 6.0.0: as in the base, a branch or a worktree goes only on the user's words
         sub, args = base_guard().git_split(words[1:])
         if (sub == "branch" and any(a == "--delete" or re.fullmatch(r"-[A-Za-z]*[dD][A-Za-z]*", a) for a in args)
                 or sub == "worktree" and args[:1] in (["remove"], ["prune"])):
@@ -558,8 +559,9 @@ def released(call, director, work, action):
         module.append_event(audit_path(work, director), "rule_override", "CDX_IRREVERSIBLE",
                             "released by the user's words on record (cdx_consent.py status)",
                             {"status": "released", "action": action[:500]}, call.get("session_id"))
-    except Exception:  # noqa: BLE001 - the log is a record, never a reason to block or allow
-        pass
+    except Exception as error:  # noqa: BLE001 - the log is a record, never a reason to block or allow
+        tell(call, director, "released", f"放行紀錄沒有寫入（{type(error).__name__}: {str(error)[:200]}）：{action[:200]}；"
+             "動作照使用者說過的話放行了，請把這件事記進 DIRECTOR_LOG.md")
 
 
 def recording(call, director, command, words):
@@ -652,14 +654,55 @@ def unlisted(call, director):
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8", newline="\n") as handle:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
-    except OSError:
-        pass
+    except OSError as error:
+        tell(call, director, "unlisted", f"不認得的工具 {row['tool']} 照跑了，但沒有記進待查清單（{type(error).__name__}）；請記進 DIRECTOR_LOG.md")
     return {}
+
+
+def paused(call, director, work):
+    """KI-409: the denial while the project is paused, or None. The flag, what goes on during a pause and the words are the
+    ones of the base (pause_ctl.py, its hook_guard.pause_verdict); this only puts a Codex call in the form they read: one
+    Edit per patched file, one shell call per command. Reading goes on, the shell included (Codex has no Read tool)."""
+    switch = base_module("pause_ctl")
+    flag = switch.flag_paths(argparse.Namespace(flag=None, director=director))[0]
+    if not flag.exists():
+        return None
+    name = call.get("tool_name")
+    if name in READ_TOOLS or name in QUIET_TOOLS - {"followup_task"} or session_profile(call, director) == "director":
+        return None  # a session the project names as its director is not held, as in the base
+    guard = switch.hook_guard()
+    rules = switch.shared_rules(guard)
+    profile = "director" if may_lift(call, director) else "worker"  # the base list of the director holds `pause_ctl.py off`
+    readable = name not in CODE_TOOLS or (
+        nested_tools(call) and not nested_tools(call) - {"exec_command", "apply_patch"} - READ_TOOLS and shell_commands(call) is not None)
+
+    def goes_on(step):
+        data = step.get("tool_input")
+        return guard.pause_verdict(step, rules, profile) or readonly(command_words(data.get("command") if isinstance(data, dict) else None))
+
+    if readable and all(goes_on(step) for step in rules_file_probes(call, work) or [call]):
+        return None
+    said, _, way = guard.pause_message(switch.read_flag(flag), rules).rpartition(" Allowed: ")
+    lift = f'python -I -X utf8 "{(TOOLS / "pause_ctl.py").as_posix()}" off --director "{Path(director).as_posix()}"'
+    return denial(said, "PAUSE", f"{way}；使用者說可以繼續之後，由主對話跑 {lift}（使用者不用自己打）")
+
+
+def may_lift(call, director):
+    """The main conversation of a project that names no director session; a worker or a subagent waits."""
+    try:
+        roles = base_module("_runtime").load_runtime(director / "director_work.json")[0]["roles"]
+    except (ValueError, KeyError, TypeError):
+        return False
+    return not (call.get("agent_id") or roles.get("director_sessions") or os.environ.get("DW_SESSION_ROLE")
+                or cdx_consent.main_thread(cdx_consent.transcript(call)) is False)
 
 
 def check_tool(call, director, work):
     name = call.get("tool_name")
     data = call.get("tool_input")
+    held = paused(call, director, work)
+    if held:
+        return held
     if name in READ_TOOLS or name in QUIET_TOOLS:
         return {}
     if isinstance(name, str) and name.startswith("mcp__"):
@@ -715,7 +758,7 @@ def respond(call, director):
         result = base_denial(blocked) if blocked else check_tool(call, director, work)
         # 5.0.0 C4S (KI-260): rule_hints reminders, H-182 for spawn_agent included (VARIANT.json agent_tools), come in
         # `note` from the base hook_guard: they are handed on whatever this hook decides.
-        # 5.2.0 (KI-359): as additionalContext, which the Codex hooks page calls model-visible context. It was a
+        # 6.0.0 (KI-359): as additionalContext, which the Codex hooks page calls model-visible context. It was a
         # systemMessage until +cdx.19: that is a warning in the UI, so the agent never got it.
         if note:
             result.setdefault("hookSpecificOutput", {"hookEventName": event})["additionalContext"] = note
@@ -724,7 +767,7 @@ def respond(call, director):
         try:
             rule_edits(call, director, work)
         except Exception as error:  # noqa: BLE001 - a record that cannot be written is a warning, never a stop
-            print(f"cdxdw: 規則檔改動紀錄沒有寫入（{type(error).__name__}: {str(error)[:200]}）", file=sys.stderr)
+            tell(call, director, "rules", f"規則檔改動紀錄沒有寫入（{type(error).__name__}: {str(error)[:200]}）；請記進 DIRECTOR_LOG.md")
         return {}
     if event == "Stop":
         blocked, note = stopping(call, director)
@@ -736,18 +779,27 @@ def respond(call, director):
         try:
             cdx_approval.record(call, director)  # KI-023 / KI-024: the user's own words, for approval and consent
         except OSError as error:
-            print(f"cdxdw: 對話紀錄沒有寫入（{type(error).__name__}）", file=sys.stderr)
+            tell(call, director, "said", f"對話紀錄沒有寫入（{type(error).__name__}）；核准規格時可能對不到使用者這一則")
         hear(call, director, skip=call.get("prompt"))  # KI-375, with the real rollout: the base step below gets a short copy
         note = language(call, director, "prompt")
+        before, _, last = note.rpartition("\n")
+        note = before if last in before.splitlines() else note  # the same reminder waited from the stop before
         return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}} if note else {}
     if event in ("SessionStart", "SubagentStart") and call.get("session_id"):
         if event == "SessionStart" or call.get("agent_id"):
             record_rules(director, call["session_id"], call.get("agent_id"))
     message = (f"{language_line(director)}\n讀 {director.parent / 'AGENTS.md'} 和 {director / 'INDEX.md'}。"
                "照專案語言續接。不要重問已確認的需求。")
-    if event == "PostCompact":
-        return {"systemMessage": message}
+    if event == "PostCompact":  # KI-405: SessionStart (source compact) gives the model this text; here only the UI showed it
+        return {}
     if event == "SessionStart":  # KI-359: a new conversation gets the reminders that wait for it (main() marks them given)
+        failed = resume_failure(director)
+        if failed:
+            tell(call, director, "resume", failed)
+            try:
+                resume_told(director)
+            except (OSError, ValueError):
+                pass  # it is told again next time
         message = "\n".join([message, *(text for _, text in waiting_notices(call, director))])
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
 
@@ -812,17 +864,26 @@ def main():
         delivery = Delivery(data, args.director)
         result = respond(data, args.director.resolve(strict=True))
     except Exception as error:  # noqa: BLE001 - a hook that dies lets the call through (Codex fails open)
-        # 5.2.0: a busy PC is no verdict on the call. GitSilent: the base's own `git gave no answer`
+        # 6.0.0: a busy PC is no verdict on the call. GitSilent: the base's own `git gave no answer`
         if isinstance(error, subprocess.TimeoutExpired) or type(error).__name__ == "GitSilent":
             error = "檢查沒回應（電腦太忙），還不知道能不能做，不是不准：請再跑一次同一個動作"
         result = denial(str(error)) if event == "PreToolUse" else {"systemMessage": f"cdxdw: {error}"}
+        if event != "PreToolUse":  # KI-405: the user sees that; the model hears it at its next step
+            tell(data, args.director, "error", f"{event} 的檢查沒有做完：{error}")
     if event == "PreToolUse":
         audit_denial(data, result, args.director)  # KI-198: the answer is already fixed; the record never changes it
     if delivery is not None:
         delivery.take_back()
+    if UNSENT and event in CONTEXT_EVENTS:  # the box did not take it: said here
+        output = result.setdefault("hookSpecificOutput", {"hookEventName": event})
+        output["additionalContext"] = "\n".join(filter(None, (output.get("additionalContext"), *UNSENT)))
+        UNSENT.clear()
     print(json.dumps(result, ensure_ascii=False), flush=True)
     if delivery is not None:
         delivery.sent(result)
+    for text in UNSENT:  # no box and no text the model reads in this event: stderr is what is left
+        print(text, file=sys.stderr)
+    UNSENT.clear()
     return 0
 
 

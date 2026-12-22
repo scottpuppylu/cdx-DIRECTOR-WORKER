@@ -56,7 +56,7 @@
       "added": "5.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "5.2.0: with no record of the user's agreement push, tag, MCP send and purchase stop whatever the chat says, and the text gives the command that records it; no word lists in the adapter; commit and read-only git pass; base D01 for force push"
+      "expect": "6.0.0: with no record of the user's agreement push, tag, MCP send and purchase stop whatever the chat says, and the text gives the command that records it; no word lists in the adapter; commit and read-only git pass; base D01 for force push"
     },
     {
       "name": "test_ki_025_auto_resume",
@@ -136,7 +136,7 @@
       "added": "5.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "writing, moving or deleting AGENTS.md / AGENTS.override.md at any depth or in the Codex home (write tool, patch, code tool patch, shell >, mv, rm, sed -i, Set-Content, Remove-Item) is CDX_AGENTS_MD with G40's strength from guard_rules.json: worker deny even with the user's words; director allowed only with the user's words on record for that file (cdx_consent.py, 5.2.0); G40 director deny in guard_rules.json closes that; reading, grep, git diff and other files pass; the installer still writes its AGENTS.md block"
+      "expect": "writing, moving or deleting AGENTS.md / AGENTS.override.md at any depth or in the Codex home (write tool, patch, code tool patch, shell >, mv, rm, sed -i, Set-Content, Remove-Item) is CDX_AGENTS_MD with G40's strength from guard_rules.json: worker deny even with the user's words; director allowed only with the user's words on record for that file (cdx_consent.py, 6.0.0); G40 director deny in guard_rules.json closes that; reading, grep, git diff and other files pass; the installer still writes its AGENTS.md block"
     },
     {
       "name": "test_ki_218_fallback_rules_files_from_config_toml",
@@ -256,23 +256,23 @@
     {
       "name": "test_ki_372_a_branch_or_a_worktree_goes_only_on_the_users_words",
       "ki": "KI-372",
-      "added": "5.2.0",
+      "added": "6.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "on Codex git branch -d / -D / --delete and git worktree remove / prune stop without a record of the user's words, and go on with one for that branch; listing, making and renaming a branch and listing worktrees pass"
     },
     {
-      "name": "test_ki_372_a_worktree_of_its_own_that_is_finished_goes_without_a_question",
+      "name": "test_ki_372_a_worktree_of_its_own_waits_for_the_user_too",
       "ki": "KI-372",
-      "added": "5.2.0",
+      "added": "6.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "on Codex git worktree remove passes for a worktree this conversation opened, merged and with nothing to lose; one opened by somebody else, not merged, without a commit of its own, with an uncommitted file or with ignored local data waits for the user's words, and a git that does not answer says run it again"
+      "expect": "git worktree remove of a worktree this conversation opened and finished is denied until the user answered; with his answer on record it runs (audit item 22)"
     },
     {
       "name": "test_ki_372_the_conversation_is_found_without_being_named",
       "ki": "KI-372",
-      "added": "5.2.0",
+      "added": "6.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "cdx_consent.py without --session finds the conversation of this folder; another folder's and a subagent's are left out; with two in use it asks which one"
@@ -280,7 +280,7 @@
     {
       "name": "test_ki_372_consent_is_a_record_of_the_users_message",
       "ki": "KI-372",
-      "added": "5.2.0",
+      "added": "6.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "KI-372 on Codex: a push the user agreed to (grant on his message), a commit and a read-only query pass; no record, a record for another target / folder / content, a later message not read yet, a yes taken back, a yes passed on by another agent (no client_id), a delete that is not named and a worker recording it are stopped; an MCP send is good for one time"
@@ -288,15 +288,87 @@
     {
       "name": "test_ki_359_reminders_reach_the_model_and_count_when_sent",
       "ki": "KI-359",
-      "added": "5.2.0",
+      "added": "6.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "KI-359 on Codex: a waiting reminder comes out of the installed hook as hookSpecificOutput.additionalContext (PreToolUse, also with a deny, and SessionStart) and is marked given only after the hook's answer was written; a hook that ended before leaves it waiting"
     },
     {
+      "name": "test_ki_409_before_the_brief_only_the_records_and_the_stop_run",
+      "ki": "KI-409",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "before the brief is approved request_ledger.py check / seen / init and pause_ctl.py on / status run, pause_ctl.py off is denied as in 5.1.0; after the approval off runs"
+    },
+    {
+      "name": "test_the_cloud_check_of_a_release_needs_the_tag_of_the_base",
+      "ki": "KI-407",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the frozen-base step of codex-adapter.yml: with no base tag a branch in development passes with a notice, a tag, main or a release run fails as in 5.1.0; a tag on another commit fails everywhere"
+    },
+    {
+      "name": "test_ki_409_a_pause_stops_every_write_until_it_is_lifted",
+      "ki": "KI-409",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "after a real pause_ctl.py on, the hook line that install wrote stops a write, a run, an agent and an unknown tool with [PAUSE]; reading, git commit and the progress file go on; the main conversation lifts it, a subagent or a worker does not; after off the write runs; the adapter never writes the flag's name"
+    },
+    {
+      "name": "test_ki_405_no_reminder_ends_where_the_model_cannot_see_it",
+      "ki": "KI-405",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "an error in an event other than PreToolUse, a log or record that was not written and the language reminder of a stop reach the model through additionalContext, once; a reminder box that does not work is told in the answer itself"
+    },
+    {
+      "name": "test_ki_405_the_stops_that_became_reminders_reach_the_model",
+      "ki": "KI-405",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the seven stops 5.1.0 blocked and 6.0.0 reminds of (tools/KEPT.json, not_proven): the installed Stop hook gets each message and the next PreToolUse or SessionStart answer of the same thread carries the reminder in additionalContext, once, and no other thread gets it"
+    },
+    {
+      "name": "test_ki_405_a_resume_that_failed_is_told_at_the_next_start",
+      "ki": "KI-405",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a background resume that failed or whose waiter is gone is told once at the next SessionStart with the last line of its log; one that worked, runs or waits is not"
+    },
+    {
+      "name": "test_ki_405_a_dispatch_looks_for_the_same_work_first",
+      "ki": "KI-405",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "cdxdw dispatch prints the reminders of the base dispatch_check.py (same work going on, what exists already) and still goes out; a look that could not be made is NOT_CHECKED; exit 1 of the base stops it"
+    },
+    {
+      "name": "test_ki_372_a_delete_stays_on_the_list_he_answered",
+      "ki": "KI-372",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "Owner decision 12-22: a delete goes only when each item stands in the agent's question (or in the user's own words), the user answered after it, and what he said later was read; refused: an answer before the question, one more than the list, a pattern that matches a new file, a later no"
+    },
+    {
+      "name": "test_ki_372_no_line_of_a_rules_file_lets_a_delete_through",
+      "ki": "KI-372",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a line of AGENTS.md is no way past the question before a delete: naming any line lets neither the director nor a worker delete evidence/a.txt (audit item 23; the way out waits for the one judge of project rules in the base)"
+    },
+    {
       "name": "test_ki_375_what_the_user_said_is_read_from_the_rollout",
       "ki": "KI-375",
-      "added": "5.2.0",
+      "added": "6.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "KI-375 on Codex: after a Stop the next PreToolUse names what the user said since REQUESTS.md was written, read from the rollout itself; the command it gives is let through and ends it; a message without client_id is not taken as his"

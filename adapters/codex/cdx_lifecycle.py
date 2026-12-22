@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import shlex
 import tempfile
-from time import monotonic
+from time import localtime, monotonic, strftime
 
 from cdx_setup import director_config, language_settings
 from runtime import Refused, base_module, require, tool
@@ -169,7 +169,7 @@ def pre_tool(call, director):
     return "", "\n".join(notes)
 
 
-# 5.2.0 (KI-359, KI-375): the box of reminders (tools/notices.py) and what the user said since the request table was kept
+# 6.0.0 (KI-359, KI-375): the box of reminders (tools/notices.py) and what the user said since the request table was kept
 # (tools/heard.py). A base step that prints a reminder marks it as given at once; it printed it to this adapter, not to the
 # agent. Delivery puts that mark back until the hook's own answer with the text in it is written.
 
@@ -180,13 +180,49 @@ def box_of(call, director):
     return base_module("notices"), Path(director) / ".dw_state", call["session_id"]
 
 
+# KI-405: what this hook could not do or look at is told to the model. A Stop, PostCompact or any later step has no text it
+# reads, so it goes into the box; a box that does not work is told in this very answer (main() adds UNSENT to it).
+UNSENT = []
+
+
+def keep(call, director, source, text):
+    """TEXT as the open reminder of SOURCE in this conversation ("" takes it away); False when the box did not take it."""
+    if not Path(director).is_dir():
+        return False
+    found, text = box_of(call, director), str(text or "").strip()
+    if not found:
+        return False
+    notices, state, session = found
+    source, text = f"{source}:{session}", text[:notices.MOST]
+    notices.post(state, source, text, None, session)
+    return (notices.read_box(state).get(source) or {}).get("text", "") == text
+
+
+def tell(call, director, source, text):
+    """Something went wrong in this hook: the model hears it at the next step, or now when the box does not work."""
+    text = f"cdxdw {strftime('%H:%M:%S', localtime())}：{text}"
+    try:
+        kept = keep(call, director, f"cdx-{source}", text)
+    except Exception:  # noqa: BLE001 - a reminder never costs the hook its job
+        kept = False
+    if not kept and text not in UNSENT:
+        UNSENT.append(text)
+
+
+def box_failed(what, error):
+    text = f"cdxdw：提醒信箱{what}（{type(error).__name__}: {str(error)[:120]}），這次的提醒可能沒有給全；請看 DIRECTOR/.dw_state/notices.json"
+    if text not in UNSENT:
+        UNSENT.append(text)
+
+
 def waiting_notices(call, director):
     found = box_of(call, director)
     if not found:
         return []
     try:
         return found[0].waiting(found[1], found[2])
-    except Exception:  # noqa: BLE001 - a reminder never costs the hook its job
+    except Exception as error:  # noqa: BLE001 - a reminder never costs the hook its job
+        box_failed("讀不到", error)
         return []
 
 
@@ -205,7 +241,8 @@ class Delivery:
         try:
             return {source: row["text"] for source, row in notices.read_box(state).items()
                     if session in (row.get("given") or []) and isinstance(row.get("text"), str)}
-        except Exception:  # noqa: BLE001 - see waiting_notices
+        except Exception as error:  # noqa: BLE001 - see waiting_notices
+            box_failed("讀不到", error)
             return {}
 
     def take_back(self):
@@ -221,8 +258,8 @@ class Delivery:
             for source in fresh:
                 rows[source]["given"] = [each for each in rows[source]["given"] if each != session]
             notices.write_box(state, rows)
-        except Exception:  # noqa: BLE001 - see waiting_notices
-            pass
+        except Exception as error:  # noqa: BLE001 - see waiting_notices
+            box_failed("寫不進去", error)
 
     def sent(self, result):
         """After the answer is out: mark the reminders whose text stands in what the agent gets."""
@@ -237,8 +274,8 @@ class Delivery:
                     and row.get("text") and row["text"] in text]
             if done:
                 notices.given(state, session, done)
-        except Exception:  # noqa: BLE001 - see waiting_notices
-            pass
+        except Exception as error:  # noqa: BLE001 - the answer is out already; the reminder is not marked, so it comes again
+            box_failed("寫不進去", error)
 
 
 def listener():
@@ -277,8 +314,9 @@ def on_copy(name, args, call, copy, director):
                 if before is not None:
                     state["sessions"][session] = before
                 module.save_state(director, state)
-        except Exception:  # noqa: BLE001 - see waiting_notices
-            pass
+        except Exception as error:  # noqa: BLE001 - see waiting_notices
+            tell(call, director, "heard", f"使用者說過的話讀到哪裡沒有記好（{type(error).__name__}: {str(error)[:120]}），"
+                 "請自己看一次使用者最近說的話有沒有漏")
 
 
 def codex_transcript(path):
@@ -406,7 +444,45 @@ def stopping(call, director):
     if result.get("decision") == "block":
         blocked = "\n".join(filter(None, (blocked, result["reason"])))
     reminder = "\n".join(filter(None, (note, result.get("systemMessage"))))
+    # KI-405: the user sees this, the model does not (Codex: a systemMessage is a UI warning). All of it waits for the next
+    # step, in the place where the base keeps its own part of it (stop_gate.keep_for_agent).
+    if reminder and not keep(call, director, "stop", "上一次停下時的提醒（使用者看得到，你當時收不到）：\n" + reminder):
+        if not call.get("agent_id") and call.get("session_id"):
+            UNSENT.append("cdxdw：停下時的提醒沒有存進提醒信箱")
     return blocked, reminder
+
+
+def resume_state(director):
+    return director / ".dw_state" / "codex-resume.json"
+
+
+def resume_failure(director):
+    """KI-405: what to say about the last background `codex exec resume` (cdxdw quota --resume), "" when it worked, still
+    runs or waits, or was told. Facts only: is the waiter there, and did it write that it ended well."""
+    state = resume_state(director)
+    if not state.is_file():
+        return ""
+    try:
+        record = json.loads(state.read_text(encoding="utf-8"))
+        pid = record["pid"]
+        if record.get("told") or base_module("wait_for").alive(pid):
+            return ""
+        with state.with_name("codex-resume.log").open("rb") as log:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - 65536))
+            lines = [line.strip() for line in log.read().decode("utf-8", errors="replace").splitlines() if line.strip()]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return f"自動續接有沒有成功沒查成（{type(error).__name__}）：請看 {state}"
+    if f"CDX_RESUME: DONE exit=0 pid={pid}" in lines:
+        return ""
+    last = lines[-1][:300] if lines else "（沒有任何輸出）"
+    return (f"上次排的自動續接（{record.get('at')}）沒有完成，最後一行是：{last}。先看 RESUME_STATE.md 有沒有沒做完的事；"
+            "還需要自動續接就重跑 quota --wake --resume")
+
+
+def resume_told(director):
+    state = resume_state(director)
+    record = json.loads(state.read_text(encoding="utf-8"))
+    base_module("_common").write_bytes_atomic(state, json.dumps(dict(record, told=True), ensure_ascii=False, indent=2).encode("utf-8"))
 
 
 def language_line(director):

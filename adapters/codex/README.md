@@ -22,19 +22,20 @@ python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT onboard --execute
 
 `VARIANT.json` 集中登記預設強度 `standard` 和規則來源 `AGENTS.md`。既有專案明寫的強度沿用。Hook 會呼叫基板 `hook_guard.py`，安裝時不要加 `--skip-optional`。既有工具由基板安裝器備份後再換版。
 
-**使用者的要求有沒有進成品（5.2.0，KI-347、KI-374、KI-375）** 安裝會建 `DIRECTOR/REQUESTS.md`（已有的不動）。總監，不是使用者，做兩件事：把還沒做完的要求一個一列記進去；看一次專案的功能開關寫在哪裡，在程式碼或啟動檔裡的填進 `director_work.json` 的 `requests.switch_patterns`，真的沒有就填 `[]`。之後使用者又說的話，Hook 直接從這個對話的 rollout 讀，下一輪開頭列一次給總監；都看過、沒有新要求就跑它印的 `request_ledger.py seen` 那行。
+**使用者的要求有沒有進成品（6.0.0，KI-347、KI-374、KI-375）** 安裝會建 `DIRECTOR/REQUESTS.md`（已有的不動）。總監，不是使用者，做兩件事：把還沒做完的要求一個一列記進去；看一次專案的功能開關寫在哪裡，在程式碼或啟動檔裡的填進 `director_work.json` 的 `requests.switch_patterns`，真的沒有就填 `[]`。之後使用者又說的話，Hook 直接從這個對話的 rollout 讀，下一輪開頭列一次給總監；都看過、沒有新要求就跑它印的 `request_ledger.py seen` 那行。
 
 ## 4.0 專案轉接
 
-- **P-LANG、P-PLAIN**。專案 `Stop` 接 `lang_check.py --hook stop`。預設使用基板 `po_error`，同一輪先擋一次，接著只提醒。 `UserPromptSubmit` 把宿主的上一則回覆轉成基板能讀的格式，接 `--hook prompt`，只提醒。派工輸出的第一行是 `LANG:`，整段帶給子代理或新對話；`SessionStart`、`SubagentStart` 和 `PostCompact` 也帶語言行。工具路徑用 `lang_check.py --po --config DIRECTOR/director_work.json <回報檔>`，白話用 `--plain`。
+- **P-LANG、P-PLAIN**。專案 `Stop` 接 `lang_check.py --hook stop`。預設使用基板 `po_error`，同一輪先擋一次，接著只提醒。 `UserPromptSubmit` 把宿主的上一則回覆轉成基板能讀的格式，接 `--hook prompt`，只提醒。派工輸出的第一行是 `LANG:`，整段帶給子代理或新對話；`SessionStart`（含壓縮後）和 `SubagentStart` 也帶語言行。工具路徑用 `lang_check.py --po --config DIRECTOR/director_work.json <回報檔>`，白話用 `--plain`。
 - **R-13、N3**。 `quota` 從 App Server 的 `account/rateLimits/read` 讀 `codex` 額度桶，或相容欄位 `rateLimits`。按 `primary/secondary.windowDurationMins` 的 300 或 10080 分成 5 小時與週，`resetsAt` 是 Unix 秒。這是已登入 ChatGPT 的 Codex 額度，API key 模式不當成有同樣視窗。新對話開工與每次醒來用 `quota --write` 重讀。 `PreToolUse` 用基板 `usage_line.py`，80% 提醒，85% 擋設定中的新重工作。缺欄位只報 UNKNOWN。 [Codex App Server](https://learn.chatgpt.com/docs/app-server)
 - **N10、N11**。共通規則只放 Codex 原生的 `AGENTS.md`。Codex 提供開始事件，沒有可核對到特定規則檔已載入的事件。開始事件只用 `doctor --rules-load-record` 記 session／子代理識別，不能充當已讀。每個工作線實讀 AGENTS.md 後，由該工作線自己執行 `rules-loaded --session ID [--agent ID]`，再用 `doctor.py --rules-load --config DIRECTOR/director_work.json` 查漏。未取得的子代理 ID 不捏造。
 - **KI-161 規則檔改動紀錄**。Codex 也有 `PostToolUse`，安裝時只接會寫檔的工具（`apply_patch`、`Edit`、`Write`、`exec`、`js`）。補丁（含 `exec` 程式碼裡的補丁）改到 `AGENTS.md`、`AGENTS.override.md` 或 config.toml `project_doc_fallback_filenames` 列的檔名時，Hook 用基板 `rule_change.user_rule_edit` 和 `audit_log` 在稽核鏈加一行 `kind=rule_change`（檔名、輸入雜湊，不留內容；新增記 added、刪除記 removed）。讀檔、指令、其他檔案、失敗的補丁不記（和基板一樣，指令不記）；用指令寫規則檔先過 `PreToolUse` 的 `CDX_AGENTS_MD`。
 - **KI-190 額度花在哪**。基板 `quota_report.py --transcript ~/.codex/sessions --reader adapters/codex/cdx_usage.py` 讀 Codex 回合紀錄：每個 `token_usage_record` 算一次呼叫，快取 token 從輸入扣出來，子代理的對話算子代理。
 - **DW6、N7**。總監使用 Codex 唯讀權限（CLI 可用 `--sandbox read-only`），並以 `DW_SESSION_ROLE=director` 或 `runtime.roles.director_sessions`（總監把自己的 session 寫入）辨識。 `PreToolUse` 接基板 `hook_guard.py --hook pre-tool`，攔 D01–D06 與總監寫入。安裝加上 Codex 使用者設定的路徑規則。 `apply_patch` 沒有路徑欄位，所以 Hook 會拆出補丁裡每個檔案（`Add`／`Update`／`Delete File` 和 `Move to`），各自帶 `path` 交給 `hook_guard`，任一個被擋就整筆擋。總監只能寫 `runtime.roles.director_may_write` 列出的路徑，產品檔照擋。相對路徑以 Hook 輸入的 `cwd` 解析，沒有 `cwd` 才用專案根目錄。工具路徑用 `check-tool` 吃同款 JSON、拒絕時 exit 2。交付再用基板 `gate_check --final` 驗證獨立審查。原生 Hook 不能代替唯讀沙箱。
+- **暫停（KI-409，6.0.0）**。`pause_ctl.py on --director DIRECTOR --reason 原因` 之後，`PreToolUse` 擋下新的寫入、執行和派代理；讀檔、查詢、`git add`／`git commit`、寫 `RESUME_STATE.md`、`TASK_REPORT*.md` 照常。放行範圍和訊息都用基板 `pause_ctl.py`／`hook_guard.py` 那一份。使用者說可以繼續後，主對話自己跑 `pause_ctl.py off`（初衷卡核准前不行）；子代理和工作線不能解除。`runtime.roles.director_sessions` 列名的總監對話不受暫停限制（和基板一樣）。已經在跑的程序不會停，要另外用 `pause_ctl.py stop`。Hook 關閉時不會自動擋，只有 `check-tool` 會回答。
 - **N1、N18**。Codex 事件沒有安全的整樹停止介面。只登記自己的子程序，使用基板 `pause_ctl.py stop --root PID`，重啟使用 `pause_ctl.py restart` 並查正在執行的工作和輸入狀態；讀不到 Desktop 真實輸入狀態時，總監在對話裡請使用者回一句確認。效能測試用 `dwlock.py run --class PERF`，功能測試用 FUNC，可依基板上限並行。
-- **N2、N13、N16、N17**。 `Stop` 接基板 `stop_gate.py`，仍有可做項目或缺下次喚醒的回報擋一次，重新觸發時提醒；說做完卻沒附輸出只提醒（5.2.0，KI-372；交件時 `gate_check.py --final` 照樣擋）。沒有 Hook 時用 `check-stop`，stdin 含 session_id 和 last_assistant_message，拒絕時 exit 2。 `quota --wake` 讀新快照，讓基板寫下一次查核時間。讀不到或時間已過就記 `RESET_AT: UNKNOWN` 並在 30 分鐘後輪詢。Desktop 支援同一聊天的排程任務，但獨立 Hook 沒有能替目前聊天設定一次性排程的介面。經授權，總監自己在 Desktop 內排程續接；排不了才在對話裡請使用者回一句（例如「繼續」）。CLI 用 `quota --wake --resume`：讀到下次重置時間後，起一個脫離目前程序的等待程序，時間到在本專案跑 `codex exec resume --last`（或 `--session` 指定的對話）接著做，印 `CDX_RESUME: SCHEDULED`；新排程取代舊的，使用者不用自己打續接命令。每次續接都重讀並重排。檔案中的 `WAKE_AT` 是查核計畫。 [Desktop 排程文件](https://learn.chatgpt.com/docs/automations)
-- **提醒送到模型（KI-359）**。依 [Codex Hooks](https://learn.chatgpt.com/docs/hooks)，`systemMessage` 只是介面上的警告，`additionalContext` 才是模型看得到的內容。`PreToolUse` 的提醒改走 `additionalContext`；Hook 真的把回答寫出去之後，才把提醒記成「已送達」。`Stop` 的提醒先放著，下一次叫用工具、使用者送出訊息或開始對話時送達。
+- **N2、N13、N16、N17**。 `Stop` 接基板 `stop_gate.py`，仍有可做項目或缺下次喚醒的回報擋一次，重新觸發時提醒；說做完卻沒附輸出只提醒（6.0.0，KI-372；交件時 `gate_check.py --final` 照樣擋）。沒有 Hook 時用 `check-stop`，stdin 含 session_id 和 last_assistant_message，拒絕時 exit 2。 `quota --wake` 讀新快照，讓基板寫下一次查核時間。讀不到或時間已過就記 `RESET_AT: UNKNOWN` 並在 30 分鐘後輪詢。Desktop 支援同一聊天的排程任務，但獨立 Hook 沒有能替目前聊天設定一次性排程的介面。經授權，總監自己在 Desktop 內排程續接；排不了才在對話裡請使用者回一句（例如「繼續」）。CLI 用 `quota --wake --resume`：讀到下次重置時間後，起一個脫離目前程序的等待程序，時間到在本專案跑 `codex exec resume --last`（或 `--session` 指定的對話）接著做，印 `CDX_RESUME: SCHEDULED`；新排程取代舊的，使用者不用自己打續接命令。每次續接都重讀並重排。檔案中的 `WAKE_AT` 是查核計畫。 [Desktop 排程文件](https://learn.chatgpt.com/docs/automations)
+- **提醒送到模型（KI-359）**。依 [Codex Hooks](https://learn.chatgpt.com/docs/hooks)，`systemMessage` 只是介面上的警告，`additionalContext` 才是模型看得到的內容。`PreToolUse` 的提醒改走 `additionalContext`；Hook 真的把回答寫出去之後，才把提醒記成「已送達」。`Stop` 的提醒（含語言提醒）先放著，下一次叫用工具、使用者送出訊息或開始對話時送達。Hook 自己出錯、紀錄寫不進去、不認得的工具沒記到，也走同一條路；提醒信箱壞掉時直接寫在當次回答裡（6.0.0，KI-405）。背景的自動續接沒有完成時，下一個新對話開始會講一次。`dispatch` 會先跑基板 `dispatch_check.py`，把可能重複的派工和工單沒寫現成方案印給代理看；沒查成就寫 `NOT_CHECKED`。
 - **N13 和 Codex 回合紀錄**。Codex 的回合紀錄（rollout JSONL）和 Claude Code 的格式不同，`Stop` Hook 先轉換再交給 `stop_gate`。這一輪從 `task_started` 起算，Hook 有帶 `turn_id` 就找同一輪的。只有工具真正的輸出算成看過的輸出：`function_call_output`、`custom_tool_call_output`、指令執行結果、MCP 結果、改檔輸出。助理自己寫的文字和程式碼區塊、推理、工具呼叫的參數都不算。轉換依本機 `~/.codex/sessions/` rollout 檔的欄位結構實作，最多讀最後 8 MiB。真實會話的 `Stop` Hook 會不會帶 `transcript_path`，留待交接實測確認。沒帶路徑時，`stop_gate` 退回自己的做法：最近 `output_fresh_s` 秒內寫過的檔案算輸出，任何 ``` 區塊也算。要完整檢查，就改用 `check-stop`，在 stdin 帶上 `transcript_path`（該會話 rollout 檔的路徑）。
 
 ## 新增
@@ -56,15 +57,15 @@ R6 核准前可讀與研究，可經明確路徑在 `DIRECTOR/` 寫需求與進�
 
 Hook 的 `timeout` 是 40 秒，大於內部逾時的最壞加總（`PreToolUse` 24 秒：補丁各路徑的 `hook_guard` 合計最多 10 秒，`Stop` 14 秒），所以宿主不會在檢查做完前因逾時放行。讀取類工具（`Read`、`Glob`、`Grep`、`WebSearch`、`WebFetch`、`web_search`、`view_image`、`update_plan`、`request_user_input`）照跑基板 `hook_guard`，不查用量線和規格關卡。`exec`／`js` 的 JavaScript 會呼叫內層工具：每個寫死的命令當殼層命令查，內含的補丁照路徑查，只讀的照跑，其他等核准。殼層命令是清單（例如 `["bash","-lc","..."]`）時看真正跑的那段。MCP 工具（`mcp__...`）看名稱的動詞：list、read、search 之類照跑；write、update 之類核准前等規格；send、push、delete、buy 之類收不回來，照下一段要有使用者的話可以對。開代理或送話給代理的工具（`spawn_agent`、`send_input` 等）核准前等規格。Hook 不認得的工具名照跑，記進 `DIRECTOR/.dw_state/codex-unlisted.jsonl`（`ALLOW_UNLISTED`）給總監查，不擋。
 
-發布、管理類命令只看命令本身：程式名、git 子命令、`npm run` 之類跑的腳本名和 `--force`／`--hard` 旗標，不看引號內文字，所以 `git commit -m "release notes"` 放行；`git push`、`git -C . tag v1`、`npm publish`、刪檔、刪分支、刪工作樹、`--force` 收不回來，要對得到使用者說過的話才放行（5.2.0，KI-372，見下一段）。複合命令（`;`、`&&`、`|`、重導向、換行）和含 `$` 的 PowerShell 一律拒絕，因為 Hook 無法可靠拆出每段真正執行的命令，寧可多擋。繞法：代理自己拆成單一命令分次執行，不叫使用者開終端機。
+發布、管理類命令只看命令本身：程式名、git 子命令、`npm run` 之類跑的腳本名和 `--force`／`--hard` 旗標，不看引號內文字，所以 `git commit -m "release notes"` 放行；`git push`、`git -C . tag v1`、`npm publish`、刪檔、刪分支、刪工作樹、`--force` 收不回來，要對得到使用者說過的話才放行（6.0.0，KI-372，見下一段）。複合命令（`;`、`&&`、`|`、重導向、換行）和含 `$` 的 PowerShell 一律拒絕，因為 Hook 無法可靠拆出每段真正執行的命令，寧可多擋。繞法：代理自己拆成單一命令分次執行，不叫使用者開終端機。
 
 **使用者的同意怎麼記** 程式不猜使用者那句話是什麼意思，也沒有「同意」「不要」的詞表。代理（總監）讀懂後，用 `cdx_consent.py` 記下「哪一則訊息同意哪一個動作」，Hook 只查事實：那則真的在 rollout 裡、是使用者送的、文字沒變、動作和資料夾一樣、之後沒有還沒讀的話。被擋時 Hook 會印出完整指令，由代理執行，使用者不用多做一步。
 
 | 動作 | `--` 後面寫什麼 | 涵蓋範圍 |
 |---|---|---|
 | `git push` | 原指令，照基板的寫法 | 那個遠端和分支，推的內容更新了照樣算 |
-| `git branch -d`／`-D`、`git worktree remove` | 原指令，照基板的寫法 | 那個分支或工作樹；主分支不能刪。工作樹是這個對話自己開的、已併入、沒有未提交的檔也沒有被 git 忽略的本機資料，就直接放行，不用紀錄 |
-| 標籤、部署、刪檔等單一命令 | 原指令，一字不差 | 那一個指令、那一個資料夾；刪除要在使用者看過或說過的話裡點名 |
+| `git branch -d`／`-D`、`git worktree remove` | 原指令，照基板的寫法 | 那個分支或工作樹；主分支不能刪。這個對話自己開的工作樹也一樣要先問 |
+| 標籤、部署、刪檔等單一命令 | 原指令，一字不差 | 那一個指令、那一個資料夾；刪除時要刪的每一項都要列在代理問使用者的那則訊息裡（或使用者自己點名），使用者在那之後回覆，多刪一個就停 |
 | MCP 的寄送、刪除、付款 | `tool 工具名 input:雜湊`（Hook 印） | 那一次的內容，用過一次就結束 |
 | 改 `AGENTS.md` 等規則檔 | `edit 檔案` | 那個檔案，只限總監的對話 |
 
