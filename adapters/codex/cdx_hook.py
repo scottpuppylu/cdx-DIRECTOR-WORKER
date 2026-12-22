@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cdx_approval
 import cdx_consent
 from cdx_setup import doctor_command, hooks_enabled
-from cdx_lifecycle import (CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
+from cdx_lifecycle import (Delivery, hear, waiting_notices,
+                           CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
                            code_text, js_string, language, language_line, nested_tools, patch_targets, pre_tool,
                            record_rules, shell_commands, shell_view, stopping)
 from runtime import TOOLS, Refused, base_module, checkout, contained, git, primary, specification
@@ -708,10 +709,11 @@ def respond(call, director):
         blocked, note = pre_tool(call, director)
         result = base_denial(blocked) if blocked else check_tool(call, director, work)
         # 5.0.0 C4S (KI-260): rule_hints reminders, H-182 for spawn_agent included (VARIANT.json agent_tools), come in
-        # `note` from the base hook_guard, which marks them shown once printed: they are handed on whatever this hook
-        # decides, so a reminder is never used up without reaching Codex.
+        # `note` from the base hook_guard: they are handed on whatever this hook decides.
+        # 5.2.0 (KI-359): as additionalContext, which the Codex hooks page calls model-visible context. It was a
+        # systemMessage until +cdx.19: that is a warning in the UI, so the agent never got it.
         if note:
-            result["systemMessage"] = note
+            result.setdefault("hookSpecificOutput", {"hookEventName": event})["additionalContext"] = note
         return result
     if event == "PostToolUse":  # 5.0.0 KI-161 ④: the tool already ran; the record never changes anything
         try:
@@ -730,6 +732,7 @@ def respond(call, director):
             cdx_approval.record(call, director)  # KI-023 / KI-024: the user's own words, for approval and consent
         except OSError as error:
             print(f"cdxdw: 對話紀錄沒有寫入（{type(error).__name__}）", file=sys.stderr)
+        hear(call, director, skip=call.get("prompt"))  # KI-375, with the real rollout: the base step below gets a short copy
         note = language(call, director, "prompt")
         return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}} if note else {}
     if event in ("SessionStart", "SubagentStart") and call.get("session_id"):
@@ -739,6 +742,8 @@ def respond(call, director):
                "照專案語言續接。不要重問已確認的需求。")
     if event == "PostCompact":
         return {"systemMessage": message}
+    if event == "SessionStart":  # KI-359: a new conversation gets the reminders that wait for it (main() marks them given)
+        message = "\n".join([message, *(text for _, text in waiting_notices(call, director))])
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
 
 
@@ -793,18 +798,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--director", required=True, type=Path)
     args = parser.parse_args()
-    event, data = "PreToolUse", {}
+    event, data, delivery = "PreToolUse", {}, None
     try:
         data = json.load(sys.stdin)
         if not isinstance(data, dict):
             raise Refused("Hook 輸入須為 JSON 物件")
         event = data.get("hook_event_name", event)
+        delivery = Delivery(data, args.director)
         result = respond(data, args.director.resolve(strict=True))
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as error:
         result = denial(str(error)) if event == "PreToolUse" else {"systemMessage": f"cdxdw: {error}"}
     if event == "PreToolUse":
         audit_denial(data, result, args.director)  # KI-198: the answer is already fixed; the record never changes it
-    print(json.dumps(result, ensure_ascii=False))
+    if delivery is not None:
+        delivery.take_back()
+    print(json.dumps(result, ensure_ascii=False), flush=True)
+    if delivery is not None:
+        delivery.sent(result)
     return 0
 
 

@@ -260,6 +260,22 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "KI-372 on Codex: a push the user agreed to (grant on his message), a commit and a read-only query pass; no record, a record for another target / folder / content, a later message not read yet, a yes taken back, a yes passed on by another agent (no client_id), a delete that is not named and a worker recording it are stopped; an MCP send is good for one time"
+    },
+    {
+      "name": "test_ki_359_reminders_reach_the_model_and_count_when_sent",
+      "ki": "KI-359",
+      "added": "5.2.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "KI-359 on Codex: a waiting reminder comes out of the installed hook as hookSpecificOutput.additionalContext (PreToolUse, also with a deny, and SessionStart) and is marked given only after the hook's answer was written; a hook that ended before leaves it waiting"
+    },
+    {
+      "name": "test_ki_375_what_the_user_said_is_read_from_the_rollout",
+      "ki": "KI-375",
+      "added": "5.2.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "KI-375 on Codex: after a Stop the next PreToolUse names what the user said since REQUESTS.md was written, read from the rollout itself; the command it gives is let through and ends it; a message without client_id is not taken as his"
     }
   ]
 }

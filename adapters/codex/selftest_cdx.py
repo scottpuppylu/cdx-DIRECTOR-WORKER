@@ -1349,6 +1349,71 @@ class AdapterTest(unittest.TestCase):
         entry = json.loads(relay.read_text(encoding="utf-8").splitlines()[2])
         self.assertEqual((cdx_consent.spoken(entry)["sure"], blind.spoken(entry)["sure"]), (False, True))
 
+    def test_ki_359_reminders_reach_the_model_and_count_when_sent(self):
+        # KI-359: a reminder goes out as additionalContext (model-visible by the Codex hooks page; a systemMessage is a UI
+        # warning), and it counts as given only after the hook's answer with it was written.
+        self.install()
+        notices, state = runtime.base_module("notices"), self.director / ".dw_state"
+        call = dict(self.event("Bash", {"command": "git status"}), session_id="sess-fixture")
+
+        def given():
+            return "sess-fixture" in (notices.read_box(state).get("fixture") or {}).get("given", [])
+        notices.post(state, "fixture", "提醒：有一項要求還沒生效")
+        delivery = cdx_lifecycle.Delivery(call, self.director)
+        result = cdx_hook.respond(call, self.director)  # made, and the hook ends before it is written
+        delivery.take_back()
+        self.assertIn("還沒生效", self.context(result))
+        self.assertFalse(given())
+        reply = self.call_hook(call)  # the installed hook, its real output
+        self.assertIn("還沒生效", self.context(reply))
+        self.assertNotIn("systemMessage", reply)
+        self.assertTrue(given())
+        self.assertNotIn("還沒生效", self.context(self.call_hook(call)))
+        # a step that is stopped says it too, and a new conversation gets it at its start
+        notices.post(state, "fixture", "提醒：第二件")
+        denied = self.act("Bash", {"command": "git tag v1"})
+        self.assertDenied(denied)
+        self.assertIn("第二件", self.context(denied))
+        start = self.call_hook({"hook_event_name": "SessionStart", "cwd": str(self.repo), "session_id": "sess-new", "source": "startup"})
+        self.assertIn("第二件", self.context(start))
+        self.assertIn("sess-new", notices.read_box(state)["fixture"]["given"])
+        # mutation: with the marks of the base steps left in place a lost answer counts as given
+        careless = self.mutant("cdx_lifecycle", [("        if not fresh:\n", "        if True:\n")])
+        notices.post(state, "fixture", "提醒：第三件")
+        delivery = careless.Delivery(call, self.director)
+        cdx_hook.respond(call, self.director)
+        delivery.take_back()
+        self.assertTrue(given())
+
+    def test_ki_375_what_the_user_said_is_read_from_the_rollout(self):
+        # KI-375 on Codex: what the user said after REQUESTS.md was kept comes up at the next round, read from the rollout
+        # itself (not from the short copy the base steps get), and `seen` ends it. A relayed message is not his.
+        self.install()
+        ledger = self.director / "REQUESTS.md"
+        self.assertTrue(ledger.is_file())
+        os.utime(ledger, (datetime.datetime(2026, 12, 1).timestamp(),) * 2)
+        rollout = self.user_rollout("首頁再加一個搜尋框", name="rollout-375.jsonl")
+        stop = {"hook_event_name": "Stop", "cwd": str(self.repo), "session_id": "sess-fixture", "transcript_path": str(rollout),
+                "last_assistant_message": "收到，先看一下現在的首頁。"}
+        self.call_hook(stop)
+        heard = json.loads((self.director / ".dw_state" / "requests_heard.json").read_text(encoding="utf-8"))
+        self.assertEqual(heard["sessions"]["sess-fixture"]["transcript"], str(rollout))
+        text = self.context(self.act("Bash", {"command": "git status"}, rollout))
+        self.assertIn("USER_SAID_MORE", text)
+        self.assertIn("首頁再加一個搜尋框", text)
+        ledger_tool = (self.director / "tools" / "request_ledger.py").as_posix()
+        seen = text.split("都看過、沒有要記的：", 1)[1].splitlines()[0].replace('"', "").replace(ledger_tool, f'"{ledger_tool}"')
+        self.assertEqual(self.act("Bash", {"command": seen}, rollout), {})  # the command it gives is let through
+        p = run(sys.executable, "-I", "-X", "utf8", self.director / "tools" / "request_ledger.py", "seen", "--director",
+                self.director, "--upto", "user-message-0", "--note", "無新要求")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.call_hook(stop)
+        self.assertNotIn("USER_SAID_MORE", self.context(self.act("Bash", {"command": "git status"}, rollout)))
+        # mutation: without the reader of this variant nothing the user said is found
+        relay = self.user_rollout("使用者還要一個選單", name="rollout-375b.jsonl", client=None)
+        self.call_hook(dict(stop, session_id="sess-relay", transcript_path=str(relay)))
+        self.assertNotIn("USER_SAID_MORE", self.context(self.act("Bash", {"command": "git status"}, relay, session="sess-relay")))
+
     def test_ki_025_auto_resume(self):
         # KI-025: after a usage window stops the CLI, `quota --wake --resume` schedules the continuation itself: a
         # detached waiter of this adapter runs `codex exec resume` at the wake time; nobody types `codex resume`.
@@ -2377,6 +2442,8 @@ def main(registered=(
         "test_ki_260_spawn_agent_hint_from_base_agent_tools",
         "test_ki_187_192_a9_block_rows_registered",
         "test_ki_372_consent_is_a_record_of_the_users_message",
+        "test_ki_359_reminders_reach_the_model_and_count_when_sent",
+        "test_ki_375_what_the_user_said_is_read_from_the_rollout",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

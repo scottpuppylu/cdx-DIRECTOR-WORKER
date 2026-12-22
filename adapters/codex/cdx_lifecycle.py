@@ -169,6 +169,118 @@ def pre_tool(call, director):
     return "", "\n".join(notes)
 
 
+# 5.2.0 (KI-359, KI-375): the box of reminders (tools/notices.py) and what the user said since the request table was kept
+# (tools/heard.py). A base step that prints a reminder marks it as given at once; it printed it to this adapter, not to the
+# agent. Delivery puts that mark back until the hook's own answer with the text in it is written.
+
+def box_of(call, director):
+    """(notices module, state folder, session) for the director's conversation, else None (a subagent gets no reminders)."""
+    if not isinstance(call, dict) or call.get("agent_id") or not isinstance(call.get("session_id"), str):
+        return None
+    return base_module("notices"), Path(director) / ".dw_state", call["session_id"]
+
+
+def waiting_notices(call, director):
+    found = box_of(call, director)
+    if not found:
+        return []
+    try:
+        return found[0].waiting(found[1], found[2])
+    except Exception:  # noqa: BLE001 - a reminder never costs the hook its job
+        return []
+
+
+class Delivery:
+    """What this hook hands out counts as given only after its answer, with the text in it, was written out."""
+
+    def __init__(self, call, director):
+        self.box = box_of(call, director)
+        self.before = self.given()
+
+    def given(self):
+        """{source: text} this session is marked to have."""
+        if not self.box:
+            return {}
+        notices, state, session = self.box
+        try:
+            return {source: row["text"] for source, row in notices.read_box(state).items()
+                    if session in (row.get("given") or []) and isinstance(row.get("text"), str)}
+        except Exception:  # noqa: BLE001 - see waiting_notices
+            return {}
+
+    def take_back(self):
+        """Undo the marks the base steps made during this call."""
+        if not self.box:
+            return
+        notices, state, session = self.box
+        fresh = [source for source, text in self.given().items() if self.before.get(source) != text]
+        if not fresh:
+            return
+        try:
+            rows = notices.read_box(state)
+            for source in fresh:
+                rows[source]["given"] = [each for each in rows[source]["given"] if each != session]
+            notices.write_box(state, rows)
+        except Exception:  # noqa: BLE001 - see waiting_notices
+            pass
+
+    def sent(self, result):
+        """After the answer is out: mark the reminders whose text stands in what the agent gets."""
+        output = result.get("hookSpecificOutput") if isinstance(result, dict) else None
+        text = output.get("additionalContext") if isinstance(output, dict) else None
+        if not self.box or not isinstance(text, str):
+            return
+        notices, state, session = self.box
+        try:
+            done = [source for source, row in notices.read_box(state).items()
+                    if session not in (row.get("given") or []) and row.get("session") in (None, session)
+                    and row.get("text") and row["text"] in text]
+            if done:
+                notices.given(state, session, done)
+        except Exception:  # noqa: BLE001 - see waiting_notices
+            pass
+
+
+def listener():
+    """The base heard module; its reader is the one of cdx_consent, which skips lines that hold no message."""
+    import cdx_consent
+    module, load = base_module("heard"), base_module("heard")._load
+    if not getattr(module, "dw_cdx", False):
+        module._load, module.dw_cdx = (lambda name: cdx_consent.book() if name == "consent" else load(name)), True
+    return module
+
+
+def hear(call, director, skip=None):
+    """KI-375 with the rollout itself. A subagent's rollout is not the director's conversation."""
+    import cdx_consent
+    source = cdx_consent.transcript(call)
+    if source and cdx_consent.main_thread(source) is not False and not call.get("agent_id"):
+        listener().hear(director, dict(call, transcript_path=source), skip=skip)
+
+
+def heard_entry(call, director):
+    return listener().load_state(director)["sessions"].get(call.get("session_id"))
+
+
+def on_copy(name, args, call, copy, director):
+    """A base step on a short copy of the rollout. It also notes how far it read in that file: that note belongs to the real
+    one (hear), so it is put back."""
+    module, session = listener(), call.get("session_id")
+    before = heard_entry(call, director)
+    try:
+        return common_check(name, args, dict(call, transcript_path=str(copy)), director)
+    finally:
+        try:
+            state = module.load_state(director)
+            if state["sessions"].get(session) != before:
+                state["sessions"].pop(session, None)
+                if before is not None:
+                    state["sessions"][session] = before
+                module.save_state(director, state)
+        except Exception:  # noqa: BLE001 - see waiting_notices
+            pass
+
+
 def codex_transcript(path):
     """Return a short normalized transcript for the base language checker."""
     rows = []
@@ -267,7 +379,7 @@ def stop_check(call, director):
     with tempfile.TemporaryDirectory(prefix="cdxdw-stop-") as scratch:
         normalized = Path(scratch) / "transcript.jsonl"
         normalized.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-        return common_check("stop_gate", ("--hook", "stop"), dict(call, transcript_path=str(normalized)), director)
+        return on_copy("stop_gate", ("--hook", "stop"), call, normalized, director)
 
 
 def language(call, director, phase):
@@ -281,11 +393,12 @@ def language(call, director, phase):
             normalized = Path(scratch) / "transcript.jsonl"
             rows = codex_transcript(transcript)
             normalized.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-            return common_check("lang_check", args, dict(call, transcript_path=str(normalized)), director)[1]
+            return on_copy("lang_check", args, call, normalized, director)[1]
     return common_check("lang_check", args, call, director)[1]
 
 
 def stopping(call, director):
+    hear(call, director)
     blocked, note = stop_check(call, director)
     note = "\n".join(line for line in note.splitlines() if not line.startswith("STOP_GATE: PASS"))
     output = language(call, director, "stop")

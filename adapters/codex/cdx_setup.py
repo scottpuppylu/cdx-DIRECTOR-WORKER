@@ -331,6 +331,10 @@ def install(repo, director, mode, execute, hooks=None, *, configure_host=True):
     if configure_host:
         configure_worktree(repo, director, enabled)
     common.write_json_atomic(path_at(director, PROFILE), {"hooks": enabled})
+    # 5.2.0 (KI-347, KI-374): the table of the user's requests, and where this project keeps its switches. The base installer
+    # does it for a project it can recognise; at a first install here the config is written only after it ran.
+    for line in base_module("install").request_lines(director / "tools", make=True):
+        print(line, flush=True)
     if enabled:
         print("CDX_INSTALL: APPLIED hooks=on (由 Codex 查核 Hook 信任)", flush=True)
     else:
