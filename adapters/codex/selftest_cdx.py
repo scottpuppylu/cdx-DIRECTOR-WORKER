@@ -1201,6 +1201,11 @@ class AdapterTest(unittest.TestCase):
         sub = self.user_rollout(words, thread="subagent", source={"subagent": {"thread_spawn": {"depth": 1}}},
                                 name="rollout-sub.jsonl")
         self.assertIn("子代理", self.reason(self.act("Bash", command, sub)))
+        # 5.2.0: a program (`codex exec`, a relay) that hands in the very words approves nothing
+        for n, (source, client, legacy) in enumerate((("exec", None, False), ("vscode", None, False), ("exec", None, True))):
+            relay = self.user_rollout("先看一下初衷卡", words, source=source, client=client, legacy=legacy, name=f"rollout-relay{n}.jsonl")
+            with self.subTest(relay=n):
+                self.assertIn("程式送進來的訊息不算", self.reason(self.act("Bash", command, relay)))
         self.assertDenied(self.act(*product))
         self.assertEqual(list(folder.glob("*.approval.json")), [])
         said = self.user_rollout("先看一下初衷卡", words, name="rollout-said.jsonl")
@@ -1282,6 +1287,25 @@ class AdapterTest(unittest.TestCase):
         source = "".join((HERE / f"{name}.py").read_text(encoding="utf-8") for name in ("cdx_approval", "cdx_hook", "cdx_consent"))
         for gone in ("ACTION_WORDS", "NEGATION", "latest_words"):
             self.assertNotIn(gone, source)
+
+    def test_ki_372_a_branch_or_a_worktree_goes_only_on_the_users_words(self):
+        # 5.2.0: `git branch -d / -D` and `git worktree remove` ran without any question on Codex; the base asks for the
+        # user's words. Looking at branches and worktrees and making a branch are never held up.
+        self.install()
+        self.approve()
+        git(self.repo, "branch", "side")
+        git(self.repo, "branch", "old")
+        said = self.user_rollout("side 這個分支可以刪掉", name="rollout-branch.jsonl")
+        for command in ("git branch -D side", "git branch -d side", "git branch --delete side", "git branch -qD side",
+                        f'git -C "{self.repo.as_posix()}" branch -D side', "git worktree remove ../wt", "git worktree prune"):
+            with self.subTest(stops=command):
+                self.assertIn("[CDX_IRREVERSIBLE]", self.reason(self.act("Bash", {"command": command}, said)))
+        for command in ("git branch", "git branch --list", "git branch fresh", "git branch -m old older", "git worktree list"):
+            with self.subTest(passes=command):
+                self.assertEqual(self.without_hints(self.act("Bash", {"command": command}, said)), {})
+        self.consent("grant", said, "--message", "user-message-0", words=("git", "branch", "-D", "side"))
+        self.assertEqual(self.without_hints(self.act("Bash", {"command": "git branch -D side"}, said)), {})
+        self.assertDenied(self.act("Bash", {"command": "git branch -D old"}, said))
 
     def test_ki_372_consent_is_a_record_of_the_users_message(self):
         # KI-372 on Codex: the agent records which message of the user covers which action; the program checks facts. Three

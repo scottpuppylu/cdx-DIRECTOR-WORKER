@@ -56,13 +56,14 @@ R6 核准前可讀與研究，可經明確路徑在 `DIRECTOR/` 寫需求與進�
 
 Hook 的 `timeout` 是 40 秒，大於內部逾時的最壞加總（`PreToolUse` 24 秒：補丁各路徑的 `hook_guard` 合計最多 10 秒，`Stop` 14 秒），所以宿主不會在檢查做完前因逾時放行。讀取類工具（`Read`、`Glob`、`Grep`、`WebSearch`、`WebFetch`、`web_search`、`view_image`、`update_plan`、`request_user_input`）照跑基板 `hook_guard`，不查用量線和規格關卡。`exec`／`js` 的 JavaScript 會呼叫內層工具：每個寫死的命令當殼層命令查，內含的補丁照路徑查，只讀的照跑，其他等核准。殼層命令是清單（例如 `["bash","-lc","..."]`）時看真正跑的那段。MCP 工具（`mcp__...`）看名稱的動詞：list、read、search 之類照跑；write、update 之類核准前等規格；send、push、delete、buy 之類收不回來，照下一段要有使用者的話可以對。開代理或送話給代理的工具（`spawn_agent`、`send_input` 等）核准前等規格。Hook 不認得的工具名照跑，記進 `DIRECTOR/.dw_state/codex-unlisted.jsonl`（`ALLOW_UNLISTED`）給總監查，不擋。
 
-發布、管理類命令只看命令本身：程式名、git 子命令、`npm run` 之類跑的腳本名和 `--force`／`--hard` 旗標，不看引號內文字，所以 `git commit -m "release notes"` 放行；`git push`、`git -C . tag v1`、`npm publish`、刪除、`--force` 收不回來，要對得到使用者說過的話才放行（5.2.0，KI-372，見下一段）。複合命令（`;`、`&&`、`|`、重導向、換行）和含 `$` 的 PowerShell 一律拒絕，因為 Hook 無法可靠拆出每段真正執行的命令，寧可多擋。繞法：代理自己拆成單一命令分次執行，不叫使用者開終端機。
+發布、管理類命令只看命令本身：程式名、git 子命令、`npm run` 之類跑的腳本名和 `--force`／`--hard` 旗標，不看引號內文字，所以 `git commit -m "release notes"` 放行；`git push`、`git -C . tag v1`、`npm publish`、刪檔、刪分支、刪工作樹、`--force` 收不回來，要對得到使用者說過的話才放行（5.2.0，KI-372，見下一段）。複合命令（`;`、`&&`、`|`、重導向、換行）和含 `$` 的 PowerShell 一律拒絕，因為 Hook 無法可靠拆出每段真正執行的命令，寧可多擋。繞法：代理自己拆成單一命令分次執行，不叫使用者開終端機。
 
 **使用者的同意怎麼記** 程式不猜使用者那句話是什麼意思，也沒有「同意」「不要」的詞表。代理（總監）讀懂後，用 `cdx_consent.py` 記下「哪一則訊息同意哪一個動作」，Hook 只查事實：那則真的在 rollout 裡、是使用者送的、文字沒變、動作和資料夾一樣、之後沒有還沒讀的話。被擋時 Hook 會印出完整指令，由代理執行，使用者不用多做一步。
 
 | 動作 | `--` 後面寫什麼 | 涵蓋範圍 |
 |---|---|---|
 | `git push` | 原指令，照基板的寫法 | 那個遠端和分支，推的內容更新了照樣算 |
+| `git branch -d`／`-D`、`git worktree remove` | 原指令，照基板的寫法 | 那個分支或工作樹；主分支不能刪 |
 | 標籤、部署、刪檔等單一命令 | 原指令，一字不差 | 那一個指令、那一個資料夾；刪除要在使用者看過或說過的話裡點名 |
 | MCP 的寄送、刪除、付款 | `tool 工具名 input:雜湊`（Hook 印） | 那一次的內容，用過一次就結束 |
 | 改 `AGENTS.md` 等規則檔 | `edit 檔案` | 那個檔案，只限總監的對話 |

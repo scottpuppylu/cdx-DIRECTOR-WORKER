@@ -60,14 +60,16 @@ def record(call, director):
 
 def rollout_messages(path):
     """(main, texts) of a Codex rollout: main is False for a subagent's or an agent-made thread; texts are the
-    messages the user typed, in order. None when the file is not a readable rollout."""
+    messages the user typed, in order. None when the file is not a readable rollout. 5.2.0: as for a consent
+    (cdx_consent.spoken), a message without client_id was handed in by a program (`codex exec`, a relay) and is not
+    his, unless the thread is a terminal one ("cli"); the older user_message event has no such field."""
     try:
         if path.stat().st_size > ROLLOUT_LIMIT:
             return None
         handle = path.open("rb")
     except OSError:
         return None
-    main, texts = None, []
+    main, source, texts = None, None, []
     with handle:
         for raw in handle:
             if main is None:
@@ -78,7 +80,8 @@ def rollout_messages(path):
                 payload = meta.get("payload") if isinstance(meta, dict) else None
                 if not isinstance(payload, dict) or meta.get("type") != "session_meta":
                     return None
-                main = isinstance(payload.get("source"), str) and payload.get("thread_source", "user") == "user"
+                source = payload.get("source")
+                main = isinstance(source, str) and payload.get("thread_source", "user") == "user"
                 continue
             if b'"UserMessage"' not in raw and b'"user_message"' not in raw:
                 continue
@@ -91,10 +94,10 @@ def rollout_messages(path):
                 continue
             item = payload.get("item")
             if (payload.get("type") == "item_completed" and isinstance(item, dict) and item.get("type") == "UserMessage"
-                    and isinstance(item.get("content"), list)):
+                    and isinstance(item.get("content"), list) and (item.get("client_id") or source == "cli")):
                 texts.append("\n".join(part.get("text", "") for part in item["content"]
                                        if isinstance(part, dict) and isinstance(part.get("text"), str)))
-            elif payload.get("type") == "user_message" and isinstance(payload.get("message"), str):
+            elif payload.get("type") == "user_message" and isinstance(payload.get("message"), str) and source != "exec":
                 texts.append(payload["message"])
     return None if main is None else (main, texts)
 
@@ -145,7 +148,7 @@ def approve(call, director, read=None):
     rev = spec.revision(spec.strip_comments(data.decode("utf-8-sig", errors="replace")))
     rows, rollout = user_rows(call, director)
     if not rows:
-        return False, ("CDX_SPEC_APPROVAL: FAIL 這個對話裡還沒有使用者親自打的字可以核對。把初衷卡給使用者看，"
+        return False, ("CDX_SPEC_APPROVAL: FAIL 這個對話裡還沒有使用者親自打的字可以核對（codex exec 或別的程式送進來的訊息不算）。把初衷卡給使用者看，"
                        "使用者在對話裡回覆確認之後，把那句原話照寫進「使用者確認原話」，再跑一次 approve。")
     folder = spec.default_folder(brief)
     evidence = folder / f"{rev}-{sha}.chat.jsonl"

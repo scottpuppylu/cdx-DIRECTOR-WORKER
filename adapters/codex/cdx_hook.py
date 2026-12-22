@@ -489,6 +489,11 @@ def operator_actions(words):
             found.add(ACTION_OF.get(rest[0], rest[0]))
     if rest[:1] == ["run"] and rest[1:2] and rest[1] in OPERATOR_WORDS:
         found.add(ACTION_OF.get(rest[1], rest[1]))
+    if head == "git" and base_guard() is not None:  # 5.2.0: as in the base, a branch or a worktree goes only on the user's words
+        sub, args = base_guard().git_split(words[1:])
+        if (sub == "branch" and any(a == "--delete" or re.fullmatch(r"-[A-Za-z]*[dD][A-Za-z]*", a) for a in args)
+                or sub == "worktree" and args[:1] in (["remove"], ["prune"])):
+            found.add("delete")
     if any(word in ("--force", "--hard") or word.startswith(("--force-", "--force=")) for word in words):
         found.add("force")
     return found
@@ -807,6 +812,8 @@ def main():
         delivery = Delivery(data, args.director)
         result = respond(data, args.director.resolve(strict=True))
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        if isinstance(error, subprocess.TimeoutExpired):  # 5.2.0: a busy PC, not a verdict on the call
+            error = "電腦太忙，檢查沒跑完，所以還不知道能不能做（不是不准）：同一個動作再跑一次"
         result = denial(str(error)) if event == "PreToolUse" else {"systemMessage": f"cdxdw: {error}"}
     if event == "PreToolUse":
         audit_denial(data, result, args.director)  # KI-198: the answer is already fixed; the record never changes it
