@@ -1301,6 +1301,14 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.without_hints(self.act(*push, said)), {})
         for command in ('git commit -m "x"', "git status"):
             self.assertEqual(self.without_hints(self.act("Bash", {"command": command}, said)), {})
+        # KI-380 / KI-383 of the base: a rollout of another day in the same Codex home is the same host, one of another home
+        # is not; git without an answer stops with "run it again", not with "no such remote"
+        module, here = cdx_consent.book(), self.root / "home-a" / "sessions" / "2026"
+        self.assertTrue(module.same_host(here / "01" / "a.jsonl", here / "02" / "b.jsonl"))
+        self.assertFalse(module.same_host(here / "01" / "a.jsonl", self.root / "home-b" / "sessions" / "2026" / "01" / "a.jsonl"))
+        with patch.object(cdx_consent.guard(), "common_dir", side_effect=cdx_consent.guard().GitSilent("slow")):
+            self.assertIn("git 沒有回答", cdx_consent.refusal(
+                {"session_id": "sess-fixture", "transcript_path": str(said)}, ["git", "tag", "v1"], self.repo))
         # the yes covers that command and target only
         for command in ("git push origin other", "git push fork topic", "git tag v1", "npm publish"):
             with self.subTest(other=command):

@@ -144,9 +144,13 @@ def book():
             entry["uuid"] = str(own.get("id") or "")
         return entry
 
-    def root_of(transcript):
-        path = Path(transcript)
-        return next((p.parent for p in path.parents if p.name in ("sessions", "archived_sessions")), path.parent)
+    def same_host(kept, source):
+        """Both rollouts in the same Codex home (its sessions/ and archived_sessions/, real places as in the base, KI-380), or
+        in one folder."""
+        def home(path):
+            path = module.real(path)
+            return next((p.parent for p in path.parents if p.name in ("sessions", "archived_sessions")), path.parent)
+        return home(kept) == home(source)
 
     def remote_changed(path, offset):
         for _, raw in module.lines_from(path, offset):
@@ -160,7 +164,7 @@ def book():
                     return True
         return False
 
-    module.entry_of, module.root_of, module.remote_changed = entry_of, root_of, remote_changed
+    module.entry_of, module.same_host, module.remote_changed = entry_of, same_host, remote_changed
     module.git_action, module.resolve = resolve, action_of
     return module
 
@@ -203,13 +207,16 @@ def action_of(words, cwd):
     words = [str(w) for w in words]
     if not words:
         raise book().NoConsent("-- 後面要寫那個指令")
-    if words[0] == "edit" and len(words) > 1:
-        return edit_action([Path(cwd, w) for w in words[1:]], cwd)
-    if words[0] == "tool" and len(words) == 3:
-        return tool_action(words[1], words[2], cwd)
-    if by_base(words):
-        return book().git_action(words, cwd)
-    return exact(words, cwd, delete_targets(words))
+    try:
+        if words[0] == "edit" and len(words) > 1:
+            return edit_action([Path(cwd, w) for w in words[1:]], cwd)
+        if words[0] == "tool" and len(words) == 3:
+            return tool_action(words[1], words[2], cwd)
+        if by_base(words):
+            return book().git_action(words, cwd)
+        return exact(words, cwd, delete_targets(words))
+    except guard().GitSilent as error:  # KI-383: not known is never a yes, and never `there is none`
+        raise book().NoConsent(f"git 沒有回答，所以還查不了（不是沒有同意）：再跑一次同一行。{error}") from None
 
 
 def edit_action(paths, cwd):
