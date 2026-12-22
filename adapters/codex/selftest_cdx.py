@@ -632,7 +632,7 @@ class AdapterTest(unittest.TestCase):
             self.assertEqual(seen, ["hook_guard", "usage_line"])
         # 5.0.0 KI-021: an MCP tool whose name starts with a reading verb runs (no spec gate); a sending one needs
         # the user's own words (KI-024).
-        self.assertNotIn("hookSpecificOutput", self.hook("mcp__files__read_file", {"path": "product.txt"}))
+        self.assertNotIn("permissionDecision", self.hook("mcp__files__read_file", {"path": "product.txt"}).get("hookSpecificOutput", {}))
         self.assertDenied(self.hook("mcp__mail__send_message", {"to": "x"}))
         skipped = self.mutant("cdx_lifecycle", [(
             "for part in guard_calls(view, director)):",
@@ -1085,10 +1085,11 @@ class AdapterTest(unittest.TestCase):
             with self.subTest(name=name, locked=True):
                 self.assertEqual(self.without_hints(self.hook(name, arg)), {})
         self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 2)
+        rollout = self.user_rollout("先看看", name="rollout-unlisted.jsonl")
         for name in ("mcp__mail__send_message", "mcp__github__push_files", "mcp__drive__delete_file",
                      "mcp__shop__buy_item"):
             with self.subTest(name=name):
-                self.assertIn("收不回來", self.reason(self.hook(name, {})))
+                self.assertIn("收不回來", self.reason(self.act(name, {}, rollout)))
 
     def test_ki_021_exec_js_as_shell(self):
         # KI-021: Codex's exec / js tools carry JavaScript that calls nested tools; each literal command inside is
@@ -1306,6 +1307,78 @@ class AdapterTest(unittest.TestCase):
         self.consent("grant", said, "--message", "user-message-0", words=("git", "branch", "-D", "side"))
         self.assertEqual(self.without_hints(self.act("Bash", {"command": "git branch -D side"}, said)), {})
         self.assertDenied(self.act("Bash", {"command": "git branch -D old"}, said))
+
+    def test_ki_372_a_worktree_of_its_own_that_is_finished_goes_without_a_question(self):
+        # 5.2.0: the agent clears away a worktree it opened in this conversation, merged and with nothing to lose. One that
+        # somebody else opened, is not merged, holds a file not committed or local data git ignores waits for the user.
+        self.install()
+        self.approve()
+        (self.repo / ".git" / "info" / "exclude").write_text("*.db\n__pycache__/\n", encoding="utf-8")
+        rollout = self.user_rollout("做完就好", name="rollout-own.jsonl")
+        trees = self.root / "trees"
+
+        def opened(name, by_me=True, commit=True, merge=True):
+            if by_me:
+                row = {"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(), "type": "response_item",
+                       "payload": {"type": "function_call", "name": "exec_command", "arguments": json.dumps(
+                           {"cmd": f"git worktree add -b {name} ../trees/{name}"})}}
+                with rollout.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(row) + "\n")
+            git(self.repo, "worktree", "add", "-b", name, trees / name)
+            if commit:
+                (trees / name / f"{name}.txt").write_text("done", encoding="utf-8")
+                git(trees / name, "add", f"{name}.txt")
+                git(trees / name, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", name)
+            if merge and commit:
+                git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "-q", "--no-ff", "-m", "m", name)
+            return trees / name
+
+        call = {"session_id": "sess-fixture", "transcript_path": str(rollout)}
+        free = lambda path: cdx_consent.finished_worktree(call, ["git", "worktree", "remove", str(path)], self.repo)
+        mine = opened("wo-1")
+        (mine / "__pycache__").mkdir()
+        (mine / "__pycache__" / "x.pyc").write_text("x")
+        self.assertTrue(free(mine))
+        for name, options, extra in (("wo-2", {"by_me": False}, None), ("wo-3", {"merge": False}, None),
+                                     ("wo-4", {"commit": False}, None), ("wo-5", {}, "notes.txt"), ("wo-6", {}, "game.db")):
+            with self.subTest(waits=name):
+                path = opened(name, **options)
+                if extra:
+                    (path / extra).write_text("x", encoding="utf-8")
+                self.assertFalse(free(path))
+        self.assertFalse(cdx_consent.finished_worktree(dict(call, agent_id="a"), ["git", "worktree", "remove", str(mine)], self.repo))
+        with patch.object(cdx_consent, "timed_git", side_effect=cdx_consent.guard().GitSilent("slow")):
+            self.assertIn("檢查沒回應", cdx_consent.refusal(call, ["git", "worktree", "remove", str(mine)], self.repo))
+        # the installed hook, the same two ways
+        remove = lambda path: self.act("Bash", {"command": f'git worktree remove "{path.as_posix()}"'}, rollout)
+        self.assertEqual(self.without_hints(remove(mine)), {})
+        self.assertIn("[CDX_IRREVERSIBLE]", self.reason(remove(trees / "wo-2")))
+
+    def test_ki_372_the_conversation_is_found_without_being_named(self):
+        # 5.2.0: cdx_consent.py without --session takes the one conversation of this folder; with two in use it asks which
+        first, second = (f"{n * 8}-2222-4333-8444-555555555555" for n in "12")
+        home, now = self.root / "codex-home", time.time()
+        day = home / "sessions" / "2026"
+        day.mkdir(parents=True)
+
+        def chat(thread, age, **more):
+            row = {"type": "session_meta", "payload": {"id": thread, "source": "vscode", "thread_source": "user", "cwd": str(self.repo), **more}}
+            path = day / f"rollout-x-{thread}.jsonl"
+            path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+            os.utime(path, (now - age,) * 2)
+            cdx_consent.meta_of.cache_clear()
+
+        with patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+            self.assertIn("找不到", cdx_consent.this_thread(self.repo, now)[1])
+            chat(second, 5, cwd=str(self.root / "elsewhere"))
+            chat(first, 60)
+            self.assertEqual(cdx_consent.this_thread(self.repo, now), (first, ""))
+            chat(second, 5, thread_source="subagent")
+            self.assertEqual(cdx_consent.this_thread(self.repo, now), (first, ""))
+            chat(second, 3600)
+            self.assertEqual(cdx_consent.this_thread(self.repo, now), (first, ""))
+            chat(second, 5)
+            self.assertIn("2 個對話同時在用", cdx_consent.this_thread(self.repo, now)[1])
 
     def test_ki_372_consent_is_a_record_of_the_users_message(self):
         # KI-372 on Codex: the agent records which message of the user covers which action; the program checks facts. Three

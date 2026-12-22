@@ -9,6 +9,7 @@ Three jobs in one file:
      python -I -X utf8 cdx_consent.py grant --session THREAD --cwd DIR --message ID [--context ID] [--list FILE] -- COMMAND
      python -I -X utf8 cdx_consent.py read | done | status ...          as in the base tool
 
+   Without --session and --transcript it takes the one conversation of this folder that is in use (this_thread).
    COMMAND is a `git push ...` as the base tool takes it, any other single command word for word (a tag, a deploy, a
    delete), `edit FILE...` for the rules files Codex loads, or `tool NAME input:HASH` for an MCP call (the hook prints
    it). A grant covers that command in that folder and nothing else.
@@ -31,7 +32,9 @@ import os
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import sys
+import time
 
 HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent.parent / "tools"
@@ -84,7 +87,18 @@ def part_text(content):
     return "\n".join(p["text"] for p in content or [] if isinstance(p, dict) and isinstance(p.get("text"), str))
 
 
+@lru_cache(maxsize=1)
+def host_reader():
+    """The base consent.py with its own reader. A line without `payload` is no rollout line: a project can be opened in
+    Claude Code too, and the base tools read that transcript with the reader this file gives them."""
+    module = _load("consent")
+    module._READER.append(None)
+    return module
+
+
 def spoken(entry):
+    if "payload" not in entry:
+        return host_reader().spoken(entry)
     payload = entry.get("payload") if entry.get("type") == "event_msg" else None
     item = payload.get("item") if isinstance(payload, dict) and payload.get("type") == "item_completed" else None
     if not isinstance(item, dict) or item.get("type") != "UserMessage" or not isinstance(item.get("content"), list):
@@ -101,6 +115,8 @@ def spoken(entry):
 
 def words_of(entry):
     """What another line says: the assistant's message."""
+    if "payload" not in entry:
+        return host_reader().words_of(entry)
     payload = entry.get("payload") if entry.get("type") == "response_item" else None
     if not isinstance(payload, dict) or payload.get("type") != "message" or payload.get("role") != "assistant":
         return ""
@@ -111,6 +127,29 @@ def transcript_of(session):
     """The rollout of this conversation; a subagent's holds no words of the user."""
     found = thread_file(session)
     return found if found and main_thread(found) else None
+
+
+def this_thread(cwd, now=None, limit=200):
+    """(id, "") of the main conversation this folder has in use, or ("", why). Codex gives a command no id of its
+    conversation, so with two in use in the last ten minutes nothing is picked."""
+    try:
+        here = Path(cwd).resolve()
+        files = sorted((codex_home() / "sessions").rglob("rollout-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+        found = []
+        for path in files:
+            meta = meta_of(str(path))
+            if main_thread(path) and isinstance(meta.get("cwd"), str) and THREAD.fullmatch(str(meta.get("id"))):
+                there = Path(meta["cwd"]).resolve()
+                if there == here or there in here.parents:
+                    found.append((path.stat().st_mtime, meta["id"]))
+    except OSError as error:
+        return "", f"讀不到 Codex 的對話紀錄（{type(error).__name__}）"
+    if not found:
+        return "", "找不到這個資料夾的 Codex 對話紀錄：用 --session 指定"
+    live = [thread for at, thread in found if at > (now or time.time()) - 600]
+    if len(set(live)) > 1:
+        return "", f"這個資料夾有 {len(set(live))} 個對話同時在用，用 --session 指定是哪一個：{'、'.join(dict.fromkeys(live))}"
+    return found[0][1], ""
 
 
 # ---- the base consent.py, taught where a rollout keeps things ----
@@ -235,6 +274,70 @@ def input_mark(data):
 
 # ---- 3. the question of the hook ----
 
+OPENS = re.compile(r"\bworktree\b.{0,40}?\badd\b|\bworktree\.py\b.{0,20}?\bopen\b|\bcdxdw\.py\b.*?\bprepare\b", re.S)
+
+
+def timed_git(folder, *args):
+    """git for the base worktree checks, with a limit: a git that does not answer is never `nothing to lose`."""
+    try:
+        done = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, encoding="utf-8", errors="replace",
+                              timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise guard().GitSilent(f"git {args[0]}: {type(error).__name__}") from None
+    return done.returncode, (done.stdout or done.stderr).strip()
+
+
+def opened_here(source, name, born):
+    """Did a command of this conversation open the worktree folder NAME, just before git made it (BORN, seconds)?"""
+    mark = json.dumps(name, ensure_ascii=False)[1:-1].encode("utf-8")
+    for _, raw in book().lines_from(source, 0):
+        if b'_call"' not in raw or mark not in raw:
+            continue
+        entry = book().entry_of(raw) or json.loads(raw)
+        payload = entry.get("payload")
+        field = CALLS.get(payload.get("type")) if isinstance(payload, dict) else None
+        value = payload.get(field) if field else None
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        said = guard().when_said(entry.get("timestamp"))
+        if value and said and OPENS.search(text) and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", text) \
+                and -2 <= born - said.timestamp() <= 900:
+            return True
+    return False
+
+
+def finished_worktree(call, words, cwd):
+    """5.2.0: may `git worktree remove PATH` go without a question? Only for a worktree this conversation opened itself
+    whose commits are in the main checkout and which holds no file that would be lost (uncommitted, or ignored by git and
+    not made again by a build). All facts from git and the rollout; anything not known is no."""
+    source = transcript(call)
+    if not source or main_thread(source) is False or call.get("agent_id") or not by_base(words):
+        return False
+    action, _ = guard().release_action(words)
+    if not action or action["kind"] != "worktree":
+        return False
+    folder = str(cwd)
+    for step in action.pop("folders"):
+        folder = guard().arg_path(step, folder)
+    action["folder"] = folder
+    if guard().action_facts(action):
+        return False
+    tree = _load("worktree")
+    tree._git = timed_git
+    entries = tree.worktree_entries(folder)
+    item = next((e for e in entries[1:] if guard().rule_path(str(e.get("worktree")), None) == action["path"]), None)
+    if not item or not item.get("HEAD") or item.get("prunable") or item.get("locked"):
+        return False
+    path = item["worktree"]
+    code, tip = timed_git(entries[0]["worktree"], "rev-parse", "--verify", "HEAD^{commit}")
+    if code or timed_git(entries[0]["worktree"], "merge-base", "--is-ancestor", item["HEAD"], tip)[0] \
+            or tree.own_commits(path, item["HEAD"]) is not True or tree.uncommitted(path) \
+            or _load("check_scope").ignored_left(path) != []:
+        return False
+    code, log = timed_git(path, "reflog", "show", "--date=unix", "--format=%gd", "HEAD")
+    born = re.findall(r"@\{(\d+)\}", log) if code == 0 else []
+    return bool(born) and opened_here(source, Path(path).name, int(born[-1]))
+
+
 def own_command(words):
     """A record or a look with one of OWN_COMMANDS of this very installation, and nothing else on the line."""
     at = next((i for i, w in enumerate(words) if re.split(r"[\\/]", w)[-1] in OWN_COMMANDS), None)
@@ -263,9 +366,13 @@ def refusal(call, words, cwd, note="", once=False):
     (a message or a payment is sent one time)."""
     module, source = book(), transcript(call)
     try:
+        if finished_worktree(call, words, cwd):
+            return None
         action = action_of(words, cwd)
     except module.NoConsent as error:
         return f"{error}。{note}"
+    except guard().GitSilent as error:
+        return f"檢查沒回應（git 沒有回答），還不知道能不能做，不是不准：請再跑一次同一個指令。{error}{note}"
     found, why = module.check(action, dict(call, transcript_path=source, cwd=str(cwd)))
     if found:
         if once:
@@ -304,4 +411,13 @@ def end(grant, cwd):
 
 if __name__ == "__main__":
     os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # of another host; here the thread is named with --session
-    sys.exit(book().main())
+    given = sys.argv[1:]
+    options = given[:given.index("--")] if "--" in given else given
+    if options[:1] and options[0] in OWN_COMMANDS["consent.py"] and not {"-h", "--help"} & set(options) \
+            and not any(o.split("=")[0] in ("--session", "--transcript") for o in options):
+        at = options.index("--cwd") + 1 if "--cwd" in options else len(options)
+        thread, missing = this_thread(options[at] if at < len(options) else os.getcwd())
+        if not thread:
+            sys.exit(print(f"CONSENT: REFUSED {missing}") or 1)
+        given = [options[0], "--session", thread, *given[1:]]
+    sys.exit(book().main(given))

@@ -811,9 +811,10 @@ def main():
         event = data.get("hook_event_name", event)
         delivery = Delivery(data, args.director)
         result = respond(data, args.director.resolve(strict=True))
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        if isinstance(error, subprocess.TimeoutExpired):  # 5.2.0: a busy PC, not a verdict on the call
-            error = "電腦太忙，檢查沒跑完，所以還不知道能不能做（不是不准）：同一個動作再跑一次"
+    except Exception as error:  # noqa: BLE001 - a hook that dies lets the call through (Codex fails open)
+        # 5.2.0: a busy PC is no verdict on the call. GitSilent: the base's own `git gave no answer`
+        if isinstance(error, subprocess.TimeoutExpired) or type(error).__name__ == "GitSilent":
+            error = "檢查沒回應（電腦太忙），還不知道能不能做，不是不准：請再跑一次同一個動作"
         result = denial(str(error)) if event == "PreToolUse" else {"systemMessage": f"cdxdw: {error}"}
     if event == "PreToolUse":
         audit_denial(data, result, args.director)  # KI-198: the answer is already fixed; the record never changes it

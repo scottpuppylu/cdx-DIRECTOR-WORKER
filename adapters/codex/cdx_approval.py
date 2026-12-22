@@ -159,7 +159,7 @@ def approve(call, director, read=None):
     base_common().write_bytes_atomic(evidence, body.encode("utf-8"))
     result = tool("spec_gate", "approve", "--brief", brief, "--from-chat", "--transcript", evidence,
                   *(["--read", str(read)] if read is not None else []), timeout=STEP_TIMEOUT)
-    output = (result.stdout or "").strip()
+    output = (result.stdout or "").strip("\r\n")  # the indent of the first line says it is a finding
     if result.returncode != 0 or not output.splitlines() or not output.splitlines()[-1].startswith("SPEC_GATE: PASS"):
         lines = output.splitlines()  # a finding and the lines that go with it (READ_FIRST shows the user's messages)
         why = [line.strip(" -") if line.startswith("  - ") else line.strip() for n, line in enumerate(lines)

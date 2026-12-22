@@ -262,6 +262,22 @@
       "expect": "on Codex git branch -d / -D / --delete and git worktree remove / prune stop without a record of the user's words, and go on with one for that branch; listing, making and renaming a branch and listing worktrees pass"
     },
     {
+      "name": "test_ki_372_a_worktree_of_its_own_that_is_finished_goes_without_a_question",
+      "ki": "KI-372",
+      "added": "5.2.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "on Codex git worktree remove passes for a worktree this conversation opened, merged and with nothing to lose; one opened by somebody else, not merged, without a commit of its own, with an uncommitted file or with ignored local data waits for the user's words, and a git that does not answer says run it again"
+    },
+    {
+      "name": "test_ki_372_the_conversation_is_found_without_being_named",
+      "ki": "KI-372",
+      "added": "5.2.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "cdx_consent.py without --session finds the conversation of this folder; another folder's and a subagent's are left out; with two in use it asks which one"
+    },
+    {
       "name": "test_ki_372_consent_is_a_record_of_the_users_message",
       "ki": "KI-372",
       "added": "5.2.0",
