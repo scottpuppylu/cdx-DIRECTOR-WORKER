@@ -18,9 +18,11 @@ python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT onboard --execute
 
 **CLI（`codex exec`）實跑的寫入範圍（5.0.0 實跑發現）** `worktree.py` 預設把隔離工作樹開在專案旁的 `<專案>-wt`，而 workspace-write 沙箱裡專案的 `.git` 是唯讀，兩處都寫不了就派不出工單。用 CLI 跑時先給這兩處寫入權：第一輪 `codex exec -s workspace-write -C <專案> --add-dir <專案>-wt --add-dir <專案>/.git`；`codex exec resume` 不收 `--add-dir`，改帶 `-c 'sandbox_workspace_write.writable_roots=["<專案>-wt","<專案>/.git"]'`。Desktop 用完整存取，或在設定把這兩個路徑加進可寫範圍。這是啟動前的環境設定，不是開工後叫使用者動手。
 
-**核准與開工** PO 在聊天中確認初衷。原話、時間及核准快照是真正的安全關卡，沒有人要手動跑命令。啟用 Hook 時，`UserPromptSubmit` 記下使用者打的字；代理跑 `spec_gate.py approve` 時，Hook 用這個對話 rollout 裡使用者自己的原話代跑基板 `approve --from-chat`，結果寫在回給代理的訊息裡（`CDX_SPEC_APPROVAL: PASS` 或 `FAIL`）。代理自己說的話、子代理的對話、命令事後加進紀錄的行都不算。工具路徑用 `cdxdw.py approve`：從 `CODEX_HOME` 下本專案最新的主對話 rollout 唯讀取使用者原話，也可用 `--transcript`、`--session` 指定。總監只讀、派工與審查。取得開工同意後，工作者用 `spec-check` 查規格再施工，總監用 `prepare` 與 `dispatch` 交辦。這兩個入口各自查規格。
+**核准與開工** PO 在聊天中確認初衷。原話、時間及核准快照是真正的安全關卡，沒有人要手動跑命令。啟用 Hook 時，`UserPromptSubmit` 記下使用者打的字；代理跑 `spec_gate.py approve` 時，Hook 用這個對話 rollout 裡使用者自己的原話代跑基板 `approve --from-chat`，結果寫在回給代理的訊息裡（`CDX_SPEC_APPROVAL: PASS` 或 `FAIL`）。代理自己說的話、子代理的對話、命令事後加進紀錄的行都不算。使用者除了卡上那句還說了別的，或之後又說了話時，會列出全文（`READ_FIRST`），代理讀完確定是核准，再加 `--read N` 跑一次。工具路徑用 `cdxdw.py approve`：從 `CODEX_HOME` 下本專案最新的主對話 rollout 唯讀取使用者原話，也可用 `--transcript`、`--session` 指定。總監只讀、派工與審查。取得開工同意後，工作者用 `spec-check` 查規格再施工，總監用 `prepare` 與 `dispatch` 交辦。這兩個入口各自查規格。
 
 `VARIANT.json` 集中登記預設強度 `standard` 和規則來源 `AGENTS.md`。既有專案明寫的強度沿用。Hook 會呼叫基板 `hook_guard.py`，安裝時不要加 `--skip-optional`。既有工具由基板安裝器備份後再換版。
+
+**使用者的要求有沒有進成品（5.2.0，KI-347、KI-374、KI-375）** 安裝會建 `DIRECTOR/REQUESTS.md`（已有的不動）。總監，不是使用者，做兩件事：把還沒做完的要求一個一列記進去；看一次專案的功能開關寫在哪裡，在程式碼或啟動檔裡的填進 `director_work.json` 的 `requests.switch_patterns`，真的沒有就填 `[]`。之後使用者又說的話，Hook 直接從這個對話的 rollout 讀，下一輪開頭列一次給總監；都看過、沒有新要求就跑它印的 `request_ledger.py seen` 那行。
 
 ## 4.0 專案轉接
 
@@ -31,7 +33,8 @@ python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT onboard --execute
 - **KI-190 額度花在哪**。基板 `quota_report.py --transcript ~/.codex/sessions --reader adapters/codex/cdx_usage.py` 讀 Codex 回合紀錄：每個 `token_usage_record` 算一次呼叫，快取 token 從輸入扣出來，子代理的對話算子代理。
 - **DW6、N7**。總監使用 Codex 唯讀權限（CLI 可用 `--sandbox read-only`），並以 `DW_SESSION_ROLE=director` 或 `runtime.roles.director_sessions`（總監把自己的 session 寫入）辨識。 `PreToolUse` 接基板 `hook_guard.py --hook pre-tool`，攔 D01–D06 與總監寫入。安裝加上 Codex 使用者設定的路徑規則。 `apply_patch` 沒有路徑欄位，所以 Hook 會拆出補丁裡每個檔案（`Add`／`Update`／`Delete File` 和 `Move to`），各自帶 `path` 交給 `hook_guard`，任一個被擋就整筆擋。總監只能寫 `runtime.roles.director_may_write` 列出的路徑，產品檔照擋。相對路徑以 Hook 輸入的 `cwd` 解析，沒有 `cwd` 才用專案根目錄。工具路徑用 `check-tool` 吃同款 JSON、拒絕時 exit 2。交付再用基板 `gate_check --final` 驗證獨立審查。原生 Hook 不能代替唯讀沙箱。
 - **N1、N18**。Codex 事件沒有安全的整樹停止介面。只登記自己的子程序，使用基板 `pause_ctl.py stop --root PID`，重啟使用 `pause_ctl.py restart` 並查正在執行的工作和輸入狀態；讀不到 Desktop 真實輸入狀態時，總監在對話裡請使用者回一句確認。效能測試用 `dwlock.py run --class PERF`，功能測試用 FUNC，可依基板上限並行。
-- **N2、N13、N16、N17**。 `Stop` 接基板 `stop_gate.py`，一次擋下未附輸出、仍有可做項目或缺下次喚醒的回報，重新觸發時提醒。沒有 Hook 時用 `check-stop`，stdin 含 session_id 和 last_assistant_message，拒絕時 exit 2。 `quota --wake` 讀新快照，讓基板寫下一次查核時間。讀不到或時間已過就記 `RESET_AT: UNKNOWN` 並在 30 分鐘後輪詢。Desktop 支援同一聊天的排程任務，但獨立 Hook 沒有能替目前聊天設定一次性排程的介面。經授權，總監自己在 Desktop 內排程續接；排不了才在對話裡請使用者回一句（例如「繼續」）。CLI 用 `quota --wake --resume`：讀到下次重置時間後，起一個脫離目前程序的等待程序，時間到在本專案跑 `codex exec resume --last`（或 `--session` 指定的對話）接著做，印 `CDX_RESUME: SCHEDULED`；新排程取代舊的，使用者不用自己打續接命令。每次續接都重讀並重排。檔案中的 `WAKE_AT` 是查核計畫。 [Desktop 排程文件](https://learn.chatgpt.com/docs/automations)
+- **N2、N13、N16、N17**。 `Stop` 接基板 `stop_gate.py`，仍有可做項目或缺下次喚醒的回報擋一次，重新觸發時提醒；說做完卻沒附輸出只提醒（5.2.0，KI-372；交件時 `gate_check.py --final` 照樣擋）。沒有 Hook 時用 `check-stop`，stdin 含 session_id 和 last_assistant_message，拒絕時 exit 2。 `quota --wake` 讀新快照，讓基板寫下一次查核時間。讀不到或時間已過就記 `RESET_AT: UNKNOWN` 並在 30 分鐘後輪詢。Desktop 支援同一聊天的排程任務，但獨立 Hook 沒有能替目前聊天設定一次性排程的介面。經授權，總監自己在 Desktop 內排程續接；排不了才在對話裡請使用者回一句（例如「繼續」）。CLI 用 `quota --wake --resume`：讀到下次重置時間後，起一個脫離目前程序的等待程序，時間到在本專案跑 `codex exec resume --last`（或 `--session` 指定的對話）接著做，印 `CDX_RESUME: SCHEDULED`；新排程取代舊的，使用者不用自己打續接命令。每次續接都重讀並重排。檔案中的 `WAKE_AT` 是查核計畫。 [Desktop 排程文件](https://learn.chatgpt.com/docs/automations)
+- **提醒送到模型（KI-359）**。依 [Codex Hooks](https://learn.chatgpt.com/docs/hooks)，`systemMessage` 只是介面上的警告，`additionalContext` 才是模型看得到的內容。`PreToolUse` 的提醒改走 `additionalContext`；Hook 真的把回答寫出去之後，才把提醒記成「已送達」。`Stop` 的提醒先放著，下一次叫用工具、使用者送出訊息或開始對話時送達。
 - **N13 和 Codex 回合紀錄**。Codex 的回合紀錄（rollout JSONL）和 Claude Code 的格式不同，`Stop` Hook 先轉換再交給 `stop_gate`。這一輪從 `task_started` 起算，Hook 有帶 `turn_id` 就找同一輪的。只有工具真正的輸出算成看過的輸出：`function_call_output`、`custom_tool_call_output`、指令執行結果、MCP 結果、改檔輸出。助理自己寫的文字和程式碼區塊、推理、工具呼叫的參數都不算。轉換依本機 `~/.codex/sessions/` rollout 檔的欄位結構實作，最多讀最後 8 MiB。真實會話的 `Stop` Hook 會不會帶 `transcript_path`，留待交接實測確認。沒帶路徑時，`stop_gate` 退回自己的做法：最近 `output_fresh_s` 秒內寫過的檔案算輸出，任何 ``` 區塊也算。要完整檢查，就改用 `check-stop`，在 stdin 帶上 `transcript_path`（該會話 rollout 檔的路徑）。
 
 ## 新增
@@ -51,11 +54,22 @@ python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT onboard --execute
 
 R6 核准前可讀與研究，可經明確路徑在 `DIRECTOR/` 寫需求與進度。核准前，Hook 會對收到的產品寫入、開工作樹與派工呼叫查規格。核准後，命令攔截依指定規則，受保護路徑的檢查仍有效。其他 Git 操作由 `AGENTS.md` 把關。放行與拒絕結果用合成事件驗過。使用 Hook 路線時，`onboard` 和 `doctor --live` 會核對信任狀態。Codex 宿主可能在 Hook 無法啟動或逾時時放行，見 [Codex Hooks](https://learn.chatgpt.com/docs/hooks)。受管派工、工作樹及發版檢查的工具本身取得失敗或缺失的結果時一律拒絕。
 
-Hook 的 `timeout` 是 40 秒，大於內部逾時的最壞加總（`PreToolUse` 24 秒：補丁各路徑的 `hook_guard` 合計最多 10 秒，`Stop` 14 秒），所以宿主不會在檢查做完前因逾時放行。讀取類工具（`Read`、`Glob`、`Grep`、`WebSearch`、`WebFetch`、`web_search`、`view_image`、`update_plan`、`request_user_input`）照跑基板 `hook_guard`，不查用量線和規格關卡。`exec`／`js` 的 JavaScript 會呼叫內層工具：每個寫死的命令當殼層命令查，內含的補丁照路徑查，只讀的照跑，其他等核准。殼層命令是清單（例如 `["bash","-lc","..."]`）時看真正跑的那段。MCP 工具（`mcp__...`）看名稱的動詞：list、read、search 之類照跑；write、update 之類核准前等規格；send、push、delete、buy 之類收不回來，照下一段要使用者原話。開代理或送話給代理的工具（`spawn_agent`、`send_input` 等）核准前等規格。Hook 不認得的工具名照跑，記進 `DIRECTOR/.dw_state/codex-unlisted.jsonl`（`ALLOW_UNLISTED`）給總監查，不擋。
+Hook 的 `timeout` 是 40 秒，大於內部逾時的最壞加總（`PreToolUse` 24 秒：補丁各路徑的 `hook_guard` 合計最多 10 秒，`Stop` 14 秒），所以宿主不會在檢查做完前因逾時放行。讀取類工具（`Read`、`Glob`、`Grep`、`WebSearch`、`WebFetch`、`web_search`、`view_image`、`update_plan`、`request_user_input`）照跑基板 `hook_guard`，不查用量線和規格關卡。`exec`／`js` 的 JavaScript 會呼叫內層工具：每個寫死的命令當殼層命令查，內含的補丁照路徑查，只讀的照跑，其他等核准。殼層命令是清單（例如 `["bash","-lc","..."]`）時看真正跑的那段。MCP 工具（`mcp__...`）看名稱的動詞：list、read、search 之類照跑；write、update 之類核准前等規格；send、push、delete、buy 之類收不回來，照下一段要有使用者的話可以對。開代理或送話給代理的工具（`spawn_agent`、`send_input` 等）核准前等規格。Hook 不認得的工具名照跑，記進 `DIRECTOR/.dw_state/codex-unlisted.jsonl`（`ALLOW_UNLISTED`）給總監查，不擋。
 
-發布、管理類命令只看命令本身：程式名、git 子命令、`npm run` 之類跑的腳本名和 `--force`／`--hard` 旗標，不看引號內文字，所以 `git commit -m "release notes"` 放行；`git push`、`git -C . tag v1`、`npm publish`、刪除、`--force` 收不回來，使用者在這個對話最新一則訊息明說（例如「可以 push」）才放行。說「不要 push」、話是代理說的、或是更早的訊息都不算；沒說時代理在對話裡先問。複合命令（`;`、`&&`、`|`、重導向、換行）和含 `$` 的 PowerShell 一律拒絕，因為 Hook 無法可靠拆出每段真正執行的命令，寧可多擋。繞法：代理自己拆成單一命令分次執行，不叫使用者開終端機。
+發布、管理類命令只看命令本身：程式名、git 子命令、`npm run` 之類跑的腳本名和 `--force`／`--hard` 旗標，不看引號內文字，所以 `git commit -m "release notes"` 放行；`git push`、`git -C . tag v1`、`npm publish`、刪除、`--force` 收不回來，要對得到使用者說過的話才放行（5.2.0，KI-372，見下一段）。複合命令（`;`、`&&`、`|`、重導向、換行）和含 `$` 的 PowerShell 一律拒絕，因為 Hook 無法可靠拆出每段真正執行的命令，寧可多擋。繞法：代理自己拆成單一命令分次執行，不叫使用者開終端機。
 
-`git stash`、`git tag`、`git config`、`git clean` 改照基板 `hook_guard` 的判斷（`git_change`）：基板判定不改動倉庫的寫法放行，例如 `git stash list`、`git tag -l`、`git config --get user.name`、`git clean -n`。寫入的寫法（`git stash push`／`pop`／`drop`、`git tag v1`、`git config KEY VALUE`、`git clean -f`）照樣擋下。`git push --dry-run` 也照樣擋下，因為它還是會用使用者的憑證連到遠端。這些寫入的寫法也照上一段，要使用者在對話裡明說。
+**使用者的同意怎麼記** 程式不猜使用者那句話是什麼意思，也沒有「同意」「不要」的詞表。代理（總監）讀懂後，用 `cdx_consent.py` 記下「哪一則訊息同意哪一個動作」，Hook 只查事實：那則真的在 rollout 裡、是使用者送的、文字沒變、動作和資料夾一樣、之後沒有還沒讀的話。被擋時 Hook 會印出完整指令，由代理執行，使用者不用多做一步。
+
+| 動作 | `--` 後面寫什麼 | 涵蓋範圍 |
+|---|---|---|
+| `git push` | 原指令，照基板的寫法 | 那個遠端和分支，推的內容更新了照樣算 |
+| 標籤、部署、刪檔等單一命令 | 原指令，一字不差 | 那一個指令、那一個資料夾；刪除要在使用者看過或說過的話裡點名 |
+| MCP 的寄送、刪除、付款 | `tool 工具名 input:雜湊`（Hook 印） | 那一次的內容，用過一次就結束 |
+| 改 `AGENTS.md` 等規則檔 | `edit 檔案` | 那個檔案，只限總監的對話 |
+
+由程式送進對話的訊息（`codex exec`、別的代理轉述）沒有 `client_id`，會列出來要代理讀，但不能拿來當同意。工作線和子代理不能記，回報總監記，記了之後它們也適用。核准之後使用者又說話，動作前停一次列出全文，讀完用 `read` 記「仍有效／改了／取消」。強制推送、`git reset --hard`、`git clean`、整個資料夾刪除照基板 D01–D04 一律不放行。`cdx_consent.py status` 看目前有哪些核准。
+
+`git stash`、`git tag`、`git config`、`git clean` 改照基板 `hook_guard` 的判斷（`git_change`）：基板判定不改動倉庫的寫法放行，例如 `git stash list`、`git tag -l`、`git config --get user.name`、`git clean -n`。寫入的寫法（`git stash push`／`pop`／`drop`、`git tag v1`、`git config KEY VALUE`、`git clean -f`）照樣擋下。`git push --dry-run` 也照樣擋下，因為它還是會用使用者的憑證連到遠端。這些寫入的寫法也照上一段，要有使用者的話可以對。
 
 ## 沿用上游
 

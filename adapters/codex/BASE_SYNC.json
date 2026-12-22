@@ -1,25 +1,23 @@
 {
   "schema": "dw-base-sync/1",
   "adapter": "adapters/codex/",
-  "base_commit": "b60e9b90bdfce3c1a25175219572d6324e86c64a",
+  "base_commit": "4df507cf7adf58d2dcfdbc32dec519ac09f75422",
   "overrides": {
     "README.md": {
-      "why": "Codex entry point, series, installation and platform choices; 5.0.0 release: the base README only moved the series table to 5.0.0 / cld.5 / ds.11 / cdx.17 / agy.10, which this README's series table has too; 5.0.1: the base README only moved the series table to 5.0.1 / cld.6 / ds.12 / cdx.18 / agy.11, which this README's series table has too; 5.1.0: the base README only moved the series table to 5.1.0 / cld.6 / ds.12 / cdx.19 / agy.12, which this README's series table has too",
-      "base_sha256": "2cbe9d57a81ac32acd9a70fa3a557bb36ef987facee625438f96004d3ace2db8"
+      "why": "Codex entry point, series, installation and platform choices; 5.0.0 release: the base README only moved the series table to 5.0.0 / cld.5 / ds.11 / cdx.17 / agy.10, which this README's series table has too; 5.0.1: the base README only moved the series table to 5.0.1 / cld.6 / ds.12 / cdx.18 / agy.11, which this README's series table has too; 5.1.0: the base README only moved the series table to 5.1.0 / cld.6 / ds.12 / cdx.19 / agy.12, which this README's series table has too; 5.2.0: the base README moved the series table to 5.2.0 / cld.7 / ds.13 / cdx.20 / agy.13, which this README's series table has too, and shortened four lines that this README does not have",
+      "base_sha256": "4f2339f77a9c0526938e6e12116439a6ebbec8d1e741719e5d14584794acff04"
     },
     "CHANGELOG.md": {
       "why": "Variant release history and upstream handling table",
-      "base_sha256": "18919b7c1f604b214203323f8e9e4ea3510c9a09685ea68e43a64044f85f47bc"
+      "base_sha256": "64a9b9608f0c9bcc1127b2ede07f2175a0f4993fc2b926b0480cd401d975d0ca"
     },
     "VERSION": {
-      "why": "Codex variant version 5.1.0+cdx.19; the serial continues from 4.0.0+cdx.15 and never resets",
-      "base_sha256": "c0eacacd7e27bbf341d21e7e0e2997a363840a210d8e358d4babaebd765b5bfd"
+      "why": "Codex variant version 5.2.0+cdx.20; the serial continues from 4.0.0+cdx.15 and never resets",
+      "base_sha256": "e791457c25b99d69f3d5ca028f6a7f6d88f7e2d85af5162a92a8c5f3aecf59b0"
     }
   },
   "not_ported": {},
   "variant_files": {
-    "interim_5.1.0/README.md": "Interim for KI-347 / KI-348 until the next version has it built in: a project check and its steps, the same in all five repos",
-    "interim_5.1.0/request_ledger.py": "Interim for KI-347 / KI-348 until the next version has it built in: a project check and its steps, the same in all five repos",
     "AGENTS.md": "Codex native resident rules derived from the common project rules",
     "BASE_VERSION": "Frozen upstream version",
     "CHANGELOG-upstream.md": "Frozen upstream CHANGELOG.md",

@@ -18,21 +18,17 @@ cdxdw 用 **Codex Desktop 或 CLI** 定規格、派工和驗收。選好專案�
 
 **沒寫過程式就選小白模式。** 差別見 `docs/14`「一般模式和小白模式」。
 
-## 防漏查（5.1.0 必做）
-
-裝好 `DIRECTOR/tools/` 後，總監照 [`interim_5.1.0/README.md`](interim_5.1.0/README.md) 做一次；已裝的也補做。防止「做好了，使用者卻拿不到」。
-
 ## 所屬系列
 
-基板 DIRECTOR-WORK `5.1.0`，發版提交 `b60e9b9`（標籤 `v5.1.0`）。
+基板 DIRECTOR-WORK `5.2.0`，提交 `4df507c`（標籤 `v5.2.0`）。
 
 | repo | 平台 | 版號 | 適合什麼情況用 |
 |---|---|---|---|
-| [DW](https://github.com/scottpuppylu/DIRECTOR-WORK) | 共用 | `5.1.0` | 共用規則 |
-| [clddw](https://github.com/scottpuppylu/cld-DIRECTOR-WORKER) | Claude Code | `5.1.0+cld.6` | Claude Hooks |
-| [dshdw](https://github.com/scottpuppylu/dsh-DIRECTOR-WORKER) | DeepSeek | `5.1.0+ds.12` | 輕量派工 |
-| [cdxdw](https://github.com/scottpuppylu/cdx-DIRECTOR-WORKER) | Codex | `5.1.0+cdx.19` | Desktop 工作樹 |
-| [agydw](https://github.com/scottpuppylu/agy-DIRECTOR-WORKER) | Antigravity | `5.1.0+agy.12` | Antigravity 工作區 |
+| [DW](https://github.com/scottpuppylu/DIRECTOR-WORK) | 共用 | `5.2.0` | 共用規則 |
+| [clddw](https://github.com/scottpuppylu/cld-DIRECTOR-WORKER) | Claude Code | `5.2.0+cld.7` | Claude Hooks |
+| [dshdw](https://github.com/scottpuppylu/dsh-DIRECTOR-WORKER) | DeepSeek | `5.2.0+ds.13` | 輕量派工 |
+| [cdxdw](https://github.com/scottpuppylu/cdx-DIRECTOR-WORKER) | Codex | `5.2.0+cdx.20` | Desktop 工作樹 |
+| [agydw](https://github.com/scottpuppylu/agy-DIRECTOR-WORKER) | Antigravity | `5.2.0+agy.13` | Antigravity 工作區 |
 
 ## 新增（只有這個變體有）
 
