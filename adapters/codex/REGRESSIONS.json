@@ -56,7 +56,7 @@
       "added": "5.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "the user's latest message in the Codex rollout; hand-written consent / negation phrases; base D01 for force push"
+      "expect": "5.2.0: with no record of the user's agreement push, tag, MCP send and purchase stop whatever the chat says, and the text gives the command that records it; no word lists in the adapter; commit and read-only git pass; base D01 for force push"
     },
     {
       "name": "test_ki_025_auto_resume",
@@ -136,7 +136,7 @@
       "added": "5.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "writing, moving or deleting AGENTS.md / AGENTS.override.md at any depth or in the Codex home (write tool, patch, code tool patch, shell >, mv, rm, sed -i, Set-Content, Remove-Item) is CDX_AGENTS_MD with G40's strength from guard_rules.json: worker deny even with the user's words; director allowed only when the user's latest words name the change; G40 director deny in guard_rules.json closes that; reading, grep, git diff and other files pass; the installer still writes its AGENTS.md block"
+      "expect": "writing, moving or deleting AGENTS.md / AGENTS.override.md at any depth or in the Codex home (write tool, patch, code tool patch, shell >, mv, rm, sed -i, Set-Content, Remove-Item) is CDX_AGENTS_MD with G40's strength from guard_rules.json: worker deny even with the user's words; director allowed only with the user's words on record for that file (cdx_consent.py, 5.2.0); G40 director deny in guard_rules.json closes that; reading, grep, git diff and other files pass; the installer still writes its AGENTS.md block"
     },
     {
       "name": "test_ki_218_fallback_rules_files_from_config_toml",
@@ -219,7 +219,7 @@
       "added": "5.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "C3W hook #1 / H-182: a Codex spawn_agent message without the project's language (language.user) gets the H-182 reminder as systemMessage and is not stopped; a message with a LANG line gets none"
+      "expect": "C3W hook #1 / H-182: a Codex spawn_agent message without the project's language (language.user) gets the H-182 reminder as additionalContext and is not stopped; a message with a LANG line gets none"
     },
     {
       "name": "test_ki_161_rules_file_edit_logged_after_the_tool",
@@ -243,7 +243,7 @@
       "added": "5.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "KI-260 (C4S): VARIANT.json agent_tools is [{tool: spawn_agent, prompt_field: message}] and the adapter has no agent_hints of its own; after install and approve a spawn_agent call without a reply language gets H-182 exactly once in systemMessage and is not stopped; with agent_tools taken out of the installed VARIANT.json it gets no H-182 (the reminder comes from the base hook_guard / rule_hints only)"
+      "expect": "KI-260 (C4S): VARIANT.json agent_tools is [{tool: spawn_agent, prompt_field: message}] and the adapter has no agent_hints of its own; after install and approve a spawn_agent call without a reply language gets H-182 exactly once in additionalContext and is not stopped; with agent_tools taken out of the installed VARIANT.json it gets no H-182 (the reminder comes from the base hook_guard / rule_hints only)"
     },
     {
       "name": "test_ki_187_192_a9_block_rows_registered",
@@ -252,6 +252,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "KI-187 / KI-192 A9 (C4S): adapters/codex/RULES_REGISTRY.json has one block row (layer cdx) per cdx_hook.BLOCK_RULES id and keeps no purpose fields itself; base rules_registry.purpose_ids finds each table whole; a block row with an unknown id is RULE_NO_PURPOSE; rules_registry check on the checkout is PASS"
+    },
+    {
+      "name": "test_ki_372_consent_is_a_record_of_the_users_message",
+      "ki": "KI-372",
+      "added": "5.2.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "KI-372 on Codex: a push the user agreed to (grant on his message), a commit and a read-only query pass; no record, a record for another target / folder / content, a later message not read yet, a yes taken back, a yes passed on by another agent (no client_id), a delete that is not named and a worker recording it are stopped; an MCP send is good for one time"
     }
   ]
 }

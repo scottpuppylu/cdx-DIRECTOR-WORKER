@@ -13,9 +13,10 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cdx_approval
+import cdx_consent
 from cdx_setup import doctor_command, hooks_enabled
 from cdx_lifecycle import (CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
-                           code_text, language, language_line, nested_tools, patch_targets, pre_tool,
+                           code_text, js_string, language, language_line, nested_tools, patch_targets, pre_tool,
                            record_rules, shell_commands, shell_view, stopping)
 from runtime import TOOLS, Refused, base_module, checkout, contained, git, primary, specification
 
@@ -34,7 +35,7 @@ GATE_SCRIPTS = {"spec_gate.py", "gate_check.py"}
 # config --get / --list / one key, clean -n). Their read forms are not operator-only; every write form still is.
 # push stays operator-only even as a dry run: it still reaches the remote with the user's credentials.
 GIT_READ_FORMS = {"stash", "tag", "config", "clean"}
-# 5.0.0 KI-024: the action a word of an operator-only command stands for (cdx_approval.ACTION_WORDS).
+# 5.0.0 KI-024: the action a word of an operator-only command stands for.
 ACTION_OF = {"rm": "delete", "rmdir": "delete", "del": "delete", "remove-item": "delete"}
 # 5.0.0 KI-021: tools that neither write nor reach outside (waiting, talking to the user, a note to a subagent the
 # agent already runs) pass like the reading tools; tools that start or steer other agents or worktrees, or type into
@@ -44,7 +45,7 @@ QUIET_TOOLS = {"wait", "sleep", "send_message_to_user_async", "followup_task"}
 DISPATCH_TOOLS = {"Agent", "spawn_agent", "send_input", "send_message", "EnterWorktree", "create_worktree",
                   "write_stdin"}
 # MCP tools (mcp__server__tool) by the first word of the tool's name: reading verbs pass; sending, publishing,
-# deleting and paying need the user's words in the chat (KI-024); anything else waits for the approved spec.
+# deleting and paying need the user's words on record (KI-024, KI-372); anything else waits for the approved spec.
 MCP_READ = {"get", "list", "read", "search", "find", "query", "fetch", "describe", "show", "view", "lookup", "count",
             "check", "inspect", "preview", "resolve", "explain", "validate", "whoami", "status", "info", "analyze",
             "aggregate", "summarize"}
@@ -53,6 +54,7 @@ MCP_CONSENT = {"send": "send", "post": "send", "share": "send", "forward": "send
                "merge": "push", "delete": "delete", "remove": "delete", "trash": "delete", "destroy": "delete",
                "drop": "delete", "purge": "delete", "pay": "pay", "purchase": "pay", "buy": "pay", "transfer": "pay",
                "charge": "pay", "refund": "pay"}
+WORKDIR_LITERAL = re.compile(r"""\bworkdir["']?\s*:\s*(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)')""")
 COMPOUND = "看不出實際動作的複合命令：請拆成單一命令分次執行。"
 # 5.0.0 common rule 3: every stop this hook makes, why a reminder is not enough, the way out, and calls that must
 # pass (`negatives`, at least 3). 5.0.0 KI-251 (C4V CDX1): the field is `negatives` as in the base modules, this file
@@ -71,14 +73,14 @@ BLOCK_RULES = [
                {"tool_name": "mcp__files__list_files", "tool_input": {}},
                {"tool_name": "future_tool", "tool_input": {}}]},
     {"id": "CDX_IRREVERSIBLE",
-     "purpose": "push、tag、發布、部署、刪除、reset、強制、對外發送、付款這類收不回來的動作，要使用者親口說要做",
+     "purpose": "push、tag、發布、部署、刪除、reset、強制、對外發送、付款這類收不回來的動作，要對得到使用者說過的話",
      "why_not_remind": "動作一跑就收不回來（遠端、別人的信箱、錢）；提醒在動作之後才看得到",
-     "way_out": "在對話裡說要做什麼；使用者最新一則訊息說「可以 push」之類的同意，代理就執行",
+     "way_out": "使用者說過了：代理讀懂那則，用 cdx_consent.py grant 記下來再跑一次，使用者不用多做；還沒說過：在對話裡說要做什麼，問他",
      "negatives": [{"tool_name": "Bash", "tool_input": {"command": 'git commit -m "release notes"'}, "locked": True},
                {"tool_name": "Bash", "tool_input": {"command": "git stash list"}, "locked": True},
                {"tool_name": "Bash", "tool_input": {"command": "git push origin topic"}, "locked": True,
-                "said": "好，可以 push 上去"},
-               {"tool_name": "mcp__mail__send_message", "tool_input": {}, "said": "對，寄出去吧"}]},
+                "said": "那個分支就照你講的處理吧"},
+               {"tool_name": "mcp__mail__send_message", "tool_input": {}, "said": "內容沒問題，就這樣"}]},
     {"id": "CDX_PROTECTED_PATHS",
      "purpose": "閘門程式、快照、核准紀錄和 .git／.codex 等設定不由代理改",
      "why_not_remind": "改了閘門就等於沒有閘門；事後提醒時紀錄已經被換掉",
@@ -92,7 +94,7 @@ BLOCK_RULES = [
                 "project_doc_fallback_filenames 列的檔名）由使用者或總監定，"
                 "代理不自己改；地位同 Claude 的 CLAUDE.md，強度照基板 G40",
      "why_not_remind": "代理改掉自己的規則檔，就能拿掉其他所有護欄；提醒出現時規則已經換掉，下一輪起就照新規則走",
-     "way_out": "使用者自己改這個檔；總監的對話裡，使用者最新一則訊息明說「可以，改 AGENTS.md」就放行（Codex 沒有確認視窗）；"
+     "way_out": "使用者自己改這個檔；總監的對話裡，使用者說過要改，總監用 cdx_consent.py grant 記下那則就放行（Codex 沒有確認視窗）；"
                 "讀、搜尋、寫別的檔照常",
      "refines": "G40",
      "negatives": [{"tool_name": "Bash", "tool_input": {"command": "cat AGENTS.md"}},
@@ -163,8 +165,8 @@ def base_denial(reason):
 # AGENTS.md). Writing, moving or deleting one, by a write tool, a patch or a shell line (> , mv, rm, sed -i,
 # Set-Content ...), is matched by the base hook_guard's own path-rule matcher (shell_write), with the decision of the
 # base rule G40 (CLAUDE.md) read from guard_rules.json: worker deny, director ask. Codex fails open on a hook "ask"
-# (it reports the hook as failed and runs the call), so an ask here is the KI-024 route: the user's latest message
-# names the change. The installer's own AGENTS.md block (cdx_setup) is written by Python, not by a tool call.
+# (it reports the hook as failed and runs the call), so an ask here is the KI-024 route: the user's words
+# on record (cdx_consent.py) cover the change of that file. The installer's own AGENTS.md block (cdx_setup) is written by Python, not by a tool call.
 # KI-218: the names in project_doc_fallback_filenames (read where Codex reads it: the Codex home config.toml and each
 # project .codex/config.toml from the project root down to the cwd, learn.chatgpt.com/docs/config-file/config-advanced)
 # are rules files too, at any depth. A config that is missing, cannot be read or lists nothing keeps the scope above;
@@ -282,7 +284,13 @@ def rules_file_check(call, director, work):
         return None  # 5.0.0 C2W: one rule checked with the base matcher (hook_guard.check_rule)
     decision = mirrored_decision(guard, session_profile(call, director))
     if decision == "ask":
-        why = cdx_approval.consent(call, director, {"rules"})
+        paths = [probe["tool_input"]["file_path"] for probe in probes if probe.get("tool_name") == "Edit"]
+        commands = shell_commands(call) or []
+        words = ["edit", *paths] if paths else cdx_consent.words_in(commands[0]) if len(commands) == 1 else []
+        folder = run_folder(call, work)
+        if not words or folder is None:
+            return denial(f"{RULES_FILE_TEXT}一次只跑一個命令，才對得到使用者說的話。", "CDX_AGENTS_MD")
+        why = cdx_consent.refusal(call, words, folder)
         return denial(f"{RULES_FILE_TEXT}{why}", "CDX_AGENTS_MD") if why else None
     if decision in ("remind", "none"):
         return None
@@ -497,12 +505,66 @@ def operator_only(words):
     return bool(operator_actions(words)) or approve_command(words)
 
 
-def operator(call, director, words):
-    """KI-023: an approve is done by the hook itself from the user's own chat words; KI-024: any other operator-only
-    command runs when the user's latest message names it."""
+def read_number(words):
+    """The N of `--read N` (spec_gate READ_FIRST), or None."""
+    for word, after in zip(words, [*words[1:], ""]):
+        value = after if word == "--read" else word[7:] if word.startswith("--read=") else ""
+        if value.isascii() and value.isdigit():
+            return int(value)
+    return None
+
+
+def run_folder(call, work):
+    """The folder the command runs in: the tool's own workdir, else the session's; None when the code of a code tool names
+    one that cannot be read or more than one."""
+    here = Path(call.get("cwd") or work)
+    data, code = call.get("tool_input"), code_text(call) if call.get("tool_name") in CODE_TOOLS else None
+    if code is None:
+        given = data.get("workdir") if isinstance(data, dict) else None
+        return here / given if isinstance(given, str) and given else here
+    named = re.findall(r"\bworkdir\b", code)
+    read = [js_string(a or b) for a, b in WORKDIR_LITERAL.findall(code)]
+    if len(read) != len(named) or None in read or len(set(read)) > 1:
+        return None
+    return here / read[0] if read else here
+
+
+def operator(call, director, work, command, words):
+    """KI-023: an approve is done by the hook itself from the user's own chat words. KI-024 / KI-372: any other
+    operator-only command runs when the user's words on record cover exactly it (cdx_consent.py); no wording is judged."""
     if approve_command(words):
-        return denial(cdx_approval.approve(call, director)[1], "CDX_SPEC_BEFORE_LOCK")
-    why = cdx_approval.consent(call, director, operator_actions(words))
+        return denial(cdx_approval.approve(call, director, read_number(words))[1], "CDX_SPEC_BEFORE_LOCK")
+    folder = run_folder(call, work)
+    if folder is None:
+        return denial("這段程式的 workdir 看不出是哪個資料夾：把這個命令單獨跑，workdir 直接寫出來。")
+    exact = cdx_consent.words_in(command)
+    why = cdx_consent.refusal(call, exact, folder)
+    if why:
+        return denial(why, "CDX_IRREVERSIBLE")
+    released(call, director, work, " ".join(exact))
+    return {}
+
+
+def released(call, director, work, action):
+    """KI-372: what ran because of the user's words is a rule_override line in the action log, as the base hook writes."""
+    try:
+        module = audit_module()
+        module.append_event(audit_path(work, director), "rule_override", "CDX_IRREVERSIBLE",
+                            "released by the user's words on record (cdx_consent.py status)",
+                            {"status": "released", "action": action[:500]}, call.get("session_id"))
+    except Exception:  # noqa: BLE001 - the log is a record, never a reason to block or allow
+        pass
+
+
+def recording(call, director, command, words):
+    """KI-372: {} for the command that records or shows the user's words, a denial when a worker or a subagent records them
+    (the base consent_writer rule), None for any other command."""
+    if not cdx_consent.own_command(words):
+        return None
+    roles = base_module("_runtime").load_runtime(director / "director_work.json")[0]["roles"]
+    who = dict(call, agent_id=call.get("agent_id") or ("subagent" if cdx_consent.main_thread(cdx_consent.transcript(call)) is False else None))
+    why = base_guard().consent_writer(who, command.replace("cdx_consent.py", "consent.py"), roles.get("director_sessions") or None,
+                                      session_profile(who, director))
     return denial(why, "CDX_IRREVERSIBLE") if why else {}
 
 
@@ -534,8 +596,11 @@ def check_command(command, call, director, work):
         return {}
     if not words:
         return denial(COMPOUND, "CDX_COMPOUND")
+    record = recording(call, director, command, cdx_consent.words_in(command))
+    if record is not None:
+        return record
     if operator_only(words):
-        return operator(call, director, words)
+        return operator(call, director, work, command, words)
     return None
 
 
@@ -596,8 +661,12 @@ def check_tool(call, director, work):
         if verb in MCP_READ:
             return {}
         if verb in MCP_CONSENT:
-            why = cdx_approval.consent(call, director, {MCP_CONSENT[verb]})
-            return denial(why, "CDX_IRREVERSIBLE") if why else {}
+            words = ["tool", name, cdx_consent.input_mark(data)]  # this input only, and once
+            why = cdx_consent.refusal(call, words, Path(call.get("cwd") or work), once=True)
+            if why:
+                return denial(why, "CDX_IRREVERSIBLE")
+            released(call, director, work, " ".join(words))
+            return {}
         return gate(director)
     rules_file = rules_file_check(call, director, work)
     if rules_file:
@@ -676,12 +745,12 @@ def respond(call, director):
 def false_block_probe(rule_id, negative):
     """5.0.0 KI-251 (C4V CDX1): True when check_tool would still stop the call of one BLOCK_RULES entry (a negative of
     `rule_id` that is stopped is a false block). The call runs in a throwaway project: `locked` stands for an approved
-    brief (the spec gate answers as if approved, else as before approval), `said` is the user's latest message in the
-    chat (else none), and CODEX_HOME is an empty folder, so the host's Codex settings and rollouts are never read.
+    brief (the spec gate answers as if approved, else as before approval), `said` is a message of the user in a rollout,
+    recorded for this call as the agent does it (cdx_consent.py grant), and CODEX_HOME is an empty folder, so the host's Codex settings and rollouts are never read.
     Any stop counts (deny or ask), whichever rule gives it. rule_id is not needed to decide: each negative must pass."""
     import tempfile
     call = negative if isinstance(negative, dict) else {}
-    saved_gate, saved_words, saved_home = globals()["gate"], cdx_approval.latest_words, os.environ.get("CODEX_HOME")
+    saved_gate, saved_home, thread = globals()["gate"], os.environ.get("CODEX_HOME"), "00000000-0000-4000-8000-000000000001"
     with tempfile.TemporaryDirectory(prefix="dw-cdx-probe-") as temporary:
         work = Path(temporary).resolve() / "project"
         (work / ".git").mkdir(parents=True)
@@ -690,13 +759,26 @@ def false_block_probe(rule_id, negative):
         os.environ["CODEX_HOME"] = str(work.parent / "codex-home")
         globals()["gate"] = (lambda director: {}) if call.get("locked") else (
             lambda director: denial("初衷卡還沒核准", "CDX_SPEC_BEFORE_LOCK"))
-        cdx_approval.latest_words = lambda each, director: str(call.get("said") or "")
         try:
+            if call.get("said"):
+                for args in (("init", "-q"), ("remote", "add", "origin", "https://example.invalid/x.git")):
+                    subprocess.run(["git", "-C", str(work), *args], capture_output=True, timeout=20, check=True)
+                day = work.parent / "codex-home" / "sessions" / "2026" / "01" / "01"
+                day.mkdir(parents=True)
+                (day / f"rollout-2026-01-01T00-00-00-{thread}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in (
+                    {"type": "session_meta", "payload": {"id": thread, "source": "vscode", "thread_source": "user"}},
+                    {"type": "event_msg", "timestamp": "2026-01-01T00:00:01Z", "payload": {
+                        "type": "item_completed", "thread_id": thread, "item": {
+                            "type": "UserMessage", "id": "user-message-1", "client_id": "c",
+                            "content": [{"type": "text", "text": call["said"]}]}}})), encoding="utf-8")
+                name, data = call.get("tool_name"), call.get("tool_input")
+                words = ["tool", name, cdx_consent.input_mark(data)] if name.startswith("mcp__") else cdx_consent.words_in(data["command"])
+                cdx_consent.book().grant("user-message-1", words, str(work), session=thread)
             reply = check_tool({"hook_event_name": "PreToolUse", "tool_name": call.get("tool_name"),
-                                "tool_input": call.get("tool_input"), "cwd": str(work), "session_id": "probe"},
+                                "tool_input": call.get("tool_input"), "cwd": str(work), "session_id": thread},
                                work / "DIRECTOR", work)
         finally:
-            globals()["gate"], cdx_approval.latest_words = saved_gate, saved_words
+            globals()["gate"] = saved_gate
             if saved_home is None:
                 os.environ.pop("CODEX_HOME", None)
             else:

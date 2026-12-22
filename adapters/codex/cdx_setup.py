@@ -25,7 +25,7 @@ INSTALLED_SKILL = ".agents/" + SKILL
 # selftest_cdx locks this.
 HOOK_TIMEOUT = 40
 ADAPTER_FILES = (SKILL, "artifacts.py", "cdx_usage.py", "runtime.py", "cdxdw.py", "cdx_setup.py", "cdx_hook.py", "cdx_rpc.py", "cdx_review.py",
-                 "desktop.py", "cdx_lifecycle.py", "cdx_approval.py", "BASE_SYNC.json", "VARIANT.json")
+                 "desktop.py", "cdx_lifecycle.py", "cdx_approval.py", "cdx_consent.py", "BASE_SYNC.json", "VARIANT.json")
 
 
 def path_at(root, *parts):

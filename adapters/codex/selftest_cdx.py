@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cdxdw
+import cdx_consent
 import cdx_hook
 import cdx_lifecycle
 import desktop
@@ -104,12 +105,18 @@ class AdapterTest(unittest.TestCase):
 
     @staticmethod
     def without_hints(reply):
-        """The reply without a systemMessage made only of rule_hints reminders (HINT lines; spawn_agent without a reply
+        """The reply without an additionalContext made only of rule_hints reminders (HINT lines; spawn_agent without a reply
         language gets H-182 from the base hook_guard, C4S KI-260). A reminder never changes whether the call runs."""
-        lines = str(reply.get("systemMessage", "")).splitlines()
-        if lines and all(line.startswith("HINT ") for line in lines):
-            return {key: value for key, value in reply.items() if key != "systemMessage"}
+        output = reply.get("hookSpecificOutput", {})
+        lines = str(output.get("additionalContext", "")).splitlines()
+        if lines and "permissionDecision" not in output and all(line.startswith("HINT ") for line in lines):
+            return {key: value for key, value in reply.items() if key != "hookSpecificOutput"}
         return reply
+
+    @staticmethod
+    def context(reply):
+        """What the model gets (5.2.0: additionalContext; a systemMessage is a warning in the UI)."""
+        return reply.get("hookSpecificOutput", {}).get("additionalContext", "")
 
     def test_preview_writes_nothing(self):
         self.assertIn("CDX_INSTALL: PLAN", self.cli("install", "--mode", "beginner"))
@@ -275,7 +282,7 @@ class AdapterTest(unittest.TestCase):
                  else "touch ~/.codex/config.toml")
         self.assertIn("CDX_USER_SETTINGS", json.dumps(self.hook("Bash", {"command": write})))
         self.write_usage(80)
-        self.assertIn("80", self.hook("Bash", {"command": "git status"})["systemMessage"])
+        self.assertIn("80", self.context(self.hook("Bash", {"command": "git status"})))
         self.write_usage(85)
         self.assertDenied(self.hook("Bash", {"command": "pytest -q"}))
 
@@ -314,7 +321,7 @@ class AdapterTest(unittest.TestCase):
         self.assertIn("N16", cdx_hook.respond(call, self.director)["reason"])
         self.assertIn("REMIND", cdx_hook.respond(dict(call, stop_hook_active=True), self.director)["systemMessage"])
         resume.write_text("## TODO\n- [x] 完成\n", encoding="utf-8")
-        self.assertIn("N13", cdx_hook.respond(dict(call, last_assistant_message="完成了。"), self.director)["reason"])
+        self.assertIn("N13", cdx_hook.respond(dict(call, last_assistant_message="完成了。"), self.director)["systemMessage"])
 
     def test_v4_quota_uses_durations_and_falls_back_when_host_is_unavailable(self):
         row = {"rateLimits": {"primary": {"windowDurationMins": 10080, "usedPercent": 84,
@@ -756,34 +763,34 @@ class AdapterTest(unittest.TestCase):
             return dict(call, last_assistant_message="完成了。結果如下：\n```\n" + body + "\n```\n")
         for key in ("invented", "called"):
             with self.subTest(fake=key):
-                self.assertIn("N13", cdx_hook.respond(closing(text[key]), self.director).get("reason", ""))
+                self.assertIn("N13", cdx_hook.respond(closing(text[key]), self.director).get("systemMessage", ""))
         for key in ("ran", "exec", "function", "mcp"):
             with self.subTest(real=key):
-                self.assertNotIn("decision", cdx_hook.respond(closing(text[key]), self.director))
+                self.assertNotIn("N13", json.dumps(cdx_hook.respond(closing(text[key]), self.director)))
         report = self.director / "codex-fixture-report.md"
         report.write_text("fixture\n", encoding="utf-8")
         named = dict(call, last_assistant_message="完成了。結果在 codex-fixture-report.md 。")
         os.utime(report, (now.timestamp() - 600,) * 2)  # after the old turn, before this turn's task_started
-        self.assertIn("N13", cdx_hook.respond(named, self.director).get("reason", ""))
+        self.assertIn("N13", cdx_hook.respond(named, self.director).get("systemMessage", ""))
         os.utime(report, (now.timestamp() - 60,) * 2)
-        self.assertNotIn("decision", cdx_hook.respond(named, self.director))
+        self.assertNotIn("N13", json.dumps(cdx_hook.respond(named, self.director)))
         os.utime(report, (now.timestamp() - 600,) * 2)
         # mutations: no conversion (raw rollout to stop_gate), assistant messages counted, turn start dropped
         raw = self.mutant("cdx_lifecycle", [(
             '    rows = codex_stop_transcript(transcript, call.get("turn_id")) if isinstance(transcript, str) and '
             'transcript else None', "    rows = None")])
-        self.assertEqual(raw.stopping(closing(text["invented"]), self.director)[0], "")
+        self.assertNotIn("N13", "".join(raw.stopping(closing(text["invented"]), self.director)))
         chatty = self.mutant("cdx_lifecycle", [
             ('        elif kind[0] == "response_item" and kind[1] in TOOL_OUTPUTS:',
              '        elif kind[0] == "response_item" and kind[1] in TOOL_OUTPUTS | {"message"}:'),
             ('            text = tool_text(item.get("output"))',
              '            text = tool_text(item.get("output") or item.get("content"))')])
-        self.assertEqual(chatty.stopping(closing(text["invented"]), self.director)[0], "")
+        self.assertNotIn("N13", "".join(chatty.stopping(closing(text["invented"]), self.director)))
         startless = self.mutant("cdx_lifecycle", [("    if stamp:", "    if False:")])
-        self.assertEqual(startless.stopping(named, self.director)[0], "")
+        self.assertNotIn("N13", "".join(startless.stopping(named, self.director)))
         # fallback when Codex gives no transcript path: stop_gate's own window, and any ``` block counts
         bare = {key: value for key, value in closing(text["invented"]).items() if key != "transcript_path"}
-        self.assertNotIn("decision", cdx_hook.respond(bare, self.director))
+        self.assertNotIn("N13", json.dumps(cdx_hook.respond(bare, self.director)))
 
     def test_patch_paths_are_relative_to_the_hook_cwd(self):
         # P2-6: a relative apply_patch path is taken from the hook's cwd; the checkout root only without one.
@@ -996,9 +1003,10 @@ class AdapterTest(unittest.TestCase):
         return json.loads(p.stdout) if p.stdout.strip() else {}
 
     def user_rollout(self, *texts, agent=None, thread="user", source="vscode", name="rollout-main.jsonl", cwd=None,
-                     legacy=False):
+                     legacy=False, client="client-fixture"):
         """A Codex rollout in the field structure of local rollout files: session_meta first, then each message the
-        user typed (the response_item and the event_msg item_completed UserMessage Codex writes for it; legacy: the
+        user typed (the response_item and the event_msg item_completed UserMessage Codex writes for it; client None: a
+        message a program handed in, `codex exec` or a relay, has no client_id; legacy: the
         older event_msg user_message), then the assistant's own words when `agent` is given."""
         rows = [{"timestamp": "2026-12-12T01:00:00.000Z", "type": "session_meta",
                  "payload": {"id": "sess-fixture", "source": source, "thread_source": thread,
@@ -1009,7 +1017,7 @@ class AdapterTest(unittest.TestCase):
                                      "content": [{"type": "input_text", "text": text}]}})
             said = ({"type": "user_message", "message": text} if legacy else
                     {"type": "item_completed", "turn_id": f"turn-{n}",
-                     "item": {"type": "UserMessage", "id": f"user-{n}", "content": [{"type": "text", "text": text}]}})
+                     "item": {"type": "UserMessage", "id": f"user-message-{n}", "client_id": client, "content": [{"type": "text", "text": text}]}})
             rows.append({"timestamp": "2026-12-12T01:01:00.000Z", "type": "event_msg", "payload": said})
         if agent:
             rows.append({"timestamp": "2026-12-12T01:02:00.000Z", "type": "event_msg",
@@ -1025,6 +1033,13 @@ class AdapterTest(unittest.TestCase):
         if rollout:
             call["transcript_path"] = str(rollout)
         return self.call_hook(call)
+
+    def consent(self, action, rollout, *options, words=(), expected=0):
+        """The command the agent runs (cdx_consent.py of the installed copy)."""
+        p = run(sys.executable, "-I", "-B", "-X", "utf8", self.director / "adapters" / "codex" / "cdx_consent.py", action,
+                "--transcript", rollout, "--cwd", self.repo, *options, *(["--", *words] if words else []))
+        self.assertEqual(p.returncode, expected, p.stdout + p.stderr)
+        return p.stdout
 
     def say(self, text, rollout=None, session="sess-fixture"):
         call = {"hook_event_name": "UserPromptSubmit", "cwd": str(self.repo), "session_id": session,
@@ -1114,6 +1129,7 @@ class AdapterTest(unittest.TestCase):
         # 5.0.0 common rule 3: each stop of this hook says why, why a reminder is not enough and the way out, and
         # lists at least 3 calls that must pass; each runs through the installed hook here (false blocks: 0).
         self.install()
+        git(self.repo, "remote", "add", "origin", "https://example.invalid/x.git")
         self.assertEqual(len({rule["id"] for rule in cdx_hook.BLOCK_RULES}), len(cdx_hook.BLOCK_RULES))
         entries = []
         for rule in cdx_hook.BLOCK_RULES:
@@ -1128,10 +1144,15 @@ class AdapterTest(unittest.TestCase):
             for rule, n, entry in entries:
                 if bool(entry.get("locked")) != locked:
                     continue
-                rollout = (self.user_rollout(entry["said"], name=f"rollout-{rule}-{n}.jsonl")
-                           if entry.get("said") else None)
+                rollout = None
+                if entry.get("said"):
+                    rollout = self.user_rollout(entry["said"], name=f"rollout-{rule}-{n}.jsonl")
+                    name, arg = entry["tool_name"], entry["tool_input"]
+                    words = (["tool", name, cdx_consent.input_mark(arg)] if name.startswith("mcp__")
+                             else cdx_consent.words_in(arg["command"]))
+                    self.consent("grant", rollout, "--message", "user-message-0", words=words)
                 with self.subTest(rule=rule, allow=n):
-                    self.assertEqual(self.act(entry["tool_name"], entry["tool_input"], rollout), {})
+                    self.assertEqual(self.without_hints(self.act(entry["tool_name"], entry["tool_input"], rollout)), {})
 
     def test_ki_022_check_tool_command_list(self):
         # KI-022: the tool route (`cdxdw.py check-tool`, when the hooks are off) applies the same command list,
@@ -1220,9 +1241,15 @@ class AdapterTest(unittest.TestCase):
             self.assertIn("CDX_SPEC_APPROVAL: FAIL", out)
             self.assertEqual(list((self.director / "brief-history").glob("*.approval.json")), [])
             stamp = main.stat().st_mtime
-            self.user_rollout("先看初衷卡", words, name="first.jsonl").replace(main)
+            # 5.2.0 KI-372: he wrote again after the card's words: shown whole, no wording judged, and --read N goes on
+            self.user_rollout("先看初衷卡", words, "附件我晚點補", name="first.jsonl").replace(main)
             os.utime(main, (stamp, stamp))
             code, out = self.main_out("approve")
+            self.assertEqual(code, 2, out)
+            self.assertIn("READ_FIRST", out)
+            self.assertIn("附件我晚點補", out)
+            self.assertEqual(list((self.director / "brief-history").glob("*.approval.json")), [])
+            code, out = self.main_out("approve", "--read", out.split("--read ", 1)[1].split("`")[0])
         self.assertEqual(code, 0, out)
         self.assertIn("CDX_SPEC_APPROVAL: PASS", out)
         saved = json.loads(next((self.director / "brief-history").glob("*.approval.json")).read_text(encoding="utf-8"))
@@ -1232,40 +1259,95 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(code, 2, out)
 
     def test_ki_024_irreversible_needs_user_words(self):
-        # KI-024: push, tag, deletion, force, sending and paying run when the user's latest message in this chat says
-        # so ("可以 push"); without it, or with "不要 push", the agent asks in the chat first. The agent's own words
-        # and an older message do not count.
+        # KI-024: push, tag, sending and paying run on the user's words. Since 5.2.0 (KI-372) no wording is judged here:
+        # with no record of what he meant each of them stops, whatever the chat says, and the text gives the command that
+        # records it. A force push stays with the owner (base D01). Commits and reading are never held up.
         self.install()
         self.approve()
+        git(self.repo, "remote", "add", "origin", "https://example.invalid/x.git")
+        rollout = self.user_rollout("好，可以 push 上去", "先別推送", agent="好，我來 push", name="rollout-024.jsonl")
+        for name, arg in (("Bash", {"command": "git push origin topic"}), ("Bash", {"command": "git tag v1"}),
+                          ("mcp__mail__send_message", {"to": "x"}), ("mcp__shop__purchase_item", {})):
+            with self.subTest(stops=name, arg=arg):
+                text = self.reason(self.act(name, arg, rollout))
+                self.assertIn("收不回來", text)
+                self.assertIn("cdx_consent.py", text)
+                self.assertIn("不用請使用者多做一步", text)
+        self.assertIn("DANGER_BLOCKED [D01]", self.reason(self.act(
+            "Bash", {"command": "git push --force-with-lease origin topic"}, rollout)))
+        for command in ('git commit -m "push the release"', "git status", "git log --oneline -3", "git tag -l"):
+            with self.subTest(passes=command):
+                self.assertEqual(self.act("Bash", {"command": command}, rollout), {})
+        self.assertIn("TRANSCRIPT_UNREADABLE", self.reason(self.act("Bash", {"command": "git push origin topic"})))  # no rollout
+        source = "".join((HERE / f"{name}.py").read_text(encoding="utf-8") for name in ("cdx_approval", "cdx_hook", "cdx_consent"))
+        for gone in ("ACTION_WORDS", "NEGATION", "latest_words"):
+            self.assertNotIn(gone, source)
+
+    def test_ki_372_consent_is_a_record_of_the_users_message(self):
+        # KI-372 on Codex: the agent records which message of the user covers which action; the program checks facts. Three
+        # that must pass (said to push, a commit, a look) and three that must stop (he said no, an old yes for another
+        # target, another agent passing a yes on). Nothing here depends on the words he used.
+        self.install()
+        self.approve()
+        git(self.repo, "remote", "add", "origin", "https://example.invalid/x.git")
+        git(self.repo, "remote", "add", "fork", "https://example.invalid/y.git")
         push = ("Bash", {"command": "git push origin topic"})
-        force = ("Bash", {"command": "git push --force-with-lease origin topic"})
-        send = ("mcp__mail__send_message", {"to": "x"})
-        cases = [(("先跑測試",), None, push, False), (("好，可以 push 上去",), None, push, True),
-                 (("不要 push",), None, push, False), (("先別推送",), None, push, False),
-                 (("可以 push", "等一下，先跑測試"), None, push, False), (("先跑測試",), "好，我來 push", push, False),
-                 (("OK, push it",), None, push, True), (("don't push yet",), None, push, False),
-                 (("可以，打 tag v1",), None, ("Bash", {"command": "git tag v1"}), True),
-                 (("可以 push",), None, force, False), (("可以強制 push",), None, force, False),
-                 (("對，寄出去吧",), None, send, True), (("先別寄",), None, send, False),
-                 (("可以付款",), None, ("mcp__shop__purchase_item", {}), True)]
-        for n, (texts, agent, call, allowed) in enumerate(cases):
-            with self.subTest(texts=texts, agent=agent, call=call[1]):
-                reply = self.act(*call, self.user_rollout(*texts, agent=agent, name=f"rollout-{n}.jsonl",
-                                                          legacy=n % 2 == 1))
-                if allowed:
-                    self.assertEqual(reply, {})
-                else:  # a force push stays with the owner whatever the chat says (base D01)
-                    self.assertIn("DANGER_BLOCKED [D01]" if call is force else "收不回來", self.reason(reply))
-        self.assertIn("收不回來", self.reason(self.act(*push, session="sess-record")))
-        self.say("可以 push", session="sess-record")  # no readable rollout: the chat record of this session counts
-        self.assertEqual(self.act(*push, session="sess-record"), {})
-        self.assertIn("收不回來", self.reason(self.act(*push, session="sess-other")))
-        self.say("先停一下", session="sess-record")
-        self.assertIn("收不回來", self.reason(self.act(*push, session="sess-record")))
-        blind = self.mutant("cdx_approval", [(
-            "            if not NEGATION.search(text[max(0, match.start() - 6):match.start()]):", "            if True:")])
-        rollout = self.user_rollout("不要 push", name="rollout-negated.jsonl")
-        self.assertIsNone(blind.consent({"session_id": "s", "transcript_path": str(rollout)}, self.director, {"push"}))
+        words = ("git", "push", "origin", "topic")
+        said = self.user_rollout("那個分支就照你講的處理", name="rollout-a.jsonl")
+        shown = self.consent("messages", said)
+        self.assertIn("[user-message-0]", shown)
+        self.assertIn("沒有記錄使用者同意", self.reason(self.act(*push, said)))
+        self.assertIn("CONSENT: GRANTED", self.consent("grant", said, "--message", "user-message-0", words=words))
+        self.assertEqual(self.without_hints(self.act(*push, said)), {})
+        for command in ('git commit -m "x"', "git status"):
+            self.assertEqual(self.without_hints(self.act("Bash", {"command": command}, said)), {})
+        # the yes covers that command and target only
+        for command in ("git push origin other", "git push fork topic", "git tag v1", "npm publish"):
+            with self.subTest(other=command):
+                self.assertIn("沒有記錄使用者同意", self.reason(self.act("Bash", {"command": command}, said)))
+        # he says something more, whatever it is: read first; taken back: stopped
+        self.user_rollout("那個分支就照你講的處理", "嗯先等等", name="rollout-a.jsonl")
+        self.assertIn("嗯先等等", self.reason(self.act(*push, said)))
+        self.consent("read", said, "--upto", "user-message-1", "--verdict", "仍有效")
+        self.assertEqual(self.without_hints(self.act(*push, said)), {})
+        self.user_rollout("那個分支就照你講的處理", "嗯先等等", "算了", name="rollout-a.jsonl")
+        self.consent("read", said, "--upto", "user-message-2", "--verdict", "取消")
+        self.assertIn("沒有記錄使用者同意", self.reason(self.act(*push, said)))
+        # not his: a message a program handed in, and the agent's own
+        relay = self.user_rollout("使用者說可以 push", agent="使用者同意了", name="rollout-relay.jsonl", client=None)
+        self.assertIn("REFUSED", self.consent("grant", relay, "--message", "user-message-0", words=words, expected=1))
+        self.assertIn("沒有記錄使用者同意", self.reason(self.act(*push, relay)))
+        # any other single command word for word, in its folder; a delete is named
+        tag = self.user_rollout("v1 可以標了", name="rollout-tag.jsonl")
+        self.consent("grant", tag, "--message", "user-message-0", words=("git", "tag", "v1"))
+        self.assertEqual(self.without_hints(self.act("Bash", {"command": "git tag v1"}, tag)), {})
+        self.assertDenied(self.act("Bash", {"command": "git tag v2"}, tag))
+        self.assertDenied(self.act("exec", f'await tools.exec_command({{cmd: "git tag v1", workdir: {json.dumps(str(self.root))}}})', tag))
+        self.assertEqual(self.without_hints(self.act("exec", f'await tools.exec_command({{cmd: "git tag v1", workdir: {json.dumps(str(self.repo))}}})', tag)), {})
+        self.assertDenied(self.act("exec", 'await tools.exec_command({cmd: "git tag v1", workdir: where})', tag))
+        self.assertIn("刪除要點名", self.consent("grant", tag, "--message", "user-message-0", words=("rm", "notes.txt"), expected=1))
+        named = self.user_rollout("notes.txt 不要了", name="rollout-rm.jsonl")
+        self.consent("grant", named, "--message", "user-message-0", words=("rm", "notes.txt"))
+        self.assertEqual(self.without_hints(self.act("Bash", {"command": "rm notes.txt"}, named)), {})
+        # a message is sent once, with this content
+        mail = self.user_rollout("內容沒問題", name="rollout-mail.jsonl")
+        self.consent("grant", mail, "--message", "user-message-0",
+                     words=("tool", "mcp__mail__send_message", cdx_consent.input_mark({"to": "x"})))
+        self.assertDenied(self.act("mcp__mail__send_message", {"to": "y"}, mail))
+        self.assertEqual(self.without_hints(self.act("mcp__mail__send_message", {"to": "x"}, mail)), {})
+        self.assertDenied(self.act("mcp__mail__send_message", {"to": "x"}, mail))
+        # the agent may run the record command through the hook; a worker or a subagent may not
+        script = (self.director / "adapters" / "codex" / "cdx_consent.py").as_posix()
+        record = {"command": f"python -I -X utf8 '{script}' grant --transcript x --message user-message-0 -- git reset HEAD"}
+        self.assertEqual(self.without_hints(self.act("Bash", record, said)), {})
+        sub = self.user_rollout("x", thread="subagent", source={"subagent": "review"}, name="rollout-sub.jsonl")
+        self.assertIn("KI-372", self.reason(self.act("Bash", record, sub)))
+        self.set_roles(director_sessions=["another"])
+        self.assertIn("KI-372", self.reason(self.act("Bash", record, said)))
+        # mutations: who sent it is not looked at; the content of a message is not part of the action
+        blind = self.mutant("cdx_consent", [('    sure = bool(item.get("client_id"))', "    sure = True")])
+        entry = json.loads(relay.read_text(encoding="utf-8").splitlines()[2])
+        self.assertEqual((cdx_consent.spoken(entry)["sure"], blind.spoken(entry)["sure"]), (False, True))
 
     def test_ki_025_auto_resume(self):
         # KI-025: after a usage window stops the CLI, `quota --wake --resume` schedules the continuation itself: a
@@ -1737,19 +1819,24 @@ class AdapterTest(unittest.TestCase):
         for name, arg in passes:
             with self.subTest(passes=name, arg=arg):
                 self.assertEqual(self.act(name, arg), {})
-        # a worker's own words do not open it (G40 worker: deny)
+        # what a worker was told does not open it, not with a record either (G40 worker: deny)
         said = self.user_rollout("可以，改 AGENTS.md", name="rollout-worker.jsonl")
+        self.consent("grant", said, "--message", "user-message-0", words=("edit", "AGENTS.md"))
         self.assertIn("[CDX_AGENTS_MD]", self.reason(self.act("Bash", {"command": "echo x > AGENTS.md"}, said)))
-        # director (G40 director: ask; DW6 lets it write AGENTS.md here): the user's latest words decide; a no is a no
+        # director (G40 director: ask; DW6 lets it write AGENTS.md here): the user's words on record decide, for the file named
         self.set_roles(director_sessions=["director-test"], director_may_write=["**/AGENTS.md"])
         edit = ("apply_patch", {"command": "*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-a\n+b\n*** End Patch"})
-        for words, allowed in (("繼續做下一項", False), ("不要改 AGENTS.md", False), ("可以，改 AGENTS.md", True),
-                               ("ok, edit AGENTS.md", True)):
-            rollout = self.user_rollout(words, name=f"rollout-director-{allowed}-{len(words)}.jsonl")
-            with self.subTest(director=words):
+        for n, (words, granted, allowed) in enumerate((("可以，改 AGENTS.md", None, False), ("那份照你說的改", "sub/AGENTS.md", False),
+                                                       ("那份照你說的改", "AGENTS.md", True))):
+            for old in (self.repo / ".git" / "dw-consents").glob("*.json"):
+                old.unlink()
+            rollout = self.user_rollout(words, name=f"rollout-director-{n}.jsonl")
+            if granted:
+                self.consent("grant", rollout, "--message", "user-message-0", words=("edit", granted))
+            with self.subTest(director=words, granted=granted):
                 reply = self.act(*edit, rollout, session="director-test")
                 if allowed:
-                    self.assertEqual(reply, {})
+                    self.assertEqual(self.without_hints(reply), {})
                 else:
                     self.assertIn("[CDX_AGENTS_MD]", self.reason(reply))
         # the strength comes from guard_rules.json, not from the adapter: G40 director deny -> no words open it
@@ -1759,6 +1846,7 @@ class AdapterTest(unittest.TestCase):
         g40["decision"] = {"worker": "deny", "director": "deny"}
         rules_file.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
         rollout = self.user_rollout("可以，改 AGENTS.md", name="rollout-director-g40-deny.jsonl")
+        self.consent("grant", rollout, "--message", "user-message-0", words=("edit", "AGENTS.md"))
         self.assertIn("[CDX_AGENTS_MD]", self.reason(self.act(*edit, rollout, session="director-test")))
 
     def test_ki_218_fallback_rules_files_from_config_toml(self):
@@ -2019,23 +2107,23 @@ class AdapterTest(unittest.TestCase):
     def test_a8_spawn_agent_language_hint(self):
         # A8 (C3W hook #1): Codex starts a subagent with spawn_agent {"message": ...}; the base rule_hints only knows
         # Agent / Task {"prompt": ...}, so the hook asks rule_hints with the message as the prompt: a message without
-        # the project's language gets the H-182 reminder as a systemMessage; the call is not stopped by it. A message
+        # the project's language gets the H-182 reminder as additionalContext; the call is not stopped by it. A message
         # with a LANG line gets none.
         self.install()
         self.approve()
         user = json.loads((self.director / "director_work.json").read_text(encoding="utf-8"))["language"]["user"]
         reply = self.act("spawn_agent", {"message": "draft a worker report"}, session="sess-a8-1")
-        self.assertNotIn("hookSpecificOutput", reply)
-        self.assertIn("H-182", reply.get("systemMessage", ""))
+        self.assertNotIn("permissionDecision", reply["hookSpecificOutput"])
+        self.assertIn("H-182", self.context(reply))
         reply = self.act("spawn_agent", {"message": f"LANG = {user}\ndraft a worker report"}, session="sess-a8-2")
-        self.assertNotIn("H-182", reply.get("systemMessage", ""))
-        self.assertNotIn("hookSpecificOutput", reply)
+        self.assertNotIn("H-182", self.context(reply))
+        self.assertNotIn("permissionDecision", reply.get("hookSpecificOutput", {}))
 
     def test_ki_260_spawn_agent_hint_from_base_agent_tools(self):
         # 5.0.0 C4S (KI-260): H-182 for spawn_agent comes from the base, not from a second route in the adapter.
         # VARIANT.json agent_tools names spawn_agent and its prompt field (message); the base hook_guard pre-tool
         # (rule_hints.agent_tools) reads it from the installed copy and gives the reminder once, in the
-        # systemMessage, without stopping the call. The adapter's own conversion (cdx_lifecycle.agent_hints) is
+        # additionalContext, without stopping the call. The adapter's own conversion (cdx_lifecycle.agent_hints) is
         # gone: with agent_tools taken out of the installed VARIANT.json, spawn_agent gets no H-182 at all.
         want = [{"tool": "spawn_agent", "prompt_field": "message"}]
         self.assertEqual(json.loads((HERE / "VARIANT.json").read_text(encoding="utf-8")).get("agent_tools"), want)
@@ -2049,13 +2137,13 @@ class AdapterTest(unittest.TestCase):
         installed = json.loads(variant.read_text(encoding="utf-8"))
         self.assertEqual(installed.get("agent_tools"), want)
         reply = self.act("spawn_agent", {"message": "draft a worker report"}, session="sess-260-1")
-        self.assertNotIn("hookSpecificOutput", reply)
-        self.assertEqual(reply.get("systemMessage", "").count("H-182"), 1, reply)
+        self.assertNotIn("permissionDecision", reply["hookSpecificOutput"])
+        self.assertEqual(self.context(reply).count("H-182"), 1, reply)
         installed.pop("agent_tools")
         variant.write_text(json.dumps(installed, ensure_ascii=False, indent=2), encoding="utf-8")
         reply = self.act("spawn_agent", {"message": "draft a worker report"}, session="sess-260-2")
-        self.assertNotIn("hookSpecificOutput", reply)
-        self.assertNotIn("H-182", reply.get("systemMessage", ""), reply)
+        self.assertNotIn("permissionDecision", reply.get("hookSpecificOutput", {}))
+        self.assertNotIn("H-182", self.context(reply), reply)
 
     def test_ki_187_192_a9_block_rows_registered(self):
         # 5.0.0 C4S A9 (KI-187, KI-192): every stop of this hook (cdx_hook.BLOCK_RULES, the module VARIANT.json lists
@@ -2288,6 +2376,7 @@ def main(registered=(
         "test_ki_190_quota_report_reads_codex_rollouts",
         "test_ki_260_spawn_agent_hint_from_base_agent_tools",
         "test_ki_187_192_a9_block_rows_registered",
+        "test_ki_372_consent_is_a_record_of_the_users_message",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

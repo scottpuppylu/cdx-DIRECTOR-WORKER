@@ -9,10 +9,8 @@ the agent cannot patch brief-history/ (cdx_hook STATE_PROTECTED).
   session (brief-history/<版次>-<sha256>.chat.jsonl, kept as evidence), so the card's 使用者確認原話 must be words the
   user typed. The base writes the snapshot and the approval record (source=transcript, verified=true); the hook adds
   the Codex fields. The agent's own command is not run then: it would write the record again without the evidence.
-- KI-024 actions that cannot be called back (push, tag, publish, release, deploy, stash, config, reset, clean, delete,
-  --force / --hard; MCP send / publish / delete / pay tools) run when the user's latest message in this session names
-  the action with no negation in front of it ("可以 push", "好，發布"). Without that the agent says in the chat what it
-  wants to do; when the user answers yes, the agent runs it. Nobody runs a command by hand.
+- KI-024 actions that cannot be called back are decided by cdx_consent.py since 5.2.0 (KI-372): the agent reads what the
+  user meant and records it, the program checks facts. The word lists that did this here are gone.
 
 Cross-check against the Codex rollout (`transcript_path`): a chat line counts only when it is also a message the user
 typed there (event_msg item_completed UserMessage, or the older event_msg user_message), in a main thread (first line
@@ -32,32 +30,6 @@ from runtime import Refused, base_common, base_module, tool
 PROMPT_LIMIT = 64 << 10    # one prompt kept in the chat record
 ROLLOUT_LIMIT = 256 << 20  # a rollout larger than this is not read (the hook has seconds, not minutes)
 STEP_TIMEOUT = 5
-# Words that name an action. English words match as whole words; Chinese words anywhere. A negation (不、別、勿、
-# 禁止、don't, not, never, no) right before a word (6 characters) cancels it.
-ACTION_WORDS = {
-    "push": ("push", "推送", "推上", "推到"),
-    "tag": ("tag", "標籤", "打標"),
-    "publish": ("publish", "發布", "發佈", "上架"),
-    "release": ("release", "發版", "發行", "發布", "發佈"),
-    "deploy": ("deploy", "部署", "上線"),
-    "stash": ("stash", "暫存", "收起"),
-    "config": ("config", "設定"),
-    "reset": ("reset", "重設", "重置", "退回"),
-    "clean": ("clean", "清理", "清掉", "清除"),
-    "delete": ("delete", "remove", "rm", "del", "刪除", "刪掉", "移除"),
-    "force": ("force", "hard", "強制", "強推"),
-    "send": ("send", "post", "share", "forward", "reply", "invite", "upload", "寄", "傳送", "發送", "發訊", "回覆",
-             "分享", "轉寄", "邀請", "上傳"),
-    "pay": ("pay", "buy", "purchase", "transfer", "charge", "refund", "付款", "購買", "下單", "轉帳", "退款"),
-    # 5.0.0 KI-217: the verb is part of each phrase, so 「不要改 AGENTS.md」 is a negation, not a yes
-    "rules": ("edit agents.md", "update agents.md", "change agents.md", "改agents.md", "修改 agents.md",
-              "更新 agents.md", "改 agents.override.md", "改規則檔", "改 AGENTS.md"),
-}
-ACTION_NAMES = {"push": "push／推送", "tag": "tag／標籤", "publish": "發布", "release": "發版", "deploy": "部署",
-                "stash": "stash／暫存", "config": "改設定", "reset": "reset／重設", "clean": "清理", "delete": "刪除",
-                "force": "強制（--force／--hard）", "send": "對外發送", "pay": "付款", "rules": "改 AGENTS.md 規則檔"}
-NEGATION = re.compile(r"(?:不要|不用|不准|不能|不可以|不必|不|別再|別|勿|禁止|沒有|沒|未|\b(?:don'?t|do\s+not|cannot|"
-                      r"can'?t|won'?t|not|never|no))\s*[,，、]?\s*$", re.I)
 
 
 def now():
@@ -160,43 +132,9 @@ def user_rows(call, director):
     return [dict(row, checked=True) for row in rows if any(squash(row["content"]) in text for text in said)], path
 
 
-def named(text, action):
-    """True when TEXT names ACTION with no negation right before the word."""
-    for word in ACTION_WORDS[action]:
-        pattern = (re.escape(word) if not word.isascii() else rf"(?<![A-Za-z]){re.escape(word)}(?![A-Za-z])")
-        for match in re.finditer(pattern, text, re.I):
-            if not NEGATION.search(text[max(0, match.start() - 6):match.start()]):
-                return True
-    return False
-
-
-def latest_words(call, director):
-    """The user's latest message in this session: the rollout's last typed message when the rollout is readable (an
-    older chat record never stands in for it), else the last chat record."""
-    path = call.get("transcript_path")
-    found = rollout_messages(Path(path)) if isinstance(path, str) and path else None
-    if found is not None:
-        main, texts = found
-        if not main:
-            raise Refused("這是子代理的對話，沒有使用者打的字；收不回來的動作只在主對話裡由使用者說")
-        return texts[-1] if texts else ""
-    rows, _ = user_rows(call, director)
-    return rows[-1]["content"] if rows else ""
-
-
-def consent(call, director, actions):
-    """None when the user's latest message of this session names every action; else the deny text."""
-    latest = latest_words(call, director)
-    missing = [name for name in sorted(actions) if not named(latest, name)]
-    if not missing:
-        return None
-    what = "、".join(ACTION_NAMES.get(name, name) for name in missing)
-    return (f"這是收不回來的動作（{what}）：使用者最新一則訊息沒有說要做。先在對話裡說明要做什麼、影響哪裡，"
-            "使用者回一句同意（例如「可以，" + ACTION_WORDS[missing[0]][-1] + "」）之後再執行；使用者沒明說就不做。")
-
-
-def approve(call, director):
-    """KI-023: run the base approve with the user's own messages as the transcript. (passed, text)."""
+def approve(call, director, read=None):
+    """KI-023: run the base approve with the user's own messages as the transcript. (passed, text). read: the number the base
+    printed with READ_FIRST (5.2.0, KI-372): the agent has read what the user wrote beside or after the card's words."""
     spec = base_module("spec_gate")
     brief = director / "BRIEF.md"
     try:
@@ -217,11 +155,13 @@ def approve(call, director):
     folder.mkdir(parents=True, exist_ok=True)
     base_common().write_bytes_atomic(evidence, body.encode("utf-8"))
     result = tool("spec_gate", "approve", "--brief", brief, "--from-chat", "--transcript", evidence,
-                  timeout=STEP_TIMEOUT)
+                  *(["--read", str(read)] if read is not None else []), timeout=STEP_TIMEOUT)
     output = (result.stdout or "").strip()
     if result.returncode != 0 or not output.splitlines() or not output.splitlines()[-1].startswith("SPEC_GATE: PASS"):
-        why = [line.strip(" -") for line in output.splitlines() if line.startswith("  - ")]
-        return False, ("CDX_SPEC_APPROVAL: FAIL " + ("；".join(why) or (result.stderr or "").strip()[-600:]
+        lines = output.splitlines()  # a finding and the lines that go with it (READ_FIRST shows the user's messages)
+        why = [line.strip(" -") if line.startswith("  - ") else line.strip() for n, line in enumerate(lines)
+               if line.startswith(("  - ", "    ")) and any(x.startswith("  - ") for x in lines[:n + 1])]
+        return False, ("CDX_SPEC_APPROVAL: FAIL " + ("\n".join(why) or (result.stderr or "").strip()[-600:]
                                                      or "規格關卡沒有結論"))
     target = folder / f"{rev}-{sha}.approval.json"
     try:

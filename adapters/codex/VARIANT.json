@@ -1,6 +1,7 @@
 {
   "default_strength": "standard",
   "rules_section": "AGENTS.md",
+  "consent_reader": "adapters/codex/cdx_consent.py",
   "hooks": [
     {
       "name": "cdx_hook",
