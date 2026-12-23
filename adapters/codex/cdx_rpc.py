@@ -8,6 +8,8 @@ import subprocess
 import threading
 import time
 
+from runtime import base_module
+
 # 5.0.0 KI-127: the App Server runs in its own process group (Windows: CREATE_NEW_PROCESS_GROUP; POSIX: a new session)
 # and, on Windows, in a job object, so closing it ends what it started too and nothing else.
 CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -24,63 +26,12 @@ JOB_BREAKAWAY = 0x00000800 | 0x00001000
 WATCH_SECONDS = 0.5
 
 
-class WindowsProcesses:
-    """Process snapshots, start times, resume and terminate on Windows (ctypes, standard library only)."""
-
-    def __init__(self):
-        import ctypes
-        from ctypes import wintypes
-        self.ctypes, self.wintypes = ctypes, wintypes
-        self.kernel = kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        handle = wintypes.HANDLE
-        for name, args, result in (
-                ("CreateToolhelp32Snapshot", (wintypes.DWORD, wintypes.DWORD), handle),
-                ("Process32FirstW", (handle, wintypes.LPVOID), wintypes.BOOL),
-                ("Process32NextW", (handle, wintypes.LPVOID), wintypes.BOOL),
-                ("Thread32First", (handle, wintypes.LPVOID), wintypes.BOOL),
-                ("Thread32Next", (handle, wintypes.LPVOID), wintypes.BOOL),
-                ("OpenProcess", (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD), handle),
-                ("OpenThread", (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD), handle),
-                ("ResumeThread", (handle,), wintypes.DWORD),
-                ("GetProcessTimes", (handle, wintypes.LPVOID, wintypes.LPVOID, wintypes.LPVOID, wintypes.LPVOID),
-                 wintypes.BOOL),
-                ("TerminateProcess", (handle, wintypes.UINT), wintypes.BOOL),
-                ("CloseHandle", (handle,), wintypes.BOOL)):
-            function = getattr(kernel, name)
-            function.argtypes, function.restype = args, result
-
-        class Process(ctypes.Structure):
-            _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
-                        ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
-                        ("ppid", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
-                        ("exe", wintypes.WCHAR * 260)]
-
-        class Thread(ctypes.Structure):
-            _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("tid", wintypes.DWORD),
-                        ("owner", wintypes.DWORD), ("base", wintypes.LONG), ("delta", wintypes.LONG),
-                        ("flags", wintypes.DWORD)]
-        self.Process, self.Thread = Process, Thread
-
-    def entries(self, kind, first, step):
-        """Every entry of a toolhelp snapshot (kind 2 processes, 4 threads)."""
-        ctypes = self.ctypes
-        snap = self.kernel.CreateToolhelp32Snapshot(kind, 0)
-        if not snap or snap == ctypes.c_void_p(-1).value:
-            raise ctypes.WinError(ctypes.get_last_error())
-        try:
-            entry = (self.Process if kind == 2 else self.Thread)()
-            entry.size = ctypes.sizeof(entry)
-            found, ok = [], first(snap, ctypes.byref(entry))
-            while ok:
-                found.append((entry.pid, entry.ppid) if kind == 2 else (entry.tid, entry.owner))
-                ok = step(snap, ctypes.byref(entry))
-            return found
-        finally:
-            self.kernel.CloseHandle(snap)
+class WindowsProcesses(base_module("proc_tree")._Win):
+    """The base's process snapshots and resume (tools/proc_tree.py), with start times in the unit the job watcher compares."""
 
     def parents(self):
         """{pid: parent pid} of every running process."""
-        return dict(self.entries(2, self.kernel.Process32FirstW, self.kernel.Process32NextW))
+        return dict(self.entries(2))
 
     def started(self, pid):
         """The start time of a running process (100 ns units), or None (gone, or not ours to open)."""
@@ -95,21 +46,6 @@ class WindowsProcesses:
             return times[0].value
         finally:
             self.kernel.CloseHandle(process)
-
-    def resume(self, pid):
-        """Let a process started with CREATE_SUSPENDED run (each of its threads); OSError when none could be."""
-        resumed = 0
-        for tid, owner in self.entries(4, self.kernel.Thread32First, self.kernel.Thread32Next):
-            if owner != pid:
-                continue
-            thread = self.kernel.OpenThread(0x0002, False, tid)  # THREAD_SUSPEND_RESUME
-            if thread:
-                try:
-                    resumed += self.kernel.ResumeThread(thread) != 0xFFFFFFFF
-                finally:
-                    self.kernel.CloseHandle(thread)
-        if not resumed:
-            raise OSError(f"could not resume process {pid}")
 
     def grow(self, tree):
         """Add to tree ({pid: start time}) every running process whose parent is in it and that started after that

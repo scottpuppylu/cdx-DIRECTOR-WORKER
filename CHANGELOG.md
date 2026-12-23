@@ -94,6 +94,11 @@
 - 以前在對話裡的同意不會自動帶過來；要用時由代理記一次原來那則訊息，不用再問使用者。
 - 5.1.0 時手動放的 `DIRECTOR/tools/local_checks/request_ledger.py` 留著不會重複提醒，移除方法見 `docs/15_upgrading.md`。
 
+從 4.0.0 以前升上來要知道的（基板 4.0.0 的遷移說明，全文在 `CHANGELOG-upstream.md`）：
+
+- 擋不到：用直譯器寫檔（`python -c`、`node -e`）、執行腳本檔、`curl -o`／`curl --output`／`wget -O`／`Invoke-WebRequest -OutFile`、`tar`／`unzip`／`Expand-Archive`、git alias。這些要靠平台的權限設定擋（5.0.0 KI-106：完整清單在 `tools/README.md`「hook 擋不到的寫檔」）。
+- B4 的輪數上限（跨工單第 4 輪要先有根因研究）是 ERROR：專案的 guard_check 要跑 `round_check.py --across 舊 新…`（RESUME_STATE 檔或資料夾，舊的在前），只看單一工單查不到跨工單的累計。
+
 ### 限制
 
 - 代理讀錯使用者的意思，程式抓不到；原話留在紀錄裡，交件時列出依哪句話做了什麼。

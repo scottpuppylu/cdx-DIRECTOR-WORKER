@@ -48,22 +48,30 @@ def has_image(value):
     return any(isinstance(part, dict) and part.get("type") in ("input_image", "image") for part in value) if isinstance(value, list) else False
 
 
+def backwards(path):
+    """The lines of a file in blocks from its end, the last line first, each block with the bytes read so far."""
+    with open(path, "rb") as handle:
+        left, cut = handle.seek(0, 2), b""
+        size = left
+        while left:
+            start = max(0, left - (4 << 20))
+            handle.seek(start)
+            lines = (handle.read(left - start) + cut).split(b"\n")
+            cut, left = lines[0], start
+            yield reversed(lines[1:] if start else lines), size - start
+
+
 def tail(path, least=LEAST, most=MOST):
     """The lines of the end of the file, oldest first: back to the start of this turn and at least LEAST bytes, MOST at most."""
-    out, rest, read, begun = [], b"", 0, False
-    with open(path, "rb") as handle:
-        at = handle.seek(0, 2)
-        while at > 0 and read < most and not (begun and read >= least):
-            step = min(4 << 20, at)
-            at, read = at - step, read + step
-            handle.seek(at)
-            lines = (handle.read(step) + rest).split(b"\n")
-            rest = lines[0]
-            for line in reversed(lines[1:] if at else lines):
-                head = line[:400]
-                if any(kind in head for kind in KINDS) and not any(word in head for word in NOISE):
-                    out.append(line)
-                    begun = begun or b'"task_started"' in head or b'"UserMessage"' in line[:2000] or b'"user_message"' in head
+    out, begun = [], False
+    for lines, read in backwards(path):
+        for line in lines:
+            head = line[:400]
+            if any(kind in head for kind in KINDS) and not any(word in head for word in NOISE):
+                out.append(line)
+                begun = begun or b'"task_started"' in head or b'"UserMessage"' in line[:2000] or b'"user_message"' in head
+        if read >= most or begun and read >= least:
+            break
     return out[::-1]
 
 
