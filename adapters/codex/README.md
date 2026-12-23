@@ -14,7 +14,7 @@ python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT onboard --execute
 
 舊專案保留初衷、工單、待決、交接紀錄和已設定的語言。除上述 Hook 信任外，更新使用者層級前須另問使用者，預設不裝。Codex 的專案登記綁定這個 checkout 和 DIRECTOR，未提供可安全套用到所有專案的使用者層安裝器。只用工具的路徑保留舊 Hook 登記，更新後的 cdxdw handler 依安裝狀態直接返回。續接技能仍可從 `DIRECTOR/adapters/codex/skills/` 讀取。
 
-**升級和退回（6.0.0，KI-422）** 升級重跑新版的 `install --execute`。基板要問使用者的事會印在 `ASK_USER` 底下，代理一次問完。退回一行：`cdxdw.py --repo PROJECT rollback --version 5.1.0+cdx.19 --execute`（先不加 `--execute` 看會做什麼；備份不在就加 `--rules <那一版的規則包>`）。它換回那一版的轉接檔、`AGENTS.md` 段落和共用工具，再跑那一版的 `doctor`。兩版的 Hook 是同一行，Codex 的信任不受影響。只用基板 `install.py rollback` 會只退工具，轉接檔還是新的。
+**升級和退回（6.0.0，KI-422）** 升級重跑新版的 `install --execute`。基板要問使用者的事會印在 `ASK_USER` 底下，代理一次問完。退回一行，升級時會印出來：`cdxdw.py rollback --to PROJECT/DIRECTOR --version 5.1.0+cdx.19 --execute`（先不加 `--execute` 看會做什麼；備份不在就加 `--rules <那一版的規則包>`）。它換回那一版的轉接檔、`AGENTS.md` 段落和共用工具，再跑那一版的 `doctor`。兩版的 Hook 是同一行，Codex 的信任不受影響。只用基板 `install.py rollback` 會只退工具，轉接檔還是新的。
 
 一般安裝用 `install --mode general --execute`，保留已設定的 Hook 選項。專案使用工作區沙箱且寫入宿主設定被擋時，自動信任失敗，照上面改走工具路徑。
 
@@ -42,14 +42,14 @@ python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT onboard --execute
 - **動作之後的提醒（KI-405、KI-425、KI-426）**。基板有一批提醒是在「做完一個動作之後」給的，在 Claude Code 由 `PostToolUse` 送。這裡的 `PostToolUse` 只接改檔工具，而且不能放寬：Hook 定義一變，Codex 會把它標成 `modified`、不再執行，升級後整套 Hook 會失效。所以 `cdx_after.py` 在下一個動作前（和停下時）從回合紀錄讀剛做完的動作，交給同一支基板工具（`rule_hints.py`、`poll_hint.py`、`inject_scan.py`），結果放進當次的 `additionalContext`。模型晚一步看到，內容一樣。回答寫出去之後才記「給過」。對照表見〈提醒怎麼送到〉。
 - **動作紀錄和繞圈檢查**。`director_work.json` 有填 `audit_log` 時，每個做完的動作寫一行到基板的動作紀錄，`loop_guard.py` 才有東西可比，同樣的呼叫一直失敗會提醒。沒填就只記被擋下的，和以前一樣。基板會把工具輸出裡的密碼遮掉再給模型，Codex 的 Hook 改不了已經給出去的輸出，這一點做不到。
 - **開新對話（KI-394、KI-360）**。`SessionStart` 在續接和壓縮後帶上 `resume_inject.py`（進度檔開頭和未完成項目），在新對話帶上 `handoff.py takeover`（換手時紀錄哪裡對不起來）。壓縮太頻繁會提醒；Codex 的門檻是使用者層的 `model_auto_compact_token_limit`，要改先問使用者。
-- **Hook 自己壞掉（KI-419）**。守門改由基板 `safe_hook_guard.py` 啟動；本套件的檔案讀不起來時（複製到一半、被改壞），讀檔和 `git add`／`git commit` 照常，其他先停，並印修復方法。限制：`cdx_hook.py` 本身若有語法錯誤，Codex 會直接放行，這裡擋不到。
+- **Hook 自己壞掉（KI-419）**。守門改由基板 `safe_hook_guard.py` 啟動；本套件的檔案讀不起來時（複製到一半、被改壞），讀檔和 `git add`／`git commit` 照常，其他先停，並印修復方法。檢查的主體在 `cdx_checks.py`；Codex 啟動的 `cdx_hook.py` 只是很小的啟動檔，主體有語法錯誤、是空檔、被截斷或沒給答案時，由它回答擋下。限制：啟動檔自己壞掉時 Codex 會直接放行，這裡擋不到。
 
 ## 新增
 
 | 功能 | 操作 | 判定 |
 |---|---|---|
 | 小白導入 | `cdxdw.py --repo PROJECT onboard --execute` | 代裝並驗證工具、規則與技能，同一輪接手 |
-| 開工、派工、驗收、收尾 | `cdxdw.py --repo PROJECT dw start`（`dispatch`、`accept`、`pretest`、`wrap`、`health`） | 基板 `dw.py`。直接跑 `dw.py` 只認 Claude 的設定檔，會說防護一個都沒接，所以在 Codex 用這個入口 |
+| 開工、派工、驗收、收尾 | `cdxdw.py --repo PROJECT dw start`（`dispatch`、`accept`、`pretest`、`wrap`、`health`） | 基板 `dw.py`。6.0.0 起直接跑 `dw.py` 也認得 Codex 的 Hook（`VARIANT.json` 的 `hook_files`）；這個入口多看有設 `audit_log` 時才跑的兩項 |
 | 安裝檢查 | `cdxdw.py --repo PROJECT doctor` | 工具關卡模式只查安裝。啟用 Hook 時可加 `--live` 查信任 |
 | 派工 | PO 在對話裡確認後，代理執行 `DIRECTOR/tools/spec_gate.py approve --brief DIRECTOR/BRIEF.md`（Hook 路線）或 `cdxdw.py approve`（工具路線），再用 `cdxdw.py --repo PROJECT prepare --order WO-001 --base HEAD` 及 `dispatch WO-001.md` | 開工作樹和印派工紀錄前都要查到核准快照，採工單已有的基板規則 |
 | Desktop 接手 | 在 Desktop 先選隔離工作樹，原總監用共用 `handoff.py export`，接手用 `attach --worktree PATH --candidate FULL_SHA`，加 `--chat UUID` 可由宿主核對對話位置與閒置狀態 | 只登記同專案的乾淨工作樹，先驗交接清單與 SHA，再在 Desktop 開相同工作樹，貼 README 的接手句。工作樹沿用專案的 Hook 選項 |
@@ -62,7 +62,7 @@ python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT onboard --execute
 
 R6 核准前可讀與研究，可經明確路徑在 `DIRECTOR/` 寫需求與進度。核准前，Hook 會對收到的產品寫入、開工作樹與派工呼叫查規格。核准後，命令攔截依指定規則，受保護路徑的檢查仍有效。其他 Git 操作由 `AGENTS.md` 把關。放行與拒絕結果用合成事件驗過。使用 Hook 路線時，`onboard` 和 `doctor --live` 會核對信任狀態。Codex 宿主可能在 Hook 無法啟動或逾時時放行，見 [Codex Hooks](https://learn.chatgpt.com/docs/hooks)。受管派工、工作樹及發版檢查的工具本身取得失敗或缺失的結果時一律拒絕。
 
-Hook 的 `timeout` 是 40 秒，大於內部逾時的最壞加總（`PreToolUse` 29 秒：補丁各路徑的守門合計最多 10 秒，動作之後的提醒最多 4 秒；`Stop` 18 秒），所以宿主不會在檢查做完前因逾時放行。讀取類工具（`Read`、`Glob`、`Grep`、`WebSearch`、`WebFetch`、`web_search`、`view_image`、`update_plan`、`request_user_input`）照跑基板 `hook_guard`，不查用量線和規格關卡。`exec`／`js` 的 JavaScript 會呼叫內層工具：每個寫死的命令當殼層命令查，內含的補丁照路徑查，只讀的照跑，其他等核准。殼層命令是清單（例如 `["bash","-lc","..."]`）時看真正跑的那段。MCP 工具（`mcp__...`）看名稱的動詞：list、read、search 之類照跑；write、update 之類核准前等規格；send、push、delete、buy 之類收不回來，照下一段要有使用者的話可以對。6.0.0 起基板先問「這個工具會做什麼」，由總監登記一次（`cdx_consent.py tool <工具> 查詢|可還原|花錢|送出|刪除`）：登記過就照登記的，不再看名字；花錢、送出、刪除每次都要有使用者的同意，可還原的等規格核准。開代理或送話給代理的工具（`spawn_agent`、`send_input` 等）核准前等規格。Hook 不認得的工具名照跑，記進 `DIRECTOR/.dw_state/codex-unlisted.jsonl`（`ALLOW_UNLISTED`）給總監查，不擋。
+Hook 的 `timeout` 是 40 秒，大於內部逾時的最壞加總（`PreToolUse` 29 秒：補丁各路徑的守門合計最多 10 秒，動作之後的提醒最多 4 秒；`Stop` 18 秒），所以宿主不會在檢查做完前因逾時放行。單位是秒（官方文件）；Codex 到時間會讓動作照跑，所以啟動檔在 34 秒先回答：讀檔和存進度照常，其他停下並說「電腦忙，再跑一次」。做不到（KI-432）：基板建議的守門 90 秒、其他 60 秒沒有照用，因為秒數是使用者信任過的 Hook 定義的一部分，一改 Codex 就停用 Hook，要使用者重新信任。升級和 5.1.0 一樣寫 40 秒，使用者自己的 Hook 不動。讀取類工具（`Read`、`Glob`、`Grep`、`WebSearch`、`WebFetch`、`web_search`、`view_image`、`update_plan`、`request_user_input`）照跑基板 `hook_guard`，不查用量線和規格關卡。`exec`／`js` 的 JavaScript 會呼叫內層工具：每個寫死的命令當殼層命令查，內含的補丁照路徑查，只讀的照跑，其他等核准。殼層命令是清單（例如 `["bash","-lc","..."]`）時看真正跑的那段。MCP 工具（`mcp__...`）看名稱的動詞：list、read、search 之類照跑；write、update 之類核准前等規格；send、push、delete、buy 之類收不回來，照下一段要有使用者的話可以對。6.0.0 起基板先問「這個工具會做什麼」，由總監登記一次（`cdx_consent.py tool <工具> 查詢|可還原|花錢|送出|刪除`）：登記過就照登記的，不再看名字；花錢、送出、刪除每次都要有使用者的同意，可還原的等規格核准。開代理或送話給代理的工具（`spawn_agent`、`send_input` 等）核准前等規格。Hook 不認得的工具名照跑，記進 `DIRECTOR/.dw_state/codex-unlisted.jsonl`（`ALLOW_UNLISTED`）給總監查，不擋。
 
 發布、管理類命令只看命令本身：程式名、git 子命令、`npm run` 之類跑的腳本名和 `--force`／`--hard` 旗標，不看引號內文字，所以 `git commit -m "release notes"` 放行；`git push`、`git -C . tag v1`、`npm publish`、刪檔、刪分支、刪工作樹、`--force` 收不回來，要對得到使用者說過的話才放行（6.0.0，KI-372，見下一段）。複合命令（`;`、`&&`、`|`、重導向、換行）和含 `$` 的 PowerShell 一律拒絕，因為 Hook 無法可靠拆出每段真正執行的命令，寧可多擋。繞法：代理自己拆成單一命令分次執行，不叫使用者開終端機。
 

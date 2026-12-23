@@ -5,19 +5,18 @@ import os
 from pathlib import Path
 import re
 import shlex
-import sys
 import tempfile
 from time import localtime, monotonic, strftime
 
 import cdx_talk
 from cdx_setup import director_config, language_settings
-from runtime import TOOLS, Refused, base_module, require, run, tool
+from runtime import TOOLS, Refused, base_module, require, tool
 
 PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Delete File|Update File|Move to): (.+)$", re.M)
 PATCH_TOOLS = ("apply_patch", "Edit", "Write")
 PATH_FIELDS = ("file_path", "notebook_path", "path")
 # Reading tools skip the specification gate and the usage line; the base hook_guard still runs for them.
-# MCP tools (mcp__...) are sorted by the verb of their name in cdx_hook (5.0.0 KI-021).
+# MCP tools (mcp__...) are sorted by the verb of their name in cdx_checks (5.0.0 KI-021).
 READ_TOOLS = {"Read", "Glob", "Grep", "WebSearch", "WebFetch", "update_plan", "view_image", "web_search",
               "request_user_input", "request_user_input_async"}
 # 5.0.0 KI-021: tool names seen in local Codex rollouts (2026-12-12). Shell tools carry the command in `command` /
@@ -55,9 +54,7 @@ def guard_calls(call, director):
 
 
 def common_check(name, args, call, director, timeout=STEP_TIMEOUT):
-    start = tool if name != "safe_hook_guard" else lambda _, *more, **how: run(
-        sys.executable, "-I", "-B", "-X", "utf8", Path(__file__).with_name("cdx_consent.py"), "--guard", *more, **how)
-    result = start(name, *args, "--config", director / "director_work.json",
+    result = tool(name, *args, "--config", director / "director_work.json",
                    cwd=call.get("cwd") or director.parent, timeout=timeout,
                    input_text=json.dumps(call, ensure_ascii=False))
     if result.returncode not in (0, 2):
@@ -154,8 +151,7 @@ def pre_tool(call, director):
         blocked, note = common_check(guard, ("--hook", "pre-tool"), each, director,
                                      timeout=min(STEP_TIMEOUT, left))
         if blocked:
-            return cdx_consent.base_words(blocked), ""
-        note = cdx_consent.base_words(note)
+            return blocked, ""
         if note and note not in notes:
             notes.append(note)
     if call.get("tool_name") not in READ_TOOLS:
@@ -277,12 +273,7 @@ class Delivery:
 
 
 def listener():
-    """The base heard module; its reader is the one of cdx_consent, which skips lines that hold no message."""
-    import cdx_consent
-    module, load = base_module("heard"), base_module("heard")._load
-    if not getattr(module, "dw_cdx", False):
-        module._load, module.dw_cdx = (lambda name: cdx_consent.book() if name == "consent" else load(name)), True
-    return module
+    return base_module("heard")
 
 
 def hear(call, director, skip=None):

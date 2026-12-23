@@ -1,9 +1,10 @@
 """What the user said in Codex, and what may be done because of it (6.0.0, KI-372). No list of words that mean yes or no.
 
 Three jobs in one file:
-1. The consent_reader of VARIANT.json: spoken(), words_of(), transcript_of() let the base tools (consent.py, heard.py)
-   read a Codex rollout (~/.codex/sessions/**/rollout-<time>-<thread>.jsonl).
-2. The command the agent runs to record what the user meant. It is the base consent.py with two more kinds of action:
+1. The consent_reader of VARIANT.json: spoken(), words_of(), id_of(), calls_of(), transcript_of(), same_host() let the base
+   tools (consent.py, heard.py, hook_guard.py) read a Codex rollout (~/.codex/sessions/**/rollout-<time>-<thread>.jsonl).
+2. The command the agent runs to record what the user meant (consent_command of VARIANT.json, so the base names it in its
+   texts). It is the base consent.py with two more kinds of action:
 
      python -I -X utf8 cdx_consent.py messages --session THREAD
      python -I -X utf8 cdx_consent.py grant --session THREAD --cwd DIR --message ID [--context ID] [--list FILE] -- COMMAND
@@ -14,7 +15,7 @@ Three jobs in one file:
    6.0.0 the base guard asks about these itself, so one record answers both), any other single command word for word (a tag, a
    deploy), `edit FILE...` for the rules files Codex loads, or `tool NAME input:HASH` for an MCP call the base does not hold
    (the hook prints it). `tool NAME KIND`, `judged`, `small`, `show`, `ready` go to the base tool as they are. A grant covers that command in that folder and nothing else.
-3. refusal(): the question cdx_hook.py asks before a step that cannot be called back: None (go on), or why not, with the
+3. refusal(): the question cdx_checks.py asks before a step that cannot be called back: None (go on), or why not, with the
    command that records the user's words. The checks are the base ones (consent.check): the message is in the rollout, the
    user sent it, its text is the same, the action is the recorded one, nothing he said since is unread.
 
@@ -26,7 +27,6 @@ Subagent rollouts hold no UserMessage. The transcript format is not a stable int
 """
 
 from functools import lru_cache
-from importlib.machinery import SourceFileLoader
 import hashlib
 import importlib.util
 import json
@@ -42,8 +42,9 @@ TOOLS = HERE.parent.parent / "tools"
 THREAD = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 # a block the app puts in front of what the user typed (its own state, no words of his)
 APP_BLOCK = re.compile(r"\s*<in-app-browser-context\b[^>]*>.*?</in-app-browser-context>\s*", re.S)
-CALLS = {"function_call": "arguments", "custom_tool_call": "input", "local_shell_call": "action"}
-WORTH = (b'"UserMessage"', b'"message"')  # a line with neither is a tool result, a token count or a reasoning step
+ROLLOUT = re.compile(rf"rollout-.*-({THREAD.pattern})")
+# a line with none of these is no message: a tool result, a token count, a reasoning step. The last two: Claude Code's
+WORTH = (b'"UserMessage"', b'"message"', b'"queued_command"', b'"queue-operation"')
 # the commands a hook asks the agent to run: what was said, and the table of what was asked for. They write records only
 OWN_COMMANDS = {"cdx_consent.py": {"messages", "grant", "read", "done", "status", "show", "tool", "judged", "small", "ready"}, "request_ledger.py": {"check", "seen", "init"}}
 OWN_COMMANDS["consent.py"] = OWN_COMMANDS["cdx_consent.py"]
@@ -63,8 +64,9 @@ def _thread_file(home, thread):
 
 
 def thread_file(thread):
-    """The newest rollout of a thread under the Codex home, or None."""
-    return _thread_file(codex_home(), thread) if isinstance(thread, str) and THREAD.fullmatch(thread) else None
+    """The newest rollout of a thread under the Codex home, or None. The name of its file will do too."""
+    named = ROLLOUT.fullmatch(thread) or THREAD.fullmatch(thread) if isinstance(thread, str) else None
+    return _thread_file(codex_home(), named.group(named.re.groups)) if named else None
 
 
 @lru_cache(maxsize=64)
@@ -125,10 +127,71 @@ def words_of(entry):
     return part_text(payload.get("content"))
 
 
+def id_of(entry):
+    """The id of a line, whoever wrote it: the agent's list the user answered is cited by it."""
+    if "payload" not in entry:
+        return entry.get("uuid")
+    payload = entry["payload"] if isinstance(entry["payload"], dict) else {}
+    item = payload.get("item") if isinstance(payload.get("item"), dict) else payload
+    return item.get("id")
+
+
+@lru_cache(maxsize=1)
+def talk_module():
+    """cdx_talk.py and what it uses; the base loads this file by its path, so the folder is not on the import path there."""
+    sys.path.insert(0, str(HERE))
+    try:
+        import cdx_lifecycle  # noqa: F401 - cdx_talk.calls_in() looks for it later
+        import cdx_talk
+    finally:
+        sys.path.remove(str(HERE))
+    return cdx_talk
+
+
+def calls_of(entry):
+    """What this line ran, or what came back. A command inside the code of `exec` or `js` is a call of its own; the code goes
+    with it, because a command may be put together there. `failed` is None when the line gives no exit code: no pass."""
+    if "payload" not in entry:
+        return host_reader().parts(entry)
+    cdx_talk = talk_module()
+    item, at = entry["payload"] if isinstance(entry["payload"], dict) else {}, entry.get("timestamp")
+    kind = item.get("type")
+    if entry.get("type") == "event_msg" and kind == "item_completed" and isinstance(item.get("item"), dict):
+        ran = item["item"]
+        command, code = ran.get("command"), ran.get("exit_code", ran.get("exitCode"))
+        if ran.get("type") != "CommandExecution" or not command:
+            return []
+        command = command if isinstance(command, str) else shlex.join(map(str, command))
+        return [{"id": ran.get("id"), "name": "Bash", "input": {"command": command}, "cwd": ran.get("cwd")},
+                {"id": ran.get("id"), "failed": code != 0 if type(code) is int else None, "at": at,
+                 "text": cdx_talk.text_of(ran.get("aggregated_output"))}]
+    if entry.get("type") != "response_item":
+        return []
+    if kind in ("function_call", "custom_tool_call", "local_shell_call"):
+        ident, name, given = item.get("call_id") or item.get("id"), cdx_talk.name_of(item), cdx_talk.given_of(item)
+        calls = [{"id": ident, "name": tool, "input": data, "cwd": folder} for tool, data, folder in cdx_talk.calls_in(name, given, None)]
+        known = name in cdx_talk.SHELLS or name == "apply_patch"  # the lines above hold all of these
+        return calls if known else [*calls, {"id": ident, "name": name, "input": {"given": given}, "cwd": None}]
+    if kind in ("function_call_output", "custom_tool_call_output"):
+        text, code, running, _ = cdx_talk.ending(item.get("output"))
+        return [{"id": item.get("call_id"), "failed": None if running or code is None else code != 0, "text": text, "at": at}]
+    return []
+
+
 def transcript_of(session):
     """The rollout of this conversation; a subagent's holds no words of the user."""
     found = thread_file(session)
     return found if found and main_thread(found) else None
+
+
+def same_host(kept, source):
+    """Are both files conversations of one Codex home (its sessions/ and archived_sessions/, real places as in the base, KI-380),
+    or do they stand in one folder? Whether a yes from another conversation counts here, the base asks by itself."""
+    def home(path):
+        path = host_reader().real(path)
+        return next((p.parent for p in path.parents if p.name in ("sessions", "archived_sessions")), None)
+    homes = home(kept), home(source)
+    return homes[0] == homes[1] if any(homes) else host_reader().same_host(kept, source)
 
 
 def this_thread(cwd, now=None, limit=200):
@@ -154,7 +217,7 @@ def this_thread(cwd, now=None, limit=200):
     return found[0][1], ""
 
 
-# ---- the base consent.py, taught where a rollout keeps things ----
+# ---- the base tools ----
 
 def _load(name):
     spec = importlib.util.spec_from_file_location(f"dw_cdx_{name}", TOOLS / f"{name}.py")
@@ -170,72 +233,18 @@ def guard():
 
 @lru_cache(maxsize=1)
 def book():
-    """The base module, this copy only."""
-    return taught(_load("consent"))
-
-
-def taught(module):
-    """The base looks for the id of a line in `uuid`, for transcripts of one host in one folder, and for git commands in
-    tool_use blocks; a rollout has them in other places."""
-    parse, resolve = module.entry_of, module.resolve
+    """The base consent.py (it reads a rollout with this file), this copy with the other actions this package asks about."""
+    module = _load("consent")
+    parse = module.entry_of
 
     def entry_of(raw):
-        if not any(word in raw for word in WORTH):
-            return None
+        """who_names(), which looks for the message to cite, knows a line only by its `uuid`."""
         entry = parse(raw)
-        payload = entry.get("payload") if entry else None
-        if isinstance(payload, dict) and "uuid" not in entry:
-            own = payload.get("item") if isinstance(payload.get("item"), dict) else payload
-            entry["uuid"] = str(own.get("id") or "")
+        if entry and "payload" in entry:
+            entry.setdefault("uuid", str(id_of(entry) or ""))
         return entry
-
-    def same_host(kept, source):
-        """One conversation, in one Codex home (its sessions/ and archived_sessions/, real places as in the base, KI-380) or one
-        folder. As in 5.1.0 a yes counts in the conversation it was said in: a `no` said in another one would not be seen."""
-        mine, given = (meta_of(str(p)).get("id") or Path(p).name for p in (kept, source))
-        if mine != given:
-            return False
-
-        def home(path):
-            path = module.real(path)
-            return next((p.parent for p in path.parents if p.name in ("sessions", "archived_sessions")), path.parent)
-        return home(kept) == home(source)
-
-    def remote_changed(path, offset):
-        for _, raw in module.lines_from(path, offset):
-            if b"git" not in raw or b'_call"' not in raw:
-                continue
-            payload = (parse(raw) or {}).get("payload")
-            field = CALLS.get(payload.get("type")) if isinstance(payload, dict) else None
-            if field:
-                value = payload.get(field)
-                if guard().REMOTE_EDIT.search(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)):
-                    return True
-        return False
-
-    module.entry_of, module.same_host, module.remote_changed = entry_of, same_host, remote_changed
-    module.git_action, module.resolve = resolve, action_of
-    module.WORTH = (*module.WORTH, *WORTH)  # user_wrote() skips a line without these: the Director would be taken for a worker (KI-421)
+    module.git_action, module.resolve, module.entry_of = module.resolve, action_of, entry_of
     return module
-
-
-class Taught(SourceFileLoader):
-    def exec_module(self, module):
-        super().exec_module(module)
-        taught(module)
-
-
-def run_guard(argv):
-    """safe_hook_guard.py, with a consent.py that finds its way in a rollout. Since 6.0.0 the base guard compares an action with the
-    user's words itself; its own copy reads who said what through this file, but no id of the assistant's question (--context), so
-    a delete the user agreed to would be refused for ever."""
-    plain = importlib.util.spec_from_file_location
-
-    def spec_of(name, location=None, **more):
-        return plain(name, location, **({"loader": Taught(name, str(location))} if name == "dw_consent" else more))
-    importlib.util.spec_from_file_location = spec_of
-    sys.argv = [str(TOOLS / "safe_hook_guard.py"), *argv]
-    return _load("safe_hook_guard").main()
 
 
 # ---- the action ----
@@ -254,13 +263,6 @@ def by_base(words):
     """A push or a removal the base rules know: they say which forms of it can be approved at all."""
     return bool(words) and re.split(r"[\\/]", words[0])[-1].casefold() in ("git", "git.exe") \
         and guard().git_split(list(words[1:]))[0] in ("push", "branch", "worktree")
-
-
-def base_words(text):
-    """What a base check says, with this file as the command to run: Codex tells a command no id of its conversation, and
-    consent.py by itself looks for Claude Code's."""
-    mine = (HERE / "cdx_consent.py").as_posix()
-    return text.replace((TOOLS / "consent.py").as_posix(), mine).replace(str(TOOLS / "consent.py"), mine)
 
 
 @lru_cache(maxsize=1)
@@ -388,7 +390,7 @@ def transcript(call):
 
 def refusal(call, words, cwd, note="", once=False):
     """None when the user's words on record cover this action, else why not and the commands to run. once: the grant is used up
-    (a message or a payment is sent one time)."""
+    (a message or a payment is sent one time), but not when it is only asked whether it may run (call["look"])."""
     module, source = book(), transcript(call)
     try:
         action = action_of(words, cwd)
@@ -398,7 +400,7 @@ def refusal(call, words, cwd, note="", once=False):
         return f"檢查沒回應（git 沒有回答），還不知道能不能做，不是不准：請再跑一次同一個指令。{error}{note}"
     found, why = module.check(action, dict(call, transcript_path=source, cwd=str(cwd)))
     if found:
-        if once:
+        if once and not call.get("look"):
             end(found, cwd)
         return None
     if not source:
@@ -409,10 +411,11 @@ def refusal(call, words, cwd, note="", once=False):
     tool = f"python -I -X utf8 {shlex.quote((HERE / 'cdx_consent.py').as_posix())}"
     where = f"{who} --cwd {shlex.quote(Path(cwd).as_posix())}"
     start = f"這個動作收不回來（{' '.join(words)}），要先對得到使用者說的話"
-    if why.startswith("使用者在核准之後又說了"):  # agreed before, and there is something to read: one command, with this thread in it
-        why = why.replace("用 consent.py status 看", f"用 {tool} messages {where} 看", 1)
-        head, _, last = why.rpartition("consent.py read --upto")
-        return f"{start}：{head}{tool} read {where} --upto{last}\n由你執行，不用請使用者多做一步；記完再跑一次原本的動作。{note}"
+    # the base prints its command without the path and the conversation: here a line to copy has both
+    why = re.sub(rf"(?<![\w/\"]){re.escape(module.called())} (messages|show|read|grant|status|ready)(?! --(?:session|transcript))",
+                 lambda m: f"{tool} {m[1]} {where}", why)
+    if why.startswith("使用者在核准之後又說了"):  # agreed before, and there is something to read
+        return f"{start}：{why}\n由你執行，不用請使用者多做一步；記完再跑一次原本的動作。{note}"
     if why.startswith("沒有記錄使用者同意這個動作"):  # the steps below say how, with the program of this variant
         why = why.partition("：")[0]
     return (f"{start}：{why}\n"
@@ -434,8 +437,6 @@ def end(grant, cwd):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--guard"]:
-        sys.exit(run_guard(sys.argv[2:]))
     os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # of another host; here the thread is named with --session
     given = sys.argv[1:]
     options = given[:given.index("--")] if "--" in given else given

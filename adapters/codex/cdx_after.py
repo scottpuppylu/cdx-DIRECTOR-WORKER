@@ -7,7 +7,7 @@ The next PreToolUse (it runs before every call) and the Stop look at what ended 
 it to the same base tools. The agent gets the reminder one step later, not in another form.
 
   look(call, director, log)   ([reminder line], commit): commit() after the answer went out, so nothing is used up unseen
-  dw_settings(...)            which guards this hook runs, in the form dw.py reads
+  run_dw(...)                 dw.py, with the action log this project has
 
 A conversation that cannot be read gives no reminders here; the Stop says that it was not checked."""
 
@@ -167,25 +167,21 @@ def compacted(call):
     return re.sub(r"（director_work\.json 的 window.*?）", "（Codex 的 model_auto_compact_token_limit，使用者層設定，要改先問使用者）", text) if text else ""
 
 
-def dw_settings(hooks_file, log=None):
-    """One settings file as dw.py reads it: the base tools cdx_hook.py runs, by event. [] when the hooks are not installed."""
-    try:
-        events = json.loads(Path(hooks_file).read_text(encoding="utf-8-sig"))["hooks"]
-        there = {event for event, groups in events.items() if any("cdx_hook.py" in str(hook.get("command")) for group in groups for hook in group["hooks"])}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return []
-    runs = {"PreToolUse": ["safe_hook_guard", "hook_guard", "usage_line", "inject_scan", "poll_hint", *(["loop_guard"] if log else [])],
-            "Stop": ["stop_gate", "lang_check"], "UserPromptSubmit": ["lang_check"], "SessionStart": ["resume_inject", "handoff"]}
-    out = {event: [{"hooks": [{"type": "command", "command": f"{name}.py"} for name in names]}] for event, names in runs.items() if event in there}
-    if log and "PreToolUse" in out:
-        out["PreToolUse"][0]["hooks"].append({"type": "command", "command": f'audit_log.py append --log "{Path(log).as_posix()}"'})
-    return [{"hooks": out}]
-
-
 def run_dw(argv, repo, log):
-    """dw.py with the settings of this platform: it looks for Claude Code's files and would say that no guard is wired."""
+    """dw.py for this project. Which base tools the hook runs stands in VARIANT.json (hook_files). Two it runs only when an action
+    log is configured: they are added here, with the log's place."""
     module = base_module("dw")
-    module.settings_of = lambda where: dw_settings(Path(where) / ".codex" / "hooks.json", log)
+    settings_of = module.settings_of
+
+    def with_log(where):
+        found = settings_of(where)
+        for data in found if log else []:
+            before = data.get("hooks", {}).get("PreToolUse", [])
+            if "cdx_hook.py" in json.dumps(before):
+                before.append({"hooks": [{"type": "command", "command": name} for name in
+                                         ("loop_guard.py", f'audit_log.py append --log "{Path(log).as_posix()}"')]})
+        return found
+    module.settings_of = with_log
     before = os.getcwd()
     with contextlib.suppress(OSError):
         os.chdir(repo)

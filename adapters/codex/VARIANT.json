@@ -2,6 +2,36 @@
   "default_strength": "standard",
   "rules_section": "AGENTS.md",
   "consent_reader": "adapters/codex/cdx_consent.py",
+  "consent_command": "adapters/codex/cdx_consent.py",
+  "rollback_command": "adapters/codex/cdxdw.py rollback",
+  "hook_files": {
+    "files": [
+      ".codex/hooks.json",
+      "~/.codex/hooks.json"
+    ],
+    "runs": {
+      "cdx_hook.py": {
+        "PreToolUse": [
+          "safe_hook_guard",
+          "hook_guard",
+          "usage_line",
+          "inject_scan",
+          "poll_hint"
+        ],
+        "Stop": [
+          "stop_gate",
+          "lang_check"
+        ],
+        "UserPromptSubmit": [
+          "lang_check"
+        ],
+        "SessionStart": [
+          "resume_inject",
+          "handoff"
+        ]
+      }
+    }
+  },
   "hooks": [
     {
       "name": "cdx_hook",
@@ -54,7 +84,7 @@
     }
   ],
   "block_rule_modules": [
-    "adapters/codex/cdx_hook.py"
+    "adapters/codex/cdx_checks.py"
   ],
   "rule_files": [
     "AGENTS.md",

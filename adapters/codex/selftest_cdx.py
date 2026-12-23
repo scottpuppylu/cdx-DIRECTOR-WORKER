@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -24,13 +25,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cdxdw
 import cdx_after
 import cdx_consent
+import cdx_checks
 import cdx_hook
 import cdx_lifecycle
 import cdx_talk
 import desktop
 import runtime
 from cdx_review import review_connections
-from cdx_setup import EVENTS, INSTALLED_SKILL, PROFILE, SKILL, doctor_command, hook_handler
+from cdx_setup import EVENTS, INSTALLED_SKILL, PROFILE, SKILL, doctor_command, hook_commands, hook_handler
 from cdx_usage import quota_snapshot
 from runtime import HERE, ROOT, Refused, git, run, tool
 
@@ -299,7 +301,7 @@ class AdapterTest(unittest.TestCase):
         config.write_text(json.dumps(data), encoding="utf-8")
         change = {"command": "*** Begin Patch\n*** Add File: DIRECTOR/research.md\n+notes\n*** End Patch"}
         call = dict(self.event("apply_patch", change), session_id="director-test")
-        self.assertIn("DIRECTOR_WRITE_BLOCKED", json.dumps(cdx_hook.respond(call, self.director)))
+        self.assertIn("DIRECTOR_WRITE_BLOCKED", json.dumps(cdx_checks.respond(call, self.director)))
         self.assertIn("DANGER_BLOCKED", json.dumps(self.hook("Bash", {"command": "git reset --hard"})))
         write = ("Set-Content -Path ~/.codex/config.toml -Value fixture" if sys.platform == "win32"
                  else "touch ~/.codex/config.toml")
@@ -313,20 +315,20 @@ class AdapterTest(unittest.TestCase):
         self.install()
         foreign = "Please review the project status and read the engineering evidence carefully before giving me your response. " * 3
         call = dict(self.event(None, {}, "Stop"), last_assistant_message=foreign, session_id="language-test")
-        result = cdx_hook.respond(call, self.director)
+        result = cdx_checks.respond(call, self.director)
         self.assertEqual(result["decision"], "block")
         self.assertIn("LANG_DRIFT", result["reason"])
-        said = cdx_hook.respond(dict(call, stop_hook_active=True), self.director)["systemMessage"]  # what the user sees
+        said = cdx_checks.respond(dict(call, stop_hook_active=True), self.director)["systemMessage"]  # what the user sees
         self.assertIn("上一則回覆", said)
         self.assertIn("上一則回覆", self.next_context("language-test"))  # KI-405: and the model, at its next call
         transcript = self.root / "rollout.jsonl"
         transcript.write_text(json.dumps({"type": "response_item", "payload": {"type": "message",
                               "role": "assistant", "content": [{"type": "output_text", "text": foreign}]}}),
                               encoding="utf-8")
-        prompt = cdx_hook.respond(dict(call, hook_event_name="UserPromptSubmit", transcript_path=str(transcript)),
+        prompt = cdx_checks.respond(dict(call, hook_event_name="UserPromptSubmit", transcript_path=str(transcript)),
                                   self.director)
         self.assertIn("LANG_DRIFT", prompt["hookSpecificOutput"]["additionalContext"])
-        start = cdx_hook.respond(dict(call, hook_event_name="SubagentStart", agent_id="worker-test"), self.director)
+        start = cdx_checks.respond(dict(call, hook_event_name="SubagentStart", agent_id="worker-test"), self.director)
         self.assertTrue(start["hookSpecificOutput"]["additionalContext"].startswith("LANG: zh-Hant-TW"))
         config = self.director / "director_work.json"
         absent = tool("doctor", "--rules-load", "--config", config)
@@ -334,7 +336,7 @@ class AdapterTest(unittest.TestCase):
         self.cli("rules-loaded", "--session", "language-test", "--agent", "worker-test")
         verified = tool("doctor", "--rules-load", "--config", config)
         self.assertIn("RULES_LOAD: OK", verified.stdout)
-        cdx_hook.respond(dict(call, hook_event_name="SubagentStart", agent_id="unread-test"), self.director)
+        cdx_checks.respond(dict(call, hook_event_name="SubagentStart", agent_id="unread-test"), self.director)
         missing = tool("doctor", "--rules-load", "--config", config)
         self.assertIn("RULES_LOAD: MISSING", missing.stdout)
 
@@ -343,11 +345,11 @@ class AdapterTest(unittest.TestCase):
         resume = self.director / "RESUME_STATE.md"
         resume.write_text("## TODO\n- [ ] 尚有一項可做的工作\n", encoding="utf-8")
         call = dict(self.event(None, {}, "Stop"), last_assistant_message="先暫停這個工作。", session_id="stop-test")
-        self.assertIn("N16", cdx_hook.respond(call, self.director)["reason"])
-        cdx_hook.respond(dict(call, stop_hook_active=True), self.director)
+        self.assertIn("N16", cdx_checks.respond(call, self.director)["reason"])
+        cdx_checks.respond(dict(call, stop_hook_active=True), self.director)
         self.assertIn("REMIND", self.next_context("stop-test"))  # KI-405: what the model gets, not the UI warning
         resume.write_text("## TODO\n- [x] 完成\n", encoding="utf-8")
-        cdx_hook.respond(dict(call, last_assistant_message="完成了。"), self.director)
+        cdx_checks.respond(dict(call, last_assistant_message="完成了。"), self.director)
         self.assertIn("N13", self.next_context("stop-test"))
 
     def test_v4_quota_uses_durations_and_falls_back_when_host_is_unavailable(self):
@@ -510,9 +512,9 @@ class AdapterTest(unittest.TestCase):
         self.assertFalse((self.root / "workers").exists())
         self.install()
         self.approve()
-        with patch.object(cdx_hook, "specification", side_effect=subprocess.TimeoutExpired("spec_gate", 1)):
+        with patch.object(cdx_checks, "specification", side_effect=subprocess.TimeoutExpired("spec_gate", 1)):
             with self.assertRaises(subprocess.TimeoutExpired):
-                cdx_hook.respond(self.event("Bash", {"command": "git branch topic"}), self.director)
+                cdx_checks.respond(self.event("Bash", {"command": "git branch topic"}), self.director)
 
     def test_hook_bad_input_returns_denial(self):
         self.install()
@@ -577,21 +579,21 @@ class AdapterTest(unittest.TestCase):
         mixed = call("DIRECTOR/RESUME_STATE.md", "product.md")
         moved = dict(call(), tool_input={"command": "*** Begin Patch\n*** Update File: DIRECTOR/RESUME_STATE.md\n"
                                                     "*** Move to: product.md\n*** End Patch"})
-        self.assertEqual(cdx_hook.respond(state, self.director), {})
+        self.assertEqual(cdx_checks.respond(state, self.director), {})
         for blocked in (product, mixed, moved):
-            reply = json.dumps(cdx_hook.respond(blocked, self.director), ensure_ascii=False)
+            reply = json.dumps(cdx_checks.respond(blocked, self.director), ensure_ascii=False)
             self.assertIn("DIRECTOR_WRITE_BLOCKED", reply)
             self.assertIn("product.md", reply)
         worker = dict(mixed, session_id="worker-test")
-        self.assertEqual(cdx_hook.respond(worker, self.director), {})
+        self.assertEqual(cdx_checks.respond(worker, self.director), {})
         whole = self.mutant("cdx_lifecycle", [(
             '    return [dict(call, tool_input={"path": path}) for path in targets] or [call]', "    return [call]")])
         first = self.mutant("cdx_lifecycle", [("for part in guard_calls(view, director)):",
                                                "for part in guard_calls(view, director)[:1]):")])
-        with patch.object(cdx_hook, "pre_tool", whole.pre_tool):
-            self.assertIn("DIRECTOR_WRITE_BLOCKED", json.dumps(cdx_hook.respond(state, self.director)))
-        with patch.object(cdx_hook, "pre_tool", first.pre_tool):
-            self.assertEqual(cdx_hook.respond(mixed, self.director), {})
+        with patch.object(cdx_checks, "pre_tool", whole.pre_tool):
+            self.assertIn("DIRECTOR_WRITE_BLOCKED", json.dumps(cdx_checks.respond(state, self.director)))
+        with patch.object(cdx_checks, "pre_tool", first.pre_tool):
+            self.assertEqual(cdx_checks.respond(mixed, self.director), {})
 
     def test_hook_timeout_covers_the_worst_case_of_its_inner_timeouts(self):
         # P2-1: every subprocess is assumed to use its whole timeout; one hook run must still end inside the
@@ -616,12 +618,12 @@ class AdapterTest(unittest.TestCase):
 
         def spent(module):
             used = []
-            with patch.object(runtime, "run", worst), patch.object(module, "run", worst), patch.object(module, "monotonic", lambda: clock[0]), \
-                    patch.object(cdx_hook, "pre_tool", module.pre_tool):
+            with patch.object(runtime, "run", worst), patch.object(module, "monotonic", lambda: clock[0]), \
+                    patch.object(cdx_checks, "pre_tool", module.pre_tool):
                 for call in calls:
                     clock[0] = 0.0
                     try:
-                        cdx_hook.respond(call, self.director)
+                        cdx_checks.respond(call, self.director)
                     except Refused:
                         pass
                     used.append(clock[0])
@@ -630,6 +632,7 @@ class AdapterTest(unittest.TestCase):
         used = spent(cdx_lifecycle)
         self.assertGreaterEqual(max(used), 19, used)
         self.assertLessEqual(max(used) + 10, limit, used)
+        self.assertLess(max(used), cdx_hook.LIMIT, used)  # the launcher does not cut off checks that would still end
         unbounded = self.mutant("cdx_lifecycle", [("        if left <= 0:", "        if False:"),
                                                   ("timeout=min(STEP_TIMEOUT, left))", "timeout=GUARD_BUDGET)")])
         self.assertGreater(max(spent(unbounded)) + 10, limit)
@@ -648,14 +651,14 @@ class AdapterTest(unittest.TestCase):
             return patch.object(module, "common_check", spy)
 
         reads = (("Read", {"file_path": "product.txt"}), ("view_image", {"path": "product.txt"}))
-        with spy_on(cdx_lifecycle), patch.object(cdx_hook, "specification") as gate:
+        with spy_on(cdx_lifecycle), patch.object(cdx_checks, "specification") as gate:
             for name, arg in reads:
                 seen.clear()
-                self.assertEqual(cdx_hook.respond(self.event(name, arg), self.director), {})
+                self.assertEqual(cdx_checks.respond(self.event(name, arg), self.director), {})
                 self.assertEqual(seen, ["safe_hook_guard"])  # 6.0.0 KI-419: it starts hook_guard, and answers when that is broken
             gate.assert_not_called()
             seen.clear()
-            cdx_hook.respond(self.event("Bash", {"command": "git status"}), self.director)
+            cdx_checks.respond(self.event("Bash", {"command": "git status"}), self.director)
             self.assertEqual(seen, ["safe_hook_guard", "usage_line"])
         # 5.0.0 KI-021: an MCP tool whose name starts with a reading verb runs (no spec gate); a sending one needs
         # the user's own words (KI-024).
@@ -664,9 +667,9 @@ class AdapterTest(unittest.TestCase):
         skipped = self.mutant("cdx_lifecycle", [(
             "for part in guard_calls(view, director)):",
             "for part in ([] if call.get('tool_name') in READ_TOOLS else guard_calls(view, director))):")])
-        with spy_on(skipped), patch.object(cdx_hook, "pre_tool", skipped.pre_tool):
+        with spy_on(skipped), patch.object(cdx_checks, "pre_tool", skipped.pre_tool):
             seen.clear()
-            cdx_hook.respond(self.event(*reads[0]), self.director)
+            cdx_checks.respond(self.event(*reads[0]), self.director)
             self.assertNotIn("safe_hook_guard", seen)
 
     def test_rules_loaded_refuses_when_the_record_is_not_written(self):
@@ -699,7 +702,7 @@ class AdapterTest(unittest.TestCase):
                         "python tools/spec_gate.py approve --brief DIRECTOR/BRIEF.md", "git tag v1"):
             with self.subTest(command=command):
                 self.assertDenied(self.hook("Bash", {"command": command}))
-        wide = self.mutant("cdx_hook", [(
+        wide = self.mutant("cdx_checks", [(
             "    found = set()",
             "    found = set(re.findall(r'(?i)\\b(?:push|publish|deploy|release|clean|stash|rm|del)\\b', ' '.join(words)))")])
         self.assertDenied(wide.check_tool(self.event("Bash", {"command": allowed[0]}), self.director, self.repo))
@@ -720,9 +723,9 @@ class AdapterTest(unittest.TestCase):
         for command in writes:
             with self.subTest(command=command):
                 self.assertDenied(self.hook("Bash", {"command": command}))
-        dropped = self.mutant("cdx_hook", [('        if not (head == "git" and git_reads(words)):', "        if True:")])
+        dropped = self.mutant("cdx_checks", [('        if not (head == "git" and git_reads(words)):', "        if True:")])
         self.assertDenied(dropped.check_tool(self.event("Bash", {"command": reads[0]}), self.director, self.repo))
-        loose = self.mutant("cdx_hook", [("    return sub in GIT_READ_FORMS and not guard.git_change(sub, args)",
+        loose = self.mutant("cdx_checks", [("    return sub in GIT_READ_FORMS and not guard.git_change(sub, args)",
                                           "    return sub in GIT_READ_FORMS")])
         self.assertEqual(loose.check_tool(self.event("Bash", {"command": writes[1]}), self.director, self.repo), {})
 
@@ -839,22 +842,30 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("N13", stop(*wrote, module=raw, message="改好了，下一步等使用者看"))
         with patch.object(cdx_talk.Talk, "call", lambda *_: None):
             self.assertNotIn("N13", stop(*wrote))
+        # an output or an old file nobody saw here is no proof; in a conversation that is read in part only, that is not said
+        fake = "全部完成。\n```\n$ python fixture_n13.py\n9 passed in 0.10s\n```"
+        self.assertIn("N13", stop(*ran(0), message=fake))
+        self.assertNotIn("N13", stop(*ran(0), message="完成。\n```\nok 3 passed\n```"))
+        long = [row for n in range(300) for row in self.call_rows("exec_command", {"cmd": "ls"}, "x" * 20000, f"k{n}")]
+        part = stop(*long, self.said_row("再做"), *ran(0), message=fake)
+        self.assertNotIn("N13:", part)
+        self.assertIn("NOT_CHECKED", part)
 
     def test_patch_paths_are_relative_to_the_hook_cwd(self):
         # P2-6: a relative apply_patch path is taken from the hook's cwd; the checkout root only without one.
         self.install()
         notes = {"command": self.patch_text("research.md")}
         inside = dict(self.event("apply_patch", notes), cwd=str(self.director))
-        self.assertEqual(cdx_hook.respond(inside, self.director), {})
+        self.assertEqual(cdx_checks.respond(inside, self.director), {})
         # a product file before approval; 5.0.0 KI-042 sync: the spec gate's refusal is a deny under its rule
         for product in (dict(inside, cwd=str(self.repo)), {"tool_name": "apply_patch", "tool_input": notes}):
-            text = self.reason(cdx_hook.check_tool(product, self.director, self.repo))
+            text = self.reason(cdx_checks.check_tool(product, self.director, self.repo))
             self.assertIn("規格關卡", text)
             self.assertIn("[CDX_SPEC_BEFORE_LOCK]", text)
         rooted = self.mutant("cdx_lifecycle", [('    origin = Path(call.get("cwd") or fallback)',
                                                 "    origin = Path(fallback)")])
-        with patch.object(cdx_hook, "patch_targets", rooted.patch_targets):
-            self.assertIn("規格關卡", self.reason(cdx_hook.respond(inside, self.director)))
+        with patch.object(cdx_checks, "patch_targets", rooted.patch_targets):
+            self.assertIn("規格關卡", self.reason(cdx_checks.respond(inside, self.director)))
 
     def inventory(self, status):
         hooks = []
@@ -1051,11 +1062,11 @@ class AdapterTest(unittest.TestCase):
         return json.loads(p.stdout) if p.stdout.strip() else {}
 
     def main_hook(self, payload):
-        """cdx_hook.main() in this process, so a part of it can be made to fail: its real input and output."""
+        """cdx_checks.main() in this process, so a part of it can be made to fail: its real input and output."""
         out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
         with patch.object(sys, "argv", ["cdx_hook.py", "--director", str(self.director)]), redirect_stdout(out), \
                 patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode("utf-8")), encoding="utf-8")):
-            self.assertEqual(cdx_hook.main(), 0)
+            self.assertEqual(cdx_checks.main(), 0)
         out.flush()
         return json.loads(out.buffer.getvalue().decode("utf-8"))
 
@@ -1097,8 +1108,8 @@ class AdapterTest(unittest.TestCase):
         text = self.reason(self.act(name, arg))
         if not re.match(r"\[\w+\] ASK_FIRST ", text):
             return text
-        self.assertTrue(text.endswith("Allowed: " + cdx_hook.ASKED_WAY), text)
-        with patch.object(cdx_hook, "pre_tool", lambda *_: ("", "")):
+        self.assertTrue(text.endswith("Allowed: " + cdx_checks.ASKED_WAY), text)
+        with patch.object(cdx_checks, "pre_tool", lambda *_: ("", "")):
             return self.reason(self.main_hook(dict(self.event(name, arg), session_id="sess-fixture")))
 
     def consent(self, action, rollout, *options, words=(), expected=0):
@@ -1201,9 +1212,9 @@ class AdapterTest(unittest.TestCase):
         # lists at least 3 calls that must pass; each runs through the installed hook here (false blocks: 0).
         self.install()
         git(self.repo, "remote", "add", "origin", "https://example.invalid/x.git")
-        self.assertEqual(len({rule["id"] for rule in cdx_hook.BLOCK_RULES}), len(cdx_hook.BLOCK_RULES))
+        self.assertEqual(len({rule["id"] for rule in cdx_checks.BLOCK_RULES}), len(cdx_checks.BLOCK_RULES))
         entries = []
-        for rule in cdx_hook.BLOCK_RULES:
+        for rule in cdx_checks.BLOCK_RULES:
             with self.subTest(rule=rule["id"]):
                 for key in ("purpose", "why_not_remind", "way_out"):
                     self.assertGreater(len(rule.get(key, "").strip()), 8, key)
@@ -1360,7 +1371,7 @@ class AdapterTest(unittest.TestCase):
             with self.subTest(passes=command):
                 self.assertEqual(self.act("Bash", {"command": command}, rollout), {})
         self.assertIn("TRANSCRIPT_UNREADABLE", self.reason(self.act("Bash", {"command": "git push origin topic"})))  # no rollout
-        source = "".join((HERE / f"{name}.py").read_text(encoding="utf-8") for name in ("cdx_approval", "cdx_hook", "cdx_consent"))
+        source = "".join((HERE / f"{name}.py").read_text(encoding="utf-8") for name in ("cdx_approval", "cdx_checks", "cdx_consent"))
         for gone in ("ACTION_WORDS", "NEGATION", "latest_words"):
             self.assertNotIn(gone, source)
 
@@ -1610,7 +1621,7 @@ class AdapterTest(unittest.TestCase):
             return "sess-fixture" in (notices.read_box(state).get("fixture") or {}).get("given", [])
         notices.post(state, "fixture", "提醒：有一項要求還沒生效")
         delivery = cdx_lifecycle.Delivery(call, self.director)
-        result = cdx_hook.respond(call, self.director)  # made, and the hook ends before it is written
+        result = cdx_checks.respond(call, self.director)  # made, and the hook ends before it is written
         delivery.take_back()
         self.assertIn("還沒生效", self.context(result))
         self.assertFalse(given())
@@ -1631,7 +1642,7 @@ class AdapterTest(unittest.TestCase):
         careless = self.mutant("cdx_lifecycle", [("        if not fresh:\n", "        if True:\n")])
         notices.post(state, "fixture", "提醒：第三件")
         delivery = careless.Delivery(call, self.director)
-        cdx_hook.respond(call, self.director)
+        cdx_checks.respond(call, self.director)
         delivery.take_back()
         self.assertTrue(given())
 
@@ -1746,8 +1757,8 @@ class AdapterTest(unittest.TestCase):
         # mutation: without the look at the flag the write goes through
         pause("on", "--reason", "x")
         call = dict(self.event(*write), session_id="s")
-        self.assertIn("[PAUSE]", self.reason(cdx_hook.check_tool(call, self.director, self.repo)))
-        blind = self.mutant("cdx_hook", [("    held = paused(call, director, work)\n", "    held = None\n")])
+        self.assertIn("[PAUSE]", self.reason(cdx_checks.check_tool(call, self.director, self.repo)))
+        blind = self.mutant("cdx_checks", [("    held = paused(call, director, work)\n", "    held = None\n")])
         # 6.0.0: the brief was removed above, so the spec gate may still answer; what must be gone is the pause
         self.assertNotIn("[PAUSE]", json.dumps(blind.check_tool(call, self.director, self.repo), ensure_ascii=False))
 
@@ -1759,20 +1770,20 @@ class AdapterTest(unittest.TestCase):
         state = self.director / ".dw_state"
         # an error in an event that cannot stop anything (29)
         call = {"hook_event_name": "Stop", "cwd": str(self.repo), "session_id": "sess-err", "last_assistant_message": "x"}
-        with patch.object(cdx_hook, "stopping", side_effect=runtime.Refused("stop_gate 未回覆有效的檢查結果")):
+        with patch.object(cdx_checks, "stopping", side_effect=runtime.Refused("stop_gate 未回覆有效的檢查結果")):
             shown = self.main_hook(call)
         self.assertIn("未回覆有效", shown["systemMessage"])
         self.assertIn("未回覆有效", self.next_context("sess-err"))
         self.assertNotIn("未回覆有效", self.next_context("sess-err"))  # told once
         # a deny that could not be written to the action log (30), a rules-file record (30), the user's words (30)
-        with patch.object(cdx_hook, "audit_path", side_effect=OSError("disk full")):
+        with patch.object(cdx_checks, "audit_path", side_effect=OSError("disk full")):
             self.assertDenied(self.main_hook(dict(self.event("Bash", {"command": "git tag v1"}), session_id="sess-log")))
             self.assertIn("稽核紀錄沒有寫入", self.next_context("sess-log"))
             self.main_hook(dict(self.event("apply_patch", {"command": self.patch_text("AGENTS.md")}, "PostToolUse"), session_id="sess-rule"))
             self.assertIn("規則檔改動紀錄沒有寫入", self.next_context("sess-rule"))
-            cdx_hook.released({"session_id": "sess-rel", "cwd": str(self.repo)}, self.director, self.repo, "git tag v1")
+            cdx_checks.released({"session_id": "sess-rel", "cwd": str(self.repo)}, self.director, self.repo, "git tag v1")
             self.assertIn("放行紀錄沒有寫入", self.next_context("sess-rel"))
-        with patch.object(cdx_hook.cdx_approval, "record", side_effect=OSError("disk full")):
+        with patch.object(cdx_checks.cdx_approval, "record", side_effect=OSError("disk full")):
             said = self.main_hook({"hook_event_name": "UserPromptSubmit", "cwd": str(self.repo), "session_id": "sess-say", "prompt": "好"})
         self.assertEqual((self.context(said) + self.next_context("sess-say")).count("對話紀錄沒有寫入"), 1)  # in this answer or the next
         # a tool the hook does not know, and its list cannot be written (31)
@@ -1786,7 +1797,7 @@ class AdapterTest(unittest.TestCase):
             start = self.main_hook({"hook_event_name": "SessionStart", "cwd": str(self.repo), "session_id": "sess-box", "source": "startup"})
         self.assertIn("提醒信箱", self.context(start))
         with patch.object(runtime.base_module("notices"), "post", return_value=False), \
-                patch.object(cdx_hook, "respond", side_effect=runtime.Refused("壞了")):
+                patch.object(cdx_checks, "respond", side_effect=runtime.Refused("壞了")):
             said = self.main_hook({"hook_event_name": "UserPromptSubmit", "cwd": str(self.repo), "session_id": "sess-box", "prompt": "好"})
         self.assertIn("壞了", self.context(said))
         # the language reminder of a stop is not said twice when the user writes next
@@ -1816,8 +1827,8 @@ class AdapterTest(unittest.TestCase):
         path = self.rollout("after-2", self.said_row("做"), *planted)
         call = dict(call, session_id="after-2", transcript_path=str(path))
         for _ in range(2):
-            self.assertIn("inject_scan", self.context(cdx_hook.respond(call, self.director)).lower())
-            cdx_hook.COMMITS.clear()
+            self.assertIn("inject_scan", self.context(cdx_checks.respond(call, self.director)).lower())
+            cdx_checks.COMMITS.clear()
         # the call about to run, in the form the base reads: a patch names its files, an agent start its words
         self.assertIn("H-182", self.context(self.main_hook(dict(self.event("spawn_agent", {"message": "go and do the work"}), **now))))
         # with an action log in the config: what each call gave is a line, and the same failing call again is told
@@ -1835,7 +1846,7 @@ class AdapterTest(unittest.TestCase):
         # nothing to read: no reminder and no error; a thread this hook cannot read says so at its Stop (N13)
         self.assertEqual(self.context(self.main_hook(dict(call, session_id="after-4", transcript_path=str(self.root / "none.jsonl")))), "")
         # mutation: without the look at what ended nothing is said
-        with patch.object(cdx_hook, "after_calls", lambda *_: []):
+        with patch.object(cdx_checks, "after_calls", lambda *_: []):
             path = self.rollout("after-5", self.said_row("做"), speak, *planted)
             self.assertNotIn("inject_scan", self.context(self.main_hook(dict(call, session_id="after-5", transcript_path=str(path)))).lower())
 
@@ -1871,7 +1882,7 @@ class AdapterTest(unittest.TestCase):
             self.assertNotIn("HANDOFF", start("startup", "sess-d"))  # the base says it once to each new pair of hands
         for account, seen in (("third", True), ("fourth", False)):
             with patch.dict(os.environ, {"CODEX_HOME": str(self.root / account)}), \
-                    patch.object(cdx_hook, "opening", cdx_hook.opening if seen else lambda *_: []):
+                    patch.object(cdx_checks, "opening", cdx_checks.opening if seen else lambda *_: []):
                 self.assertEqual("HANDOFF" in start("clear", f"sess-{account}"), seen)
 
     def test_ki_419_a_file_of_this_package_that_cannot_be_loaded_stops_what_is_not_known(self):
@@ -1892,6 +1903,62 @@ class AdapterTest(unittest.TestCase):
         self.assertDenied(ask("exec", 'await tools.exec_command({cmd: "npm install"})'))
         self.assertIn("install --execute", self.reason(ask("future_tool", {})))
         self.assertIn("壞了", ask(None, {}, "Stop")["systemMessage"])
+        # the file with the checks itself: a syntax error, empty, cut off between two statements, cut off so that it still has
+        # a main(), an exit in the middle. cdx_hook.py is only its launcher and answers for it.
+        self.install()
+        body = self.director / "adapters" / "codex" / "cdx_checks.py"
+        whole = body.read_text(encoding="utf-8")
+        for name, text in (("syntax", whole + "\ndef half(\n"), ("empty", ""), ("no main", whole[:whole.index("\ndef main(")] + "\n"),
+                           ("half main", whole[:whole.index("    parser = argparse", whole.index("\ndef main("))]), ("exits", "raise SystemExit(0)\n")):
+            body.write_text(text, encoding="utf-8")
+            with self.subTest(name):
+                self.assertIn("[CDX_BROKEN]", self.reason(ask("Bash", {"command": "npm install"})))
+                self.assertDenied(ask("apply_patch", {"command": self.patch_text("product.md")}))
+                self.assertNotIn("deny", json.dumps(ask("Bash", {"command": "git status"})))
+                self.assertIn("壞了", ask(None, {}, "Stop")["systemMessage"])
+        body.write_text(whole, encoding="utf-8")
+        self.assertEqual(self.act("Bash", {"command": "git status"}), {})
+
+    def test_ki_432_checks_that_do_not_end_say_run_it_again(self):
+        # Codex runs the call when a hook takes longer than its limit (40 s, part of the definition the user trusted, so it stays
+        # as it was in 5.1.0). The launcher answers before that: a busy computer is no reason to let a push through unseen.
+        self.assertEqual(hook_handler(self.director, "PreToolUse")["timeout"], 40)
+        self.assertEqual(hook_commands(self.director)[4:], (str(self.director / "adapters" / "codex" / "cdx_hook.py"), "--director", str(self.director)))
+        self.assertLess(cdx_hook.LIMIT, 40 - 3)
+        self.install()
+        folder = self.director / "adapters" / "codex"
+        launcher = (folder / "cdx_hook.py").read_text(encoding="utf-8")
+        self.assertEqual(launcher.count(f"LIMIT = {cdx_hook.LIMIT} "), 1)
+        (folder / "cdx_hook.py").write_text(launcher.replace(f"LIMIT = {cdx_hook.LIMIT} ", "LIMIT = 2 "), encoding="utf-8")
+        (folder / "cdx_checks.py").write_text("import time\n\n\ndef main(answer):\n    time.sleep(60)\n    answer({})\n", encoding="utf-8")
+        text = self.reason(self.act("Bash", {"command": "git push origin topic"}))
+        self.assertIn("電腦忙，再跑一次", text)
+        self.assertIn("Allowed: ", text)
+        self.assertNotIn("deny", json.dumps(self.act("Bash", {"command": "git status"})))
+        self.assertIn("電腦忙", self.call_hook(dict(self.event(None, {}, "Stop")))["systemMessage"])
+
+    def test_the_base_reads_a_rollout_with_the_reader_of_this_package(self):
+        # id_of, calls_of, WORTH and same_host (6.0.0): what the base asks a platform's reader for, with a rollout as Codex writes it.
+        ran = lambda code, key: self.call_rows("exec_command", {"cmd": "python tools/check.py"}, f"Process exited with code {code}\nOutput:\nok 3 passed", key)  # noqa: E731
+        path = self.rollout("reader", self.said_row("做"), *ran(0, "a"), *ran(1, "b"),
+                            *self.call_rows("exec", 'const r = await tools.exec_command({cmd: "git status"}); text(r)', "clean", "c", custom=True),
+                            ("event_msg", {"type": "item_completed", "item": {"type": "CommandExecution", "id": "d", "command": ["npm", "test"],
+                                                                               "cwd": "/x", "exit_code": 0, "aggregated_output": "4 passed"}}),
+                            ("response_item", {"type": "message", "id": "m-1", "role": "assistant", "content": [{"type": "output_text", "text": "清單"}]}))
+        book = cdx_consent.book()
+        calls = list(book.calls_in(str(path)))
+        ended = {one["id"]: one["failed"] for one in calls if "name" not in one}
+        self.assertEqual((ended["a"], ended["b"], ended["c"], ended["d"]), (False, True, None, False))
+        lines = [(one.get("input") or {}).get("command") for one in calls if "name" in one]
+        for command in ("python tools/check.py", "git status", "npm test"):
+            self.assertIn(command, lines)
+        since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+        self.assertEqual(book.ran_after(str(path), "npm test", since)[1], "4 passed")
+        with self.assertRaises(book.NoConsent):  # the last run failed
+            book.ran_after(str(path), "tools/check.py", since)
+        entries = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual((cdx_consent.id_of(entries[-1]), cdx_consent.id_of(entries[1])), ("m-1", "u"))
+        self.assertEqual([m["text"] for m in book.said_since(str(path), 0)[0]], ["做"])
 
     def test_ki_422_an_upgrade_asks_and_one_command_goes_back(self):
         # KI-422: the base goes back with the tools only; an adapter of the new version over old tools would stop every call.
@@ -1905,10 +1972,13 @@ class AdapterTest(unittest.TestCase):
         config = self.director / "director_work.json"
         config.write_text(json.dumps(dict(json.loads(config.read_text(encoding="utf-8")), window=250000), ensure_ascii=False), encoding="utf-8")
         said = self.cli("install", "--execute")
-        for part in ("ASK_USER", "25 萬", "model_auto_compact_token_limit", "~ BACK 要退回 5.1.0+cdx.19", "cdxdw.py", "rollback --version 5.1.0+cdx.19"):
+        for part in ("ASK_USER", "25 萬", "model_auto_compact_token_limit", "~ BACK 要退回 5.1.0+cdx.19", "cdxdw.py", "rollback --to ", "--version 5.1.0+cdx.19 --execute"):
             self.assertIn(part, said)
         self.assertNotIn("FIXTURE_OLD", old.read_text(encoding="utf-8"))
         self.assertIn("CDX_ROLLBACK: PLAN version=5.1.0+cdx.19", self.cli("rollback"))
+        back = re.search(r"~ BACK .*?：python (.*) --execute", said)[1]  # the printed line, run from another folder
+        there = subprocess.run([sys.executable, *shlex.split(back)], cwd=self.root, capture_output=True, encoding="utf-8")
+        self.assertIn("CDX_ROLLBACK: PLAN version=5.1.0+cdx.19", there.stdout, there.stderr)
         self.assertNotIn("FIXTURE_OLD", old.read_text(encoding="utf-8"))  # a dry run
         hooks = (self.repo / ".codex" / "hooks.json").read_bytes()
         said = self.cli("rollback", "--version", "5.1.0+cdx.19", "--execute")
@@ -1932,15 +2002,22 @@ class AdapterTest(unittest.TestCase):
         ours = run(sys.executable, "-I", "-B", "-X", "utf8", self.director / "adapters" / "codex" / "cdxdw.py", "--repo", self.repo, "dw", "start").stdout
         self.assertIn("DW start", ours)
         self.assertNotEqual(plain, ours)
-        runs = {hook["command"].split()[0] for rows in cdx_after.dw_settings(self.repo / ".codex" / "hooks.json", "x.jsonl")[0]["hooks"].values()
-                for row in rows for hook in row["hooks"]}
+        seen = {}
+
+        def look(*_):
+            seen["found"] = runtime.base_module("dw").settings_of(self.repo)
+            return 0
+        with patch.dict(os.environ, {"HOME": str(self.root), "USERPROFILE": str(self.root)}):
+            with patch.object(runtime.base_module("dw"), "settings_of", runtime.base_module("dw").settings_of), patch.object(runtime.base_module("dw"), "main", look):
+                self.assertEqual(cdx_after.run_dw(["start"], self.repo, "x.jsonl"), 0)
+        runs = {hook["command"].split()[0] for data in seen["found"] for rows in data["hooks"].values()
+                for row in rows for hook in row["hooks"] if hook["command"].split()[0].endswith(".py")}
         self.assertLessEqual({"safe_hook_guard.py", "stop_gate.py", "resume_inject.py", "handoff.py", "poll_hint.py", "inject_scan.py", "loop_guard.py",
                               "audit_log.py", "lang_check.py", "usage_line.py"}, runs)
         for name in runs:  # it names what really runs: each is called somewhere in this package
             if name != "hook_guard.py":
-                self.assertTrue(any(re.search(rf'"{name[:-3]}"', (HERE / file).read_text(encoding="utf-8").split("def dw_settings")[0])
-                                    for file in ("cdx_hook.py", "cdx_after.py", "cdx_lifecycle.py")), name)
-        self.assertEqual(cdx_after.dw_settings(self.root / "none.json"), [])
+                self.assertTrue(any(re.search(rf'"{name[:-3]}"', (HERE / file).read_text(encoding="utf-8"))
+                                    for file in ("cdx_checks.py", "cdx_after.py", "cdx_lifecycle.py")), name)
 
     def test_ki_406_the_director_updates_the_card_from_what_the_user_said(self):
         # approve --director --quote: before, the hook ran the from-chat approve for every approve, so an update of the card by
@@ -2372,9 +2449,9 @@ class AdapterTest(unittest.TestCase):
                 with self.subTest(rule=rule, name=name, arg=arg):
                     text = self.under_the_base(name, arg)
                     self.assertTrue(text.startswith(f"[{rule}] "), text)
-                    self.assertTrue(text.endswith("Allowed: " + cdx_hook.WAYS[rule]), text)
+                    self.assertTrue(text.endswith("Allowed: " + cdx_checks.WAYS[rule]), text)
                     seen.add(rule)
-        self.assertEqual(seen, {entry["id"] for entry in cdx_hook.BLOCK_RULES})
+        self.assertEqual(seen, {entry["id"] for entry in cdx_checks.BLOCK_RULES})
 
     def test_ki_094_prepare_uses_base_worktree_folder(self):
         # 5.0.0 KI-094 sync (C1B): the base opens worktrees in <repo name>-wt beside the project and reads a relative
@@ -2708,7 +2785,7 @@ class AdapterTest(unittest.TestCase):
         # the reader without tomllib (Python 3.9 / 3.10) reads the same key the same way (5.0.0 C2W: the base
         # _runtime.toml_key reader; a value that is not an array of names gives none)
         def read(text):
-            value = BASE_RT._toml_fallback(text, cdx_hook.FALLBACK_KEY)
+            value = BASE_RT._toml_fallback(text, cdx_checks.FALLBACK_KEY)
             return value if isinstance(value, list) else None
         self.assertEqual(read('a = 1\nproject_doc_fallback_filenames = [ "A.md", \'B.md\', # c\n "C\u0044.md" ]\n[t]\n'),
                          ["A.md", "B.md", "CD.md"])
@@ -2751,12 +2828,12 @@ class AdapterTest(unittest.TestCase):
         self.assertIsNotNone(sealed, "the suite does not seal its own environment at import")
 
     def test_ki_251_block_rule_module_passes_purpose_check(self):
-        # KI-251 / A1 / CDX1: cdx_hook.py is listed in VARIANT.json block_rule_modules; each BLOCK_RULES entry has its
+        # KI-251 / A1 / CDX1: cdx_checks.py is listed in VARIANT.json block_rule_modules; each BLOCK_RULES entry has its
         # counter-examples under `negatives` (>= 3) and the module has false_block_probe, so the base
         # rules_purpose_check finds nothing, in this checkout and in an installed DIRECTOR/tools. The probe answers
         # False (no stop) for every negative and True for calls these rules really stop.
         variant = json.loads((HERE / "VARIANT.json").read_text(encoding="utf-8"))
-        self.assertEqual(variant.get("block_rule_modules"), ["adapters/codex/cdx_hook.py"])
+        self.assertEqual(variant.get("block_rule_modules"), ["adapters/codex/cdx_checks.py"])
         check = ROOT / "tools" / "rules_purpose_check.py"
         for tools_dir in (ROOT / "tools", None):
             if tools_dir is None:
@@ -2767,12 +2844,12 @@ class AdapterTest(unittest.TestCase):
                         "--tools-dir", tools_dir)
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
         self.assertTrue(check.is_file())
-        for rule in cdx_hook.BLOCK_RULES:
+        for rule in cdx_checks.BLOCK_RULES:
             with self.subTest(rule=rule["id"]):
                 self.assertNotIn("allow", rule)
                 self.assertGreaterEqual(len(rule["negatives"]), 3)
                 for negative in rule["negatives"]:
-                    self.assertFalse(cdx_hook.false_block_probe(rule["id"], negative), negative)
+                    self.assertFalse(cdx_checks.false_block_probe(rule["id"], negative), negative)
         stops = [("CDX_IRREVERSIBLE", {"tool_name": "Bash", "tool_input": {"command": "git push origin main"},
                                        "locked": True}),
                  ("CDX_SPEC_BEFORE_LOCK", {"tool_name": "apply_patch",
@@ -2784,7 +2861,7 @@ class AdapterTest(unittest.TestCase):
                                           "locked": True})]
         for rule, call in stops:
             with self.subTest(stop=rule):
-                self.assertTrue(cdx_hook.false_block_probe(rule, call))
+                self.assertTrue(cdx_checks.false_block_probe(rule, call))
 
     def test_cdx2_agents_md_message_first(self):
         # CDX2 (L1 section 10, KI-249 check): the base pre-tool hook has no G40, so a write to AGENTS.md is stopped by
@@ -2801,12 +2878,12 @@ class AdapterTest(unittest.TestCase):
                 text = self.reason(self.act(name, arg))
                 self.assertTrue(text.startswith("[CDX_AGENTS_MD] "), text)
                 self.assertNotIn("[G40]", text)
-                self.assertTrue(text.endswith("Allowed: " + cdx_hook.WAYS["CDX_AGENTS_MD"]), text)
-        rule = next(r for r in cdx_hook.BLOCK_RULES if r["id"] == "CDX_AGENTS_MD")
+                self.assertTrue(text.endswith("Allowed: " + cdx_checks.WAYS["CDX_AGENTS_MD"]), text)
+        rule = next(r for r in cdx_checks.BLOCK_RULES if r["id"] == "CDX_AGENTS_MD")
         self.assertEqual(rule.get("refines"), "G40")
         guard = runtime.base_module("hook_guard")
         hits = [("deny", "G40", "base"), ("deny", "CDX_AGENTS_MD", "variant")]
-        self.assertEqual(guard.first(hits, "deny", guard.refines_of(cdx_hook.BLOCK_RULES))[1], "CDX_AGENTS_MD")
+        self.assertEqual(guard.first(hits, "deny", guard.refines_of(cdx_checks.BLOCK_RULES))[1], "CDX_AGENTS_MD")
 
     def test_a2_variant_hooks_found_by_doctor(self):
         # A2 (S5): VARIANT.json "hooks" lists the Codex hook entry for each event it is installed for; the base doctor
@@ -2918,7 +2995,7 @@ class AdapterTest(unittest.TestCase):
         import cdx_lifecycle
         self.assertFalse(hasattr(cdx_lifecycle, "agent_hints"))
         self.assertFalse(hasattr(cdx_lifecycle, "AGENT_TOOLS"))
-        self.assertNotIn("agent_hints", (HERE / "cdx_hook.py").read_text(encoding="utf-8"))
+        self.assertNotIn("agent_hints", (HERE / "cdx_checks.py").read_text(encoding="utf-8"))
         self.install()
         self.approve()
         variant = self.director / "adapters" / "codex" / "VARIANT.json"
@@ -2934,7 +3011,7 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("H-182", self.context(reply), reply)
 
     def test_ki_187_192_a9_block_rows_registered(self):
-        # 5.0.0 C4S A9 (KI-187, KI-192): every stop of this hook (cdx_hook.BLOCK_RULES, the module VARIANT.json lists
+        # 5.0.0 C4S A9 (KI-187, KI-192): every stop of this hook (cdx_checks.BLOCK_RULES, the module VARIANT.json lists
         # in block_rule_modules) has one block row in adapters/codex/RULES_REGISTRY.json, layer cdx, under the same
         # id; the row keeps nothing of its own: purpose, why not only remind, the negatives and way_out stay in
         # BLOCK_RULES, which the base rules_registry reads (C4B B1) and finds whole. rules_registry check passes on
@@ -2942,11 +3019,11 @@ class AdapterTest(unittest.TestCase):
         registry = json.loads((HERE / "RULES_REGISTRY.json").read_text(encoding="utf-8"))
         self.assertEqual(registry.get("schema"), "dw-rules-registry/1")
         blocks = {row["id"]: row for row in registry["rules"] if row.get("form") == "block"}
-        self.assertEqual(sorted(blocks), sorted(rule["id"] for rule in cdx_hook.BLOCK_RULES))
+        self.assertEqual(sorted(blocks), sorted(rule["id"] for rule in cdx_checks.BLOCK_RULES))
         for rid, row in blocks.items():
             with self.subTest(row=rid):
                 self.assertEqual(row["layer"], "cdx")
-                self.assertTrue(row["source"].startswith("adapters/codex/cdx_hook.py#"))
+                self.assertTrue(row["source"].startswith("adapters/codex/cdx_checks.py#"))
                 self.assertFalse({"purpose", "why_not_remind", "way_out", "negatives"} & set(row))
         spec = importlib.util.spec_from_file_location("c4s_rules_registry", ROOT / "tools" / "rules_registry.py")
         registry_tool = importlib.util.module_from_spec(spec)
@@ -2980,7 +3057,7 @@ class AdapterTest(unittest.TestCase):
         project = self.repo / ".codex" / "config.toml"
         project.write_text((project.read_text(encoding="utf-8") if project.exists() else "")
                            + '\nproject_doc_fallback_filenames = ["TEAM_GUIDE.md"]\n', encoding="utf-8")
-        log = cdx_hook.audit_path(str(self.repo), self.director)
+        log = cdx_checks.audit_path(str(self.repo), self.director)
 
         def after(name, arg, response=None):
             before = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
@@ -3179,6 +3256,8 @@ def main(registered=(
         "test_ki_419_a_file_of_this_package_that_cannot_be_loaded_stops_what_is_not_known",
         "test_ki_427_a_rollout_is_read_in_pieces", "test_ki_406_the_director_updates_the_card_from_what_the_user_said",
         "test_ki_422_an_upgrade_asks_and_one_command_goes_back",
+        "test_ki_432_checks_that_do_not_end_say_run_it_again",
+        "test_the_base_reads_a_rollout_with_the_reader_of_this_package",
         "test_dw_py_sees_the_hooks_of_codex",
         "test_ki_409_before_the_brief_only_the_records_and_the_stop_run",
         "test_the_cloud_check_of_a_release_needs_the_tag_of_the_base",

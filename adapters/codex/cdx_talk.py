@@ -20,6 +20,7 @@ import re
 import shlex
 
 LEAST, MOST = 2 << 20, 96 << 20  # bytes read from the end: at least, at most
+UNREAD = {"command": "codex-unreadable-command"}  # with the code beside it: a file it names was used
 TEXT = 200_000                   # letters of one output kept
 SHELLS = {"exec_command", "shell", "shell_command", "local_shell", "unified_exec", "Bash"}
 CODE = {"exec", "js"}
@@ -62,17 +63,18 @@ def backwards(path):
 
 
 def tail(path, least=LEAST, most=MOST):
-    """The lines of the end of the file, oldest first: back to the start of this turn and at least LEAST bytes, MOST at most."""
-    out, begun = [], False
+    """(the lines of the end of the file, oldest first: back to the start of this turn and at least LEAST bytes, MOST at most;
+    is there more before them)."""
+    out, begun, size = [], False, os.path.getsize(path)
     for lines, read in backwards(path):
         for line in lines:
             head = line[:400]
             if any(kind in head for kind in KINDS) and not any(word in head for word in NOISE):
                 out.append(line)
                 begun = begun or b'"task_started"' in head or b'"UserMessage"' in line[:2000] or b'"user_message"' in head
-        if read >= most or begun and read >= least:
-            break
-    return out[::-1]
+        if read < size and (read >= most or begun and read >= least):
+            return out[::-1], True
+    return out[::-1], False
 
 
 def meta_of(path):
@@ -148,12 +150,13 @@ def calls_in(name, given, cwd):
         used, out = nested_tools(call), []
         shown = {view["tool_name"] for view in shell_view(call)} & {"Bash", "PowerShell"} or {"Bash"}
         commands = shell_commands(call)
-        out += [(min(shown), {"command": command}, here) for command in (commands if commands else ["codex-unreadable-command"] if commands is None else [])]
+        out += [(min(shown), {"command": command}, here) for command in commands or []]
+        out += [(min(shown), dict(UNREAD, code=body), here)] if commands is None else []
         if "apply_patch" in used or PART.search(body):
             out += [(*absolute(one, here), here) for one in patch_calls(body if PART.search(body) else body.replace("\\n", "\n"))]
         for other in sorted(used - SHELLS - {"apply_patch"}):
             out += calls_in(other, {}, here)
-        return out or [("Bash", {"command": "codex-unreadable-command"}, here)]
+        return out or [("Bash", dict(UNREAD, code=body), here)]
     if name in ("write_stdin", "wait", "wait_agent"):
         ident = data.get("session_id") or data.get("cell_id") or data.get("ids") or data.get("id") or ""
         return [("TaskOutput", {"task_id": " ".join(map(str, ident)) if isinstance(ident, list) else str(ident)}, here)]
@@ -237,20 +240,25 @@ class Talk:
             query = item.get("action") if isinstance(item.get("action"), dict) else {}
             self.start(f"web-{self.count}", [("WebSearch", {"query": str(query.get("query") or "")}, self.cwd)], at)
             self.finish(f"web-{self.count - 1}", "", at)
-        elif kind == "response_item" and what in ("function_call_output", "custom_tool_call_output"):
-            self.finish(item.get("call_id"), item.get("output"), at)
+        elif kind == "response_item" and str(what).endswith("_output"):
+            if item.get("call_id") in self.open:
+                self.finish(item["call_id"], item.get("output"), at)
+            else:  # its call is not in this part, or is of a kind not known here: what it printed was still seen
+                self.shown(text_of([value for key, value in item.items() if key not in ("type", "call_id", "id")]), at)
 
     def prompt(self, text, at, his, ident):
         last = next((r for r in reversed(self.rows[-6:]) if r.get("type") == "user" and r.get("said")), None)
         if text.strip() and not (last and last["said"] == text.strip()):  # both forms of one message can stand in one file
             self.say(at, "user", text, uuid=ident, said=text.strip(), **({} if his else {"isMeta": True}))
 
+    def shown(self, text, at):
+        if text.strip():
+            self.rows.append({"type": "system", "subtype": "item_output", "timestamp": at, "output": text[:TEXT]})
+
     def event(self, item, at):
         if item.get("type") == "UserMessage":
             self.prompt(text_of(item.get("content")), at, bool(item.get("client_id")) or self.source == "cli", str(item.get("id") or "") or None)
-        shown = text_of([item.get(field) for field in SHOWN.get(item.get("type"), ())])
-        if shown.strip():  # what a call inside `exec` printed can stand here only
-            self.rows.append({"type": "system", "subtype": "item_output", "timestamp": at, "output": shown[:TEXT]})
+        self.shown(text_of([item.get(field) for field in SHOWN.get(item.get("type"), ())]), at)  # what a call inside `exec` printed can stand here only
         if item.get("type") == "CommandExecution":
             code = item.get("exit_code", item.get("exitCode"))
             for key, call in self.open.items():
@@ -311,9 +319,11 @@ def rows(path, least=LEAST, most=MOST):
     if meta is None:
         return None
     try:
-        return talk_of(tail(path, least, most), meta).rows
+        lines, cut = tail(path, least, most)
     except OSError:
         return None
+    # the base calls nothing `never seen here` when the file begins with this line: a part of the conversation is not in it
+    return [{"type": "system", "subtype": "compact_boundary"}] * cut + talk_of(lines, meta).rows
 
 
 def children(path, meta, since, most=8):

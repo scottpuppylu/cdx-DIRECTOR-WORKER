@@ -11,7 +11,7 @@ from runtime import HERE, ROOT, Refused, base_common, base_module, git, require,
 
 
 # 5.0.0 KI-161 (C4V): PostToolUse only for the tools that can write a file (a patch, or exec / js code holding one):
-# cdx_hook adds the base kind=rule_change audit line when one of them wrote a rules file.
+# cdx_checks adds the base kind=rule_change audit line when one of them wrote a rules file.
 EVENTS = {"PreToolUse": ".*", "SessionStart": "^(startup|resume|clear|compact|fork)$",
           "PostCompact": "^(manual|auto)$", "SubagentStart": ".*", "UserPromptSubmit": None, "Stop": None,
           "PostToolUse": "^(apply_patch|Edit|Write|exec|js)$"}
@@ -23,11 +23,12 @@ INSTALLED_SKILL = ".agents/" + SKILL
 # The host's limit for one hook run. It must stay above the worst case of the timeouts inside one run (PreToolUse:
 # checkout 2 + primary 2 + hook_guard 10 + usage_line 5 + spec_gate 5 = 24 s, and for a deny the action log line
 # (5.0.0 KI-198: git common dir 2 + lock wait 3) = 29 s; Stop: 2 + 2 + 5 + 5 = 14 s), with room for Python start-up;
-# selftest_cdx locks this.
+# selftest_cdx locks this. Codex reads it as seconds. It is part of the definition the user trusted: another number would switch
+# the hooks off until he trusts them again, so the 60 / 90 s of the base (KI-432) are not taken over; cdx_hook.LIMIT answers first.
 HOOK_TIMEOUT = 40
-ADAPTER_FILES = (SKILL, "artifacts.py", "cdx_usage.py", "runtime.py", "cdxdw.py", "cdx_setup.py", "cdx_hook.py", "cdx_rpc.py", "cdx_review.py",
-                 "desktop.py", "cdx_lifecycle.py", "cdx_approval.py", "cdx_consent.py", "cdx_talk.py", "cdx_after.py",
-                 "BASE_SYNC.json", "VARIANT.json")
+ADAPTER_FILES = (SKILL, "artifacts.py", "cdx_usage.py", "runtime.py", "cdxdw.py", "cdx_setup.py", "cdx_rpc.py", "cdx_review.py",
+                 "desktop.py", "cdx_lifecycle.py", "cdx_approval.py", "cdx_consent.py", "cdx_talk.py", "cdx_after.py", "cdx_checks.py",
+                 "BASE_SYNC.json", "VARIANT.json", "cdx_hook.py")  # cdx_hook.py starts all the others: written last
 
 
 def path_at(root, *parts):
@@ -268,9 +269,6 @@ def for_the_user(text, repo, before):
             open_block = True
         elif not line.startswith("  "):
             open_block = False
-        if line.startswith("~ BACK "):
-            line = (f'~ BACK 要退回 {before}：python -I -B -X utf8 "{(HERE / "cdxdw.py").as_posix()}" --repo "{Path(repo).as_posix()}" '
-                    f"rollback --version {before} --execute")
         if open_block or line.startswith(("~ BACK", "~ CONSENT_STOPPED", "~ NOT_CHECKED", "~ INTERRUPTED", "NEXT")):
             out.append(line + ("（這個數字在 Codex 只給 DW 自己算用量；Codex 真正的壓縮門檻是使用者層的 model_auto_compact_token_limit，DW 不改它）"
                                if line.endswith("[window]") else ""))

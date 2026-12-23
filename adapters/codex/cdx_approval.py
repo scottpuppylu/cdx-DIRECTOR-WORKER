@@ -2,7 +2,7 @@
 
 Codex runs UserPromptSubmit for the words the user sends; its hook input has `prompt`, `session_id`, `turn_id` and
 `transcript_path`. record() keeps each prompt in DIRECTOR/brief-history/codex-chat.jsonl: DIRECTOR/ is not in Git and
-the agent cannot patch brief-history/ (cdx_hook STATE_PROTECTED).
+the agent cannot patch brief-history/ (cdx_checks STATE_PROTECTED).
 
 - KI-023 approval in the chat. When the agent runs `spec_gate.py approve` or `gate_check.py --snapshot`, the hook runs
   the base `spec_gate.py approve --from-chat --transcript FILE` itself. FILE holds only the user's own messages of this
@@ -162,7 +162,8 @@ def approve(call, director, read=None, quote=None):
                        "使用者在對話裡回覆確認之後，把那句原話照寫進「使用者確認原話」，再跑一次 approve。")
     folder = spec.default_folder(brief)
     evidence = folder / f"{rev}-{sha}.chat.jsonl"
-    body = "".join(json.dumps({"role": "user", "content": row["content"], "timestamp": row.get("timestamp"),
+    # who sent it: user_rows() keeps only what the rollout marks as typed by a person, and the base asks for that (KI-018)
+    body = "".join(json.dumps({"role": "user", "origin": {"kind": "human"}, "content": row["content"], "timestamp": row.get("timestamp"),
                                "session_id": row.get("session_id"), "turn_id": row.get("turn_id")},
                               ensure_ascii=False) + "\n" for row in rows)
     folder.mkdir(parents=True, exist_ok=True)

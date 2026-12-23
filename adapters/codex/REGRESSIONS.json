@@ -24,7 +24,7 @@
       "added": "5.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "5.0.0 common rule 3 (purpose, why not a reminder, way out, >=3 counterexamples) for cdx_hook.BLOCK_RULES"
+      "expect": "5.0.0 common rule 3 (purpose, why not a reminder, way out, >=3 counterexamples) for cdx_checks.BLOCK_RULES"
     },
     {
       "name": "test_ki_022_check_tool_command_list",
@@ -160,7 +160,7 @@
       "added": "5.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "docs/07 variant block-rule modules and DISPATCH_BATCH3 S5: VARIANT.json block_rule_modules lists adapters/codex/cdx_hook.py; the base rules_purpose_check.py check --tools-dir prints nothing and exits 0 in the checkout and in an installed DIRECTOR/tools; every BLOCK_RULES entry has >= 3 negatives (no `allow` key); false_block_probe is False for each negative and True for a push without the user's words, a product write before the lock, an AGENTS.md write, a compound command and a .codex write"
+      "expect": "docs/07 variant block-rule modules and DISPATCH_BATCH3 S5: VARIANT.json block_rule_modules lists adapters/codex/cdx_checks.py; the base rules_purpose_check.py check --tools-dir prints nothing and exits 0 in the checkout and in an installed DIRECTOR/tools; every BLOCK_RULES entry has >= 3 negatives (no `allow` key); false_block_probe is False for each negative and True for a push without the user's words, a product write before the lock, an AGENTS.md write, a compound command and a .codex write"
     },
     {
       "name": "test_cdx2_agents_md_message_first",
@@ -251,7 +251,7 @@
       "added": "5.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "KI-187 / KI-192 A9 (C4S): adapters/codex/RULES_REGISTRY.json has one block row (layer cdx) per cdx_hook.BLOCK_RULES id and keeps no purpose fields itself; base rules_registry.purpose_ids finds each table whole; a block row with an unknown id is RULE_NO_PURPOSE; rules_registry check on the checkout is PASS"
+      "expect": "KI-187 / KI-192 A9 (C4S): adapters/codex/RULES_REGISTRY.json has one block row (layer cdx) per cdx_checks.BLOCK_RULES id and keeps no purpose fields itself; base rules_registry.purpose_ids finds each table whole; a block row with an unknown id is RULE_NO_PURPOSE; rules_registry check on the checkout is PASS"
     },
     {
       "name": "test_ki_372_a_branch_or_a_worktree_goes_only_on_the_users_words",
@@ -339,7 +339,7 @@
       "added": "6.0.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "with a half-copied adapter file the installed hook lets reading, git add and git commit through and denies the rest with the way to repair it"
+      "expect": "with a half-copied adapter file the installed hook lets reading, git add and git commit through and denies the rest with the way to repair it; the file with the checks (cdx_checks.py) broken in five ways is answered for by its launcher cdx_hook.py"
     },
     {
       "name": "test_ki_406_the_director_updates_the_card_from_what_the_user_said",
@@ -436,6 +436,22 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "KI-375 on Codex: after a Stop the next PreToolUse names what the user said since REQUESTS.md was written, read from the rollout itself; the command it gives is let through and ends it; a message without client_id is not taken as his"
+    },
+    {
+      "name": "test_ki_432_checks_that_do_not_end_say_run_it_again",
+      "ki": "KI-432",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the checks do not end in time: cdx_hook.py answers before the 40 s after which Codex would run the call (電腦忙，再跑一次); git status goes on; the hook definition (command, 40 s) is the one of 5.1.0+cdx.19, so nobody has to trust it again"
+    },
+    {
+      "name": "test_the_base_reads_a_rollout_with_the_reader_of_this_package",
+      "ki": "KI-415",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "id_of / calls_of of cdx_consent.py: the base finds in a rollout which command ran, whether it failed (no exit code: no pass) and what it printed, also for a command inside exec"
     }
   ]
 }

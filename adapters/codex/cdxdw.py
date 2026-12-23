@@ -19,7 +19,7 @@ from artifacts import check_assets
 from cdx_usage import quota_snapshot, usage_report
 import cdx_after
 import cdx_approval
-from cdx_hook import audit_path, check_tool
+from cdx_checks import audit_path, check_tool
 from cdx_lifecycle import language_line, pre_tool, record_rules, resume_failure, resume_state, stopping
 from cdx_review import review_server, review_turn
 from cdx_rpc import AppServer, RPCError
@@ -389,7 +389,7 @@ def manual_check(work, director, action):
     call = json.load(sys.stdin)
     if not isinstance(call, dict) or not isinstance(call.get("session_id"), str) or not call["session_id"]:
         raise Refused("需要帶 session_id 的 Codex 檢查輸入")
-    call["cwd"] = str(work)
+    call.update(cwd=str(work), look=True)  # only asked here: the yes stays for the call itself
     if action == "check-tool":
         if not isinstance(call.get("tool_name"), str) or not isinstance(call.get("tool_input"), dict):
             raise Refused("需要工具名稱和輸入")
@@ -506,6 +506,7 @@ def main(argv=None):
                             help="不代寫 Hook 信任；本套件的 Hook 沒被信任時改用工具閘門，不等任何人操作")
     onboarding.add_argument("--codex")
     back = actions.add_parser("rollback", help="back to the version before (a dry run without --execute)")
+    back.add_argument("--to", type=Path, help="the DIRECTOR folder (the line an upgrade prints has it); else --repo")
     back.add_argument("--version")
     back.add_argument("--rules", type=Path)
     back.add_argument("--execute", action="store_true")
@@ -571,6 +572,10 @@ def main(argv=None):
         if args.action == "usage":
             print(json.dumps(usage_report(args.events, args.format), ensure_ascii=False))
             return 0
+        if getattr(args, "to", None):
+            if args.to.resolve().name != "DIRECTOR":
+                raise Refused(f"--to 要指到專案的 DIRECTOR 資料夾：{args.to}")
+            args.repo = args.to.resolve().parent
         work = checkout(args.repo)
         if args.action == "release-check" and work != ROOT:
             raise Refused("請從 Codex 規則包的正確 checkout 執行發版檢查")
