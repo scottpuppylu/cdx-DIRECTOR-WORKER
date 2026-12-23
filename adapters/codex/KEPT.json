@@ -1,0 +1,72 @@
+{
+  "schema": "dw-kept/1",
+  "about": "6.0.0+cdx.20: the checks moved from cdx_hook.py (now only a small launcher) to cdx_checks.py. Check: python -I -X utf8 tools/regress_all.py --kept v5.1.0+cdx.19",
+  "from": "5.1.0+cdx.19",
+  "rows": [
+    {
+      "kind": "hook event",
+      "name": "adapters/codex/cdx_hook.py PostToolUse",
+      "to": "adapters/codex/cdx_checks.py PostToolUse"
+    },
+    {
+      "kind": "hook event",
+      "name": "adapters/codex/cdx_hook.py SessionStart",
+      "to": "adapters/codex/cdx_checks.py SessionStart"
+    },
+    {
+      "kind": "hook event",
+      "name": "adapters/codex/cdx_hook.py Stop",
+      "to": "adapters/codex/cdx_checks.py Stop"
+    },
+    {
+      "kind": "hook event",
+      "name": "adapters/codex/cdx_hook.py UserPromptSubmit",
+      "to": "adapters/codex/cdx_checks.py UserPromptSubmit"
+    },
+    {
+      "kind": "option",
+      "name": "adapters/codex/cdx_hook.py --director",
+      "to": "adapters/codex/cdx_checks.py --director"
+    },
+    {
+      "kind": "report",
+      "name": "adapters/codex/cdx_hook.py ALLOW_UNLISTED",
+      "to": "adapters/codex/cdx_checks.py ALLOW_UNLISTED"
+    },
+    {
+      "kind": "report",
+      "name": "adapters/codex/cdx_hook.py CDX_AGENTS_MD",
+      "to": "adapters/codex/cdx_checks.py CDX_AGENTS_MD"
+    },
+    {
+      "kind": "report",
+      "name": "adapters/codex/cdx_hook.py CDX_COMPOUND",
+      "to": "adapters/codex/cdx_checks.py CDX_COMPOUND"
+    },
+    {
+      "kind": "report",
+      "name": "adapters/codex/cdx_hook.py CDX_IRREVERSIBLE",
+      "to": "adapters/codex/cdx_checks.py CDX_IRREVERSIBLE"
+    },
+    {
+      "kind": "report",
+      "name": "adapters/codex/cdx_hook.py CDX_PROTECTED_PATHS",
+      "to": "adapters/codex/cdx_checks.py CDX_PROTECTED_PATHS"
+    },
+    {
+      "kind": "report",
+      "name": "adapters/codex/cdx_hook.py CDX_SPEC_BEFORE_LOCK",
+      "to": "adapters/codex/cdx_checks.py CDX_SPEC_BEFORE_LOCK"
+    },
+    {
+      "kind": "report",
+      "name": "adapters/codex/cdx_hook.py CODEX_HOME",
+      "to": "adapters/codex/cdx_checks.py CODEX_HOME"
+    },
+    {
+      "kind": "report",
+      "name": "adapters/codex/cdx_hook.py TEAM_GUIDE",
+      "to": "adapters/codex/cdx_checks.py TEAM_GUIDE"
+    }
+  ]
+}
