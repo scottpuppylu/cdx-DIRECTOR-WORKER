@@ -923,13 +923,12 @@ def show(result):
 
 def main(answer=show):
     """answer: writes the result out; cdx_hook.py hands in its own, so that it knows whether there was one."""
-    sys.stdin.reconfigure(encoding="utf-8-sig")  # Windows PowerShell puts a byte order mark first when its console is UTF-8
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--director", required=True, type=Path)
     args = parser.parse_args()
     event, data, delivery = "PreToolUse", {}, None
     try:
-        data = json.load(sys.stdin)
+        data = json.loads(sys.stdin.buffer.read())  # bytes: json knows UTF-16 and the byte order mark Windows PowerShell puts first when its console is UTF-8
         if not isinstance(data, dict):
             raise Refused("Hook 輸入須為 JSON 物件")
         event = data.get("hook_event_name", event)

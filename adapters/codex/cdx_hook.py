@@ -23,7 +23,7 @@ def show(result):
 
 def call_of(raw):
     try:
-        call = json.loads(raw.decode("utf-8-sig"))
+        call = json.loads(raw)  # bytes: json knows a byte order mark and UTF-16
     except ValueError:
         return {}
     return call if isinstance(call, dict) else {}

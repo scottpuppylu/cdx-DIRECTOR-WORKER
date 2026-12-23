@@ -386,7 +386,7 @@ def approve_from_chat(work, director, args):
 
 
 def manual_check(work, director, action):
-    call = json.load(sys.stdin)
+    call = json.loads(sys.stdin.buffer.read())  # bytes: json knows a byte order mark
     if not isinstance(call, dict) or not isinstance(call.get("session_id"), str) or not call["session_id"]:
         raise Refused("需要帶 session_id 的 Codex 檢查輸入")
     call.update(cwd=str(work), look=True)  # only asked here: the yes stays for the call itself
