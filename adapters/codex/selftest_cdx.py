@@ -806,7 +806,8 @@ class AdapterTest(unittest.TestCase):
         self.assertIsNone(cdx_talk.write(self.root / "missing.jsonl", self.root))
         product = self.repo / "fixture_n13.py"
         product.write_text("x = 1\n", encoding="utf-8")
-        os.utime(product, (1_700_000_000, 1_700_000_000))  # not written during the seconds the made-up command runs
+        for made in (p for p in self.repo.rglob("*") if p.is_file() and ".git" not in p.parts):
+            os.utime(made, (1_700_000_000, 1_700_000_000))  # nothing here (the installer too) was written while the made-up command ran
         patch_text = "*** Begin Patch\n*** Add File: fixture_n13.py\n+x = 1\n*** End Patch"
         wrote = self.call_rows("apply_patch", patch_text, '{"output":"Success","metadata":{"exit_code":0}}', "p", custom=True)
         ran = lambda code, key="r": self.call_rows("exec_command", {"cmd": "python fixture_n13.py"}, f"Process exited with code {code}\nOutput:\nok 3 passed", key)  # noqa: E731
