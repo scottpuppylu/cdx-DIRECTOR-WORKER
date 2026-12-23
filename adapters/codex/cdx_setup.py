@@ -291,7 +291,7 @@ def rollback(repo, director, version, rules, execute):
         version, source = saved[-1].name[len("adapters.bak-"):].rsplit("-", 2)[0], saved[-1] / "codex"
     if not (source / "cdx_hook.py").is_file():
         raise Refused(f"{source} 沒有這個平台版的檔案")
-    command = ["install", "rollback", "--to", tools, "--version", version, "--repo", repo, *(["--rules", rules] if rules else [])]
+    command = ["install", "rollback", "--to", tools, "--version", version, "--repo", repo, "--platform-done", *(["--rules", rules] if rules else [])]
     plan = require(tool(*command), "退回預覽")
     if not execute:
         print(plan.strip())
