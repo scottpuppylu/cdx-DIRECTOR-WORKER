@@ -1,8 +1,8 @@
 # CHANGELOG
 
-## 6.0.0+cdx.20 — 2026-12-23
+## 6.0.0+cdx.20 — 2026-12-24
 
-跟上基板 DIRECTOR-WORK 6.0.0（標籤 `v6.0.0`，commit `69efc03`）。MAJOR：和基板同一版；沒有新的必填欄位，5.1.0+cdx.19 的功能都還在。基板的改動見 `CHANGELOG-upstream.md` 的 6.0.0 段；這裡只寫 cdx 自己的部分。
+跟上基板 DIRECTOR-WORK 6.0.0（標籤 `v6.0.0`，commit `a2be4b1`）。MAJOR：和基板同一版；沒有新的必填欄位，5.1.0+cdx.19 的功能都還在。基板的改動見 `CHANGELOG-upstream.md` 的 6.0.0 段；這裡只寫 cdx 自己的部分。
 
 | 上游項目 | 怎麼處理（沿用／改寫／不做） | 理由 |
 |---|---|---|
@@ -93,8 +93,9 @@
 - `README.md`：拿掉 5.1.0 的〈防漏查〉段，系列表換成 6.0.0。
 - 共用規則檔的改動見 `CHANGELOG-upstream.md`。
 
-### 從 5.1.0 升級
+### 從 5.x 升級
 
+- 先照基板 6.0.0 的「從 5.x 升級」做（`CHANGELOG-upstream.md` 的 6.0.0 段），再做下面這些。5.x 的舊設定、舊工單、舊指令照樣能用。
 - 印出 `ASK_USER` 時，代理把那幾行一次問完使用者；沒回答就照原本的設定。
 - 重跑一次 `cdxdw.py --repo PROJECT install --mode general --execute`（小白模式用 `onboard --execute`），Hook 設定不變。
 - 以前在對話裡的同意不會自動帶過來；要用時由代理記一次原來那則訊息，不用再問使用者。
