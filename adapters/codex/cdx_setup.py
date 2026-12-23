@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shlex
 import sys
+from time import strftime
 
 from runtime import HERE, ROOT, Refused, base_common, base_module, git, require, run, tool
 
@@ -25,7 +26,8 @@ INSTALLED_SKILL = ".agents/" + SKILL
 # selftest_cdx locks this.
 HOOK_TIMEOUT = 40
 ADAPTER_FILES = (SKILL, "artifacts.py", "cdx_usage.py", "runtime.py", "cdxdw.py", "cdx_setup.py", "cdx_hook.py", "cdx_rpc.py", "cdx_review.py",
-                 "desktop.py", "cdx_lifecycle.py", "cdx_approval.py", "cdx_consent.py", "BASE_SYNC.json", "VARIANT.json")
+                 "desktop.py", "cdx_lifecycle.py", "cdx_approval.py", "cdx_consent.py", "cdx_talk.py", "cdx_after.py",
+                 "BASE_SYNC.json", "VARIANT.json")
 
 
 def path_at(root, *parts):
@@ -234,6 +236,88 @@ def project_agents(repo, language):
     return path, original + (b"\n\n" if original else b"") + block
 
 
+def installed_version(director):
+    try:
+        return str(json.loads((director / "tools" / "INSTALL_MANIFEST.json").read_text(encoding="utf-8-sig"))["version"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def save_adapter(repo, director, version):
+    """The files of this package that are installed now, and their section of AGENTS.md, beside the backup the base makes of the
+    tools: `rollback` puts them back (KI-422)."""
+    source = path_at(director, "adapters", "codex")
+    names = [path.relative_to(source) for path in source.rglob("*") if path.is_file() and "__pycache__" not in path.parts]
+    if not version or not names:
+        return
+    common = base_common()
+    folder = common.free_path(director / f"adapters.bak-{version}-{strftime('%Y%m%d-%H%M%S')}")
+    for name in names:
+        common.write_bytes_atomic(folder / "codex" / name, (source / name).read_bytes())
+    text = read_existing(path_at(repo, "AGENTS.md"))
+    if BEGIN.encode() in text and END.encode() in text:
+        common.write_bytes_atomic(folder / "AGENTS.section.md", text[text.index(BEGIN.encode()):text.index(END.encode()) + len(END)])
+
+
+def for_the_user(text, repo, before):
+    """What the base installer says that somebody has to act on. It was read here for its last line only, so the question of an
+    upgrade was written down as asked and nobody saw it (6.0.0)."""
+    out, open_block = [], False
+    for line in text.splitlines():
+        if line.startswith(("ASK_USER", "~ LOCAL_CHECKS")):
+            open_block = True
+        elif not line.startswith("  "):
+            open_block = False
+        if line.startswith("~ BACK "):
+            line = (f'~ BACK 要退回 {before}：python -I -B -X utf8 "{(HERE / "cdxdw.py").as_posix()}" --repo "{Path(repo).as_posix()}" '
+                    f"rollback --version {before} --execute")
+        if open_block or line.startswith(("~ BACK", "~ CONSENT_STOPPED", "~ NOT_CHECKED", "~ INTERRUPTED", "NEXT")):
+            out.append(line + ("（這個數字在 Codex 只給 DW 自己算用量；Codex 真正的壓縮門檻是使用者層的 model_auto_compact_token_limit，DW 不改它）"
+                               if line.endswith("[window]") else ""))
+    return out
+
+
+def rollback(repo, director, version, rules, execute):
+    """Back to an older version in one command (KI-422): the files of this package first (they run with both versions of the
+    tools), then the tools by the base (install.py rollback), then the check of the version that is back. The hooks are the
+    same lines in both, so Codex goes on trusting them. Nothing of the project is deleted."""
+    tools = path_at(director, "tools")
+    if rules:
+        rules = Path(rules).resolve()
+        version, source = (rules / "VERSION").read_text(encoding="utf-8-sig").strip(), rules / "adapters" / "codex"
+    else:
+        saved = sorted(director.glob(f"adapters.bak-{version or '*'}-*"), key=lambda p: p.stat().st_mtime)
+        saved = [p for p in saved if not p.name.startswith(f"adapters.bak-{installed_version(director)}-")]
+        if not saved:
+            raise Refused(f"沒有 {version or '舊版'} 的備份（DIRECTOR/adapters.bak-*）：用 --rules 指到那一版的規則包")
+        version, source = saved[-1].name[len("adapters.bak-"):].rsplit("-", 2)[0], saved[-1] / "codex"
+    if not (source / "cdx_hook.py").is_file():
+        raise Refused(f"{source} 沒有這個平台版的檔案")
+    command = ["install", "rollback", "--to", tools, "--version", version, "--repo", repo, *(["--rules", rules] if rules else [])]
+    plan = require(tool(*command), "退回預覽")
+    if not execute:
+        print(plan.strip())
+        print(f"CDX_ROLLBACK: PLAN version={version}（加 --execute 才做；專案的檔案和紀錄都不刪）")
+        return
+    common, deployed = base_common(), path_at(director, "adapters", "codex")
+    save_adapter(repo, director, installed_version(director))
+    for path in sorted(p for p in source.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+        common.write_bytes_atomic(deployed / path.relative_to(source), path.read_bytes())
+    done = tool(*command, "--execute", timeout=300)
+    print(done.stdout.strip())
+    require(done, "共用工具退回")
+    section = source.parent / "AGENTS.section.md"
+    agents = path_at(repo, "AGENTS.md")
+    text = read_existing(agents)
+    if not rules and section.is_file() and BEGIN.encode() in text and END.encode() in text:
+        common.write_bytes_atomic(agents, text[:text.index(BEGIN.encode())] + section.read_bytes() + text[text.index(END.encode()) + len(END):])
+    if rules:  # its own installer writes the rest: the section of AGENTS.md, the skill
+        require(run(sys.executable, "-I", "-B", "-X", "utf8", source / "cdxdw.py", "--repo", repo, "install", "--execute", timeout=300), "舊版的安裝")
+    checked = require(run(sys.executable, "-I", "-B", "-X", "utf8", deployed / "cdxdw.py", "--repo", repo, "doctor", timeout=120), "退回之後的檢查")
+    print(checked.strip())
+    print(f"CDX_ROLLBACK: DONE version={version}（檔案、掛鉤和檢查都是那一版的；要再升級就重跑新版的 install --execute）")
+
+
 def install(repo, director, mode, execute, hooks=None, *, configure_host=True):
     director = path_at(repo, "DIRECTOR")
     if git(repo, "ls-files", "--", "DIRECTOR"):
@@ -293,8 +377,12 @@ def install(repo, director, mode, execute, hooks=None, *, configure_host=True):
     ensure_gitignore = base_module("_runtime").ensure_gitignore
     ensure_gitignore(repo, ["/DIRECTOR/"])
     require(tool_git_ignore(repo, "DIRECTOR/INDEX.md"), "DIRECTOR 必須被 Git 忽略")
-    done = require(tool("install", *install_args, "--execute"),
-                   "共用工具安裝")
+    before = installed_version(director)
+    if before != (ROOT / "VERSION").read_text(encoding="utf-8-sig").strip():
+        save_adapter(repo, director, before)
+    done = require(tool("install", *install_args, "--execute", timeout=300), "共用工具安裝")
+    for line in for_the_user(done, repo, before):
+        print(line, flush=True)
     if not done.splitlines() or not done.splitlines()[-1].startswith(("INSTALL: DONE ", "INSTALL: OK ")):
         raise Refused("共用工具安裝沒有結論")
     deployed = path_at(director, "adapters", "codex")

@@ -15,8 +15,8 @@ the agent cannot patch brief-history/ (cdx_hook STATE_PROTECTED).
 Cross-check against the Codex rollout (`transcript_path`): a chat line counts only when it is also a message the user
 typed there (event_msg item_completed UserMessage, or the older event_msg user_message), in a main thread (first line
 session_meta with a string `source` and thread_source "user"; a subagent's thread never holds user words). A line
-added to the chat record by a command therefore does not count. With no readable rollout the chat record alone counts
-(the approval record says rollout_checked=false). Field structure taken from local rollout files, 2026-12-12.
+added to the chat record by a command therefore does not count. 6.0.0: with no readable rollout nothing was compared, so
+the answer is `not checked` and never a yes (until +cdx.19 the chat record alone counted then). Field structure taken from local rollout files, 2026-12-12.
 """
 
 import datetime
@@ -25,10 +25,11 @@ import json
 from pathlib import Path
 import re
 
+from cdx_consent import thread_file
 from runtime import Refused, base_common, base_module, tool
 
 PROMPT_LIMIT = 64 << 10    # one prompt kept in the chat record
-ROLLOUT_LIMIT = 256 << 20  # a rollout larger than this is not read (the hook has seconds, not minutes)
+ROLLOUT_LIMIT = 256 << 20  # of a rollout larger than this the first line and this much of the end are read (the hook has seconds)
 STEP_TIMEOUT = 5
 
 
@@ -64,14 +65,12 @@ def rollout_messages(path):
     (cdx_consent.spoken), a message without client_id was handed in by a program (`codex exec`, a relay) and is not
     his, unless the thread is a terminal one ("cli"); the older user_message event has no such field."""
     try:
-        if path.stat().st_size > ROLLOUT_LIMIT:
-            return None
-        handle = path.open("rb")
+        size, handle = path.stat().st_size, path.open("rb")
     except OSError:
         return None
     main, source, texts = None, None, []
     with handle:
-        for raw in handle:
+        for raw in iter(handle.readline, b""):
             if main is None:
                 try:
                     meta = json.loads(raw)
@@ -82,6 +81,9 @@ def rollout_messages(path):
                     return None
                 source = payload.get("source")
                 main = isinstance(source, str) and payload.get("thread_source", "user") == "user"
+                if size - handle.tell() > ROLLOUT_LIMIT:
+                    handle.seek(size - ROLLOUT_LIMIT)
+                    handle.readline()
                 continue
             if b'"UserMessage"' not in raw and b'"user_message"' not in raw:
                 continue
@@ -103,8 +105,8 @@ def rollout_messages(path):
 
 
 def user_rows(call, director):
-    """(rows, rollout) - the chat lines of this session the user typed, oldest first, each marked `checked` when the
-    rollout holds it; rollout is the path read, or None. A row missing from a readable rollout is dropped."""
+    """(rows, rollout) - the chat lines of this session the user typed, oldest first, each marked `checked`: the rollout
+    holds it. A row missing from the rollout is dropped. (None, None): no rollout can be read, nothing was compared."""
     session = call.get("session_id")
     rows = []
     try:
@@ -123,8 +125,11 @@ def user_rows(call, director):
             rows.append(row)
     path = call.get("transcript_path")
     found = rollout_messages(Path(path)) if isinstance(path, str) and path else None
+    if found is None:  # Codex gave no path, or one that is gone (an archived thread): look by the id
+        path = thread_file(session)
+        found, path = (rollout_messages(path), str(path)) if path else (None, None)
     if found is None:
-        return [dict(row, checked=False) for row in rows], None
+        return None, None
     main, texts = found
     if not main:
         raise Refused("這是子代理的對話，沒有使用者打的字；核准和收不回來的動作只在主對話裡由使用者說")
@@ -147,6 +152,9 @@ def approve(call, director, read=None):
     sha = spec.brief_hash(data)
     rev = spec.revision(spec.strip_comments(data.decode("utf-8-sig", errors="replace")))
     rows, rollout = user_rows(call, director)
+    if rows is None:
+        return False, ("CDX_SPEC_APPROVAL: FAIL 未核對：讀不到這個對話的 Codex 紀錄（CODEX_HOME/sessions 裡的 rollout 檔），沒辦法確認那句話是使用者打的，"
+                       "所以不算同意。確認紀錄檔讀得到之後，照原樣再跑一次 approve；一直讀不到就告訴使用者。")
     if not rows:
         return False, ("CDX_SPEC_APPROVAL: FAIL 這個對話裡還沒有使用者親自打的字可以核對（codex exec 或別的程式送進來的訊息不算）。把初衷卡給使用者看，"
                        "使用者在對話裡回覆確認之後，把那句原話照寫進「使用者確認原話」，再跑一次 approve。")

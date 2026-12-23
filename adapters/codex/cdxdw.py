@@ -17,12 +17,14 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from artifacts import check_assets
 from cdx_usage import quota_snapshot, usage_report
+import cdx_after
 import cdx_approval
-from cdx_hook import check_tool
+from cdx_hook import audit_path, check_tool
 from cdx_lifecycle import language_line, pre_tool, record_rules, resume_failure, resume_state, stopping
 from cdx_review import review_server, review_turn
 from cdx_rpc import AppServer, RPCError
-from cdx_setup import EVENTS, configure_worktree, doctor_command, hook_handler, install, path_at, setup_ready
+from cdx_setup import (EVENTS, configure_worktree, director_config, doctor_command, hook_handler, install, path_at, rollback,
+                       setup_ready)
 from desktop import attach
 from runtime import (HERE, ROOT, SHA, Refused, base_common, base_module, checkout, git, primary, require,
                      specification, tool)
@@ -503,6 +505,12 @@ def main(argv=None):
     onboarding.add_argument("--no-auto-trust", action="store_true",
                             help="不代寫 Hook 信任；本套件的 Hook 沒被信任時改用工具閘門，不等任何人操作")
     onboarding.add_argument("--codex")
+    back = actions.add_parser("rollback", help="back to the version before (a dry run without --execute)")
+    back.add_argument("--version")
+    back.add_argument("--rules", type=Path)
+    back.add_argument("--execute", action="store_true")
+    stations = actions.add_parser("dw", help="tools/dw.py for this project: start, dispatch, accept, pretest, wrap, health")
+    stations.add_argument("words", nargs=argparse.REMAINDER)
     doctor = actions.add_parser("doctor")
     doctor.add_argument("--live", action="store_true")
     doctor.add_argument("--codex")
@@ -609,6 +617,11 @@ def main(argv=None):
             else:
                 install(repo, director, args.mode, args.execute,
                         hooks=None if args.hooks is None else args.hooks == "on")
+        elif args.action == "rollback":
+            rollback(repo, director, args.version, args.rules, args.execute)
+        elif args.action == "dw":
+            chosen = (director_config(director) or {}).get("audit_log")
+            return cdx_after.run_dw(args.words, work, audit_path(work, director) if chosen else None)
         elif args.action == "doctor":
             if not setup_ready(work, director):
                 print("CDX_DOCTOR: PASS hooks=off (tool gates)")

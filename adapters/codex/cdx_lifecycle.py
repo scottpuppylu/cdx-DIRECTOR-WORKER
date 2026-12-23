@@ -8,8 +8,9 @@ import shlex
 import tempfile
 from time import localtime, monotonic, strftime
 
+import cdx_talk
 from cdx_setup import director_config, language_settings
-from runtime import Refused, base_module, require, tool
+from runtime import TOOLS, Refused, base_module, require, tool
 
 PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Delete File|Update File|Move to): (.+)$", re.M)
 PATCH_TOOLS = ("apply_patch", "Edit", "Write")
@@ -30,17 +31,6 @@ COMMAND_LITERAL = re.compile(r"""(?<![\w$])["']?(?:cmd|command)["']?\s*:\s*"""
                              r"""(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)')""")
 STEP_TIMEOUT = 5   # one base check: hook_guard (per patch path), usage_line, stop_gate, lang_check, spec_gate
 GUARD_BUDGET = 10  # every hook_guard call of one tool call together (one per patch path)
-STOP_TAIL = 8 << 20  # the base stop_gate reads the last 8 MiB of a transcript as well
-# 4.0.0 cdx.14 (N13): the parts of a Codex rollout that hold real tool output, taken from the field structure of local
-# rollout files (~/.codex/sessions). response_item payloads: function_call_output / custom_tool_call_output (`output`:
-# text, or a list of {type, text} parts). event_msg item_completed items: CommandExecution `aggregated_output`,
-# McpToolCall `result`, FileChange `stdout` / `stderr`. Assistant messages, reasoning, agent messages and the tool call
-# itself (its arguments / input are written by the assistant) are never output.
-TOOL_OUTPUTS = {"function_call_output", "custom_tool_call_output"}
-ITEM_OUTPUTS = {"CommandExecution": ("aggregated_output",), "McpToolCall": ("result",),
-                "FileChange": ("stdout", "stderr")}
-CODEX_KINDS = {"response_item", "event_msg", "turn_context", "session_meta"}
-STAMP = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)?")
 
 
 def patch_targets(call, fallback):
@@ -149,12 +139,13 @@ def shell_view(call):
 
 def pre_tool(call, director):
     notes = []
+    guard = "safe_hook_guard" if (TOOLS / "safe_hook_guard.py").is_file() else "hook_guard"  # the tools of 5.1.0 after a rollback
     deadline = monotonic() + GUARD_BUDGET
     for each in (part for view in shell_view(call) for part in guard_calls(view, director)):
         left = deadline - monotonic()
         if left <= 0:
             raise Refused("呼叫前檢查逾時，先停下這個動作")
-        blocked, note = common_check("hook_guard", ("--hook", "pre-tool"), each, director,
+        blocked, note = common_check(guard, ("--hook", "pre-tool"), each, director,
                                      timeout=min(STEP_TIMEOUT, left))
         if blocked:
             return blocked, ""
@@ -349,75 +340,19 @@ def codex_transcript(path):
     return rows
 
 
-def tool_text(value):
-    """The text of one tool output: a string, the strings of a part list or an MCP result (`type` names skipped)."""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list):
-        return "\n".join(filter(None, (tool_text(part) for part in value)))
-    if isinstance(value, dict):
-        return "\n".join(filter(None, (tool_text(part) for key, part in value.items() if key != "type")))
-    return ""
-
-
-def codex_stop_transcript(path, turn=None):
-    """4.0.0 cdx.14 (N13): the Codex rollout at PATH as rows the base stop_gate reads (the Claude Code form), or None
-    when PATH is unreadable or holds no Codex entry. One row marks the start of this turn: the event_msg task_started of
-    TURN (the hook's turn_id, when Codex gives one), else the last task_started, else the last user message. Every
-    other row is one real tool output (TOOL_OUTPUTS, ITEM_OUTPUTS) as a tool_result; nothing the assistant wrote."""
-    try:
-        with Path(path).open("rb") as source:
-            source.seek(max(0, os.fstat(source.fileno()).st_size - STOP_TAIL))
-            tail = source.read(STOP_TAIL)
-    except (OSError, ValueError, TypeError):
-        return None
-    rows, codex, matched, started, prompt = [], False, None, None, None
-    for line in tail.decode("utf-8", errors="replace").splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict) or event.get("type") not in CODEX_KINDS:
-            continue
-        codex = True
-        item = event.get("payload") if isinstance(event.get("payload"), dict) else {}
-        kind, text = (event["type"], item.get("type")), ""
-        if kind == ("event_msg", "task_started"):
-            started = event.get("timestamp")
-            if turn and item.get("turn_id") == turn:
-                matched = started
-        elif kind == ("response_item", "message") and item.get("role") == "user":
-            prompt = event.get("timestamp")
-        elif kind[0] == "response_item" and kind[1] in TOOL_OUTPUTS:
-            text = tool_text(item.get("output"))
-        elif kind == ("event_msg", "item_completed") and isinstance(item.get("item"), dict):
-            done = item["item"]
-            fields = ITEM_OUTPUTS.get(done.get("type"), ())
-            text = "\n".join(filter(None, (tool_text(done.get(field)) for field in fields)))
-        if text.strip():
-            rows.append({"type": "user", "message": {"role": "user",
-                                                     "content": [{"type": "tool_result", "content": text}]}})
-    if not codex:
-        return None
-    stamp = STAMP.fullmatch(str(matched or started or prompt or ""))
-    if stamp:
-        rows.insert(0, {"type": "user", "timestamp": stamp.group(1) + (stamp.group(2) or "Z"),
-                        "message": {"role": "user", "content": ""}})
-    return rows
-
-
 def stop_check(call, director):
-    """stop_gate on the Stop call; a Codex rollout is first turned into rows it reads (codex_stop_transcript). Without a
-    transcript path, or with one that is not a Codex rollout, the call goes through unchanged: stop_gate then counts a
-    file written in the last output_fresh_s seconds and any ``` block (its own fallback)."""
+    """stop_gate on the Stop call, with the rollout as the conversation it reads (cdx_talk.py, 6.0.0: the base looks at which
+    files were changed and what ran after that, by this agent and by its subagents). Without a rollout the call goes through
+    unchanged: the base then looks at the message and at the files it names; that the calls were not looked at is said."""
     transcript = call.get("transcript_path")
-    rows = codex_stop_transcript(transcript, call.get("turn_id")) if isinstance(transcript, str) and transcript else None
-    if rows is None:
-        return common_check("stop_gate", ("--hook", "stop"), call, director)
     with tempfile.TemporaryDirectory(prefix="cdxdw-stop-") as scratch:
-        normalized = Path(scratch) / "transcript.jsonl"
-        normalized.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-        return on_copy("stop_gate", ("--hook", "stop"), call, normalized, director)
+        copy = cdx_talk.write(transcript, scratch, agents=True) if isinstance(transcript, str) and transcript else None
+        if copy:
+            return on_copy("stop_gate", ("--hook", "stop"), call, copy, director)
+    blocked, note = common_check("stop_gate", ("--hook", "stop"), call, director)
+    if base_module("stop_gate").done_claim(str(call.get("last_assistant_message") or "")):
+        note = "\n".join(filter(None, (note, "~ NOT_CHECKED 讀不到這段對話的紀錄，改了檔之後有沒有測過沒有核對：自己看一次再說完成")))
+    return blocked, note
 
 
 def language(call, director, phase):

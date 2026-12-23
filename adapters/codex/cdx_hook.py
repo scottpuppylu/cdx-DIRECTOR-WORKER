@@ -12,14 +12,53 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import cdx_approval
-import cdx_consent
-from cdx_setup import doctor_command, hooks_enabled
-from cdx_lifecycle import (UNSENT, Delivery, hear, resume_failure, resume_told, tell, waiting_notices,
-                           CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
-                           code_text, js_string, language, language_line, nested_tools, patch_targets, pre_tool,
-                           record_rules, shell_commands, shell_view, stopping)
-from runtime import TOOLS, Refused, base_module, checkout, contained, git, primary, specification
+
+
+def broken(error):
+    """6.0.0 (KI-419): a file of this package cannot be loaded (cut off while it was copied, edited by hand). Codex lets every
+    call through when a hook dies, so the small check of the base answers (safe_hook_guard.py): reading, saving progress and
+    repairing go on, the rest waits."""
+    said = f"cdxdw 的檢查壞了（{type(error).__name__}: {str(error)[:160]}）"
+    way = "由總監從 DW 規則包重跑 cdxdw.py --repo <專案> install --execute 修好，再照原樣做一次；讀檔、git add、git commit、寫 RESUME_STATE.md 照常"
+    call, fine = {}, False
+    try:
+        call = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+        if call.get("hook_event_name", "PreToolUse") != "PreToolUse":
+            print(json.dumps({"systemMessage": f"{said}：{way}"}, ensure_ascii=False))
+            return 0
+        path = Path(__file__).resolve().parents[2] / "tools" / "safe_hook_guard.py"
+        spec = importlib.util.spec_from_file_location("dw_safe_hook_guard", path)
+        base = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(base)
+        given = call.get("tool_input") if isinstance(call.get("tool_input"), dict) else {}
+        if call.get("tool_name") in ("Bash", "exec_command", "shell_command"):
+            command, kind = given.get("command", given.get("cmd")), "PowerShell" if os.name == "nt" else "Bash"
+            fine = base.small_check(dict(call, tool_name=kind, tool_input={"command": command}))
+        else:
+            fine = call.get("tool_name") in ("update_plan", "request_user_input") or base.small_check(call)
+    except Exception:  # noqa: BLE001 - nothing can be checked: the call waits
+        fine = False
+    output = {"hookEventName": "PreToolUse", **({"additionalContext": f"{said}：{way}"} if fine else
+                                                 {"permissionDecision": "deny", "permissionDecisionReason": f"[CDX_BROKEN] {said}。Allowed: {way}"})}
+    sys.stdout.reconfigure(encoding="utf-8")
+    print(json.dumps({"hookSpecificOutput": output}, ensure_ascii=False))
+    return 0
+
+
+try:
+    import cdx_after
+    import cdx_approval
+    import cdx_consent
+    from cdx_setup import director_config, doctor_command, hooks_enabled
+    from cdx_lifecycle import (UNSENT, Delivery, hear, keep, resume_failure, resume_told, tell, waiting_notices,
+                               CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
+                               code_text, js_string, language, language_line, nested_tools, patch_targets, pre_tool,
+                               record_rules, shell_commands, shell_view, stopping)
+    from runtime import TOOLS, Refused, base_module, checkout, contained, git, primary, specification, tool
+except Exception as error:  # noqa: BLE001 - see broken()
+    if __name__ != "__main__":
+        raise
+    raise SystemExit(broken(error)) from None
 
 READ_COMMANDS = {"ls", "pwd", "rg", "grep", "cat", "get-location", "get-content",
                  "get-item", "get-childitem", "select-string", "test-path"}
@@ -335,7 +374,9 @@ def audit_denial(call, result, director):
         module.append_entry(audit_path(work, director), module.decision_entry(call, "deny", rules[-1] if rules
                                                                     else "CDX_CANNOT_CHECK", text))
     except Exception as error:  # noqa: BLE001 - the log is a record, never a reason to block or allow
-        tell(call, director, "audit", f"稽核紀錄沒有寫入（{type(error).__name__}: {str(error)[:200]}）；這次照樣擋下")
+        said = f"稽核紀錄沒有寫入（{type(error).__name__}: {str(error)[:200]}）；這次照樣擋下"
+        print(f"cdxdw: {said}", file=sys.stderr)
+        tell(call, director, "audit", said)
 
 
 PATCH_STATUS = re.compile(r"^\*\*\* (Add|Delete) File: (.+)$", re.M)
@@ -743,6 +784,39 @@ def check_tool(call, director, work):
     return gate(director)
 
 
+COMMITS = []  # what to mark as given once the answer is out
+
+
+def after_calls(call, director, work, said=""):
+    """What the base says about the calls that ended since the last look, and about this one (cdx_after.py)."""
+    try:
+        log = audit_path(work, director) if (director_config(director) or {}).get("audit_log") else None
+        lines, commit = cdx_after.look(call, director, log)
+        COMMITS.append(commit)
+        return [line for line in lines if line not in said.splitlines()]
+    except Exception as error:  # noqa: BLE001 - a reminder never changes what was decided
+        tell(call, director, "after", f"上一步之後的提醒沒有看成（{type(error).__name__}: {str(error)[:200]}）")
+        return []
+
+
+def opening(call, director):
+    """What the base gives a conversation that starts: where the work stood (resume, compact: resume_inject.py), or what the
+    handover to this new one leaves open (KI-394, B14: handoff.py takeover); and that compactions come too often (KI-360)."""
+    given, out = dict(input_text=json.dumps(call, ensure_ascii=False), cwd=call.get("cwd"), timeout=2 * STEP_TIMEOUT), []
+    state = director / "RESUME_STATE.md"
+    try:
+        if call.get("source") in ("resume", "compact"):
+            if state.is_file():
+                out.append(tool("resume_inject", "--file", state, "--config", director / "director_work.json", **given).stdout.strip())
+        else:
+            out.append(tool("handoff", "takeover", "--hook", "--director", director, **given).stdout.strip())
+        if call.get("source") == "compact":
+            out.append(cdx_after.compacted(call))
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        out.append(f"~ NOT_CHECKED 接續／換手的檢查沒有做完（{type(error).__name__}）：自己讀 DIRECTOR/RESUME_STATE.md，再跑 handoff.py verify")
+    return [text for text in out if text]
+
+
 def respond(call, director):
     event = call.get("hook_event_name")
     if event not in ("PreToolUse", "PostToolUse", "SessionStart", "SubagentStart", "PostCompact", "UserPromptSubmit",
@@ -754,12 +828,15 @@ def respond(call, director):
     if not hooks_enabled(director):
         return {}
     if event == "PreToolUse":
-        blocked, note = pre_tool(call, director)
-        result = base_denial(blocked) if blocked else check_tool(call, director, work)
+        held = paused(call, director, work)  # KI-409: first, so a pause is told as a pause and nothing is asked before it
+        blocked, note = ("", "") if held else pre_tool(call, director)
+        result = held or (base_denial(blocked) if blocked else check_tool(call, director, work))
         # 5.0.0 C4S (KI-260): rule_hints reminders, H-182 for spawn_agent included (VARIANT.json agent_tools), come in
         # `note` from the base hook_guard: they are handed on whatever this hook decides.
         # 6.0.0 (KI-359): as additionalContext, which the Codex hooks page calls model-visible context. It was a
         # systemMessage until +cdx.19: that is a warning in the UI, so the agent never got it.
+        if result.get("hookSpecificOutput", {}).get("permissionDecision") != "deny":  # after a deny they wait for the next call
+            note = "\n".join(filter(None, [note, *after_calls(call, director, work, note)]))
         if note:
             result.setdefault("hookSpecificOutput", {"hookEventName": event})["additionalContext"] = note
         return result
@@ -770,6 +847,9 @@ def respond(call, director):
             tell(call, director, "rules", f"規則檔改動紀錄沒有寫入（{type(error).__name__}: {str(error)[:200]}）；請記進 DIRECTOR_LOG.md")
         return {}
     if event == "Stop":
+        last = after_calls(call, director, work)  # what ended since the last call has no PreToolUse after it: told at the next step
+        if last and not keep(call, director, "after", "\n".join(last)):
+            COMMITS.clear()
         blocked, note = stopping(call, director)
         result = {"decision": "block", "reason": blocked} if blocked else {}
         if note:
@@ -800,7 +880,8 @@ def respond(call, director):
                 resume_told(director)
             except (OSError, ValueError):
                 pass  # it is told again next time
-        message = "\n".join([message, *(text for _, text in waiting_notices(call, director))])
+        lines = [*opening(call, director), *(text for _, text in waiting_notices(call, director))]
+        message = "\n".join([message, *(line for n, line in enumerate(lines) if line and not any(line in other for other in lines[:n]))])
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
 
 
@@ -881,6 +962,12 @@ def main():
     print(json.dumps(result, ensure_ascii=False), flush=True)
     if delivery is not None:
         delivery.sent(result)
+    for commit in COMMITS:
+        try:
+            commit()
+        except Exception as error:  # noqa: BLE001 - the answer is out: the same reminder comes again
+            print(f"cdxdw: 提醒給過的記號沒有寫入（{type(error).__name__}）", file=sys.stderr)
+    COMMITS.clear()
     for text in UNSENT:  # no box and no text the model reads in this event: stderr is what is left
         print(text, file=sys.stderr)
     UNSENT.clear()

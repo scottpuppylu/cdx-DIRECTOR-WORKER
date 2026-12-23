@@ -10,6 +10,7 @@ that is not the user's own (a subagent's, an agent-made one) is a side chain. Th
 interface: fields that are not there count as 0, values that are not numbers go to the base as PARTIAL.
 """
 
+import contextlib
 import json
 import pathlib
 import re
@@ -103,23 +104,32 @@ TOOL_MAP = {"exec_command": "Bash", "shell": "Bash", "shell_command": "Bash", "l
 CODE_TOOLS = ("exec", "js")
 NESTED = re.compile(r"\btools\.([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.M)
+HEAD = 600  # the type of a line and of its payload stand at its start
+WORTH = (b'"session_meta"', b'"turn_context"', b'"token_usage_record"', b'"token_count"', b'"item_completed"', b'"user_message"', b'"message"',
+         b'"function_call"', b'"custom_tool_call"', b'"local_shell_call"')
 USAGE_FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
 
 
 def rollout_lines(source):
-    """The JSON object lines of a rollout: a path, a list of dicts, or JSONL text with newlines."""
+    """The JSON object lines of a rollout, one at a time (KI-427: a file is never read whole, and a second look opens it
+    again): a path, a list of dicts, or JSONL text with newlines. What WORTH does not know (tool output, reasoning, screen
+    text: most of a file) keeps its place in the count and is not parsed: {}."""
     if isinstance(source, (list, tuple)):
-        rows = source
-    else:
-        text = source if isinstance(source, str) and "\n" in source else \
-            pathlib.Path(source).read_bytes().decode("utf-8-sig")
-        rows = []
-        for raw in text.splitlines():
+        yield from (row for row in source if isinstance(row, dict))
+        return
+    text = isinstance(source, str) and "\n" in source
+    with contextlib.nullcontext(source.splitlines()) if text else pathlib.Path(source).open("rb") as lines:
+        for raw in lines:
+            if not text and not any(word in raw[:HEAD] for word in WORTH):
+                if raw.strip():
+                    yield {}
+                continue
             try:
-                rows.append(json.loads(raw))
+                row = json.loads(raw if text else raw.decode("utf-8-sig"))
             except ValueError:
                 continue
-    return [row for row in rows if isinstance(row, dict)]
+            if isinstance(row, dict):
+                yield row
 
 
 def payload_of(entry):
@@ -130,7 +140,7 @@ def payload_of(entry):
 def thread_of(entries):
     """(main, session id): main is False for a subagent's or an agent-made thread (as cdx_approval reads it), None
     when the first line is not session_meta."""
-    first = entries[0] if entries else {}
+    first = next(iter(entries), {})
     if first.get("type") != "session_meta":
         return None, None
     meta = payload_of(first)
@@ -145,12 +155,11 @@ def text_of(parts):
 def read_messages(source):
     """The user's typed messages (event_msg item_completed UserMessage, older rollouts user_message) and the
     assistant's text (response_item message). In a thread that is not the user's own they are system / system."""
-    entries = rollout_lines(source)
-    main = thread_of(entries)[0] is not False
+    main = thread_of(rollout_lines(source))[0] is not False
     typed = any(payload_of(e).get("type") == "item_completed" and isinstance(payload_of(e).get("item"), dict)
-                and payload_of(e)["item"].get("type") == "UserMessage" for e in entries)
+                and payload_of(e)["item"].get("type") == "UserMessage" for e in rollout_lines(source))
     out = []
-    for seq, entry in enumerate(entries):
+    for seq, entry in enumerate(rollout_lines(source)):
         payload, role, text = payload_of(entry), None, ""
         item = payload.get("item") if isinstance(payload.get("item"), dict) else {}
         if entry.get("type") == "event_msg" and payload.get("type") == "item_completed" and \
@@ -225,11 +234,10 @@ def call_usage(usage):
 def usage_calls(source):
     """[{"id", "timestamp", "model", "usage", "tools", "meta": {"seq", "sidechain"}}], one per model call of a
     Codex rollout (see the module docstring); tool names are Codex's, the base maps them with TOOL_MAP."""
-    entries = rollout_lines(source)
-    main, session = thread_of(entries)
-    records = any(entry.get("type") == "token_usage_record" for entry in entries)
+    main, session = thread_of(rollout_lines(source))
+    records = any(entry.get("type") == "token_usage_record" for entry in rollout_lines(source))
     model, tools, calls, last_total = None, [], [], None
-    for seq, entry in enumerate(entries):
+    for seq, entry in enumerate(rollout_lines(source)):
         kind, payload = entry.get("type"), payload_of(entry)
         usage = None
         if kind == "turn_context" and payload.get("model"):

@@ -310,6 +310,62 @@
       "expect": "the frozen-base step of codex-adapter.yml: with no base tag a branch in development passes with a notice, a tag, main or a release run fails as in 5.1.0; a tag on another commit fails everywhere"
     },
     {
+      "name": "test_ki_405_what_the_base_says_after_a_call_reaches_the_model",
+      "ki": "KI-405",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the reminders the base gives after a call (language on the way, injected text, the action log, the loop check) and before a call in its own form reach the model at the next PreToolUse, read from the rollout; an answer that never went out uses nothing up; without the look nothing is said"
+    },
+    {
+      "name": "test_ki_425_a_subagent_that_goes_on_too_long_is_told_once",
+      "ki": "KI-425",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a subagent's own rollout with 150 answers or 2 compactions gives H-425 once to it and one reminder to the main conversation; a short one gives none"
+    },
+    {
+      "name": "test_ki_394_a_new_conversation_hears_what_the_handover_leaves_open",
+      "ki": "KI-394",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "SessionStart startup / clear carries handoff.py takeover, resume / compact carries resume_inject.py, in additionalContext"
+    },
+    {
+      "name": "test_ki_419_a_file_of_this_package_that_cannot_be_loaded_stops_what_is_not_known",
+      "ki": "KI-419",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "with a half-copied adapter file the installed hook lets reading, git add and git commit through and denies the rest with the way to repair it"
+    },
+    {
+      "name": "test_ki_427_a_rollout_is_read_in_pieces",
+      "ki": "KI-427",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "cdx_usage gives the same calls and messages from a file as from its text, holding less than a quarter of it in memory"
+    },
+    {
+      "name": "test_ki_422_an_upgrade_asks_and_one_command_goes_back",
+      "ki": "KI-422",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "an upgrade prints the question of the base and the command back; cdxdw.py rollback puts the files of the package and the tools of the old version back with the hooks unchanged, a dry run changes nothing, and the hook answers with old tools too"
+    },
+    {
+      "name": "test_dw_py_sees_the_hooks_of_codex",
+      "ki": "KI-405",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "cdxdw.py dw runs tools/dw.py with the guards this platform really runs; without the hooks file none is named"
+    },
+    {
       "name": "test_ki_409_a_pause_stops_every_write_until_it_is_lifted",
       "ki": "KI-409",
       "added": "6.0.0",
