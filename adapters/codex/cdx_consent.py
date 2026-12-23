@@ -10,9 +10,10 @@ Three jobs in one file:
      python -I -X utf8 cdx_consent.py read | done | status ...          as in the base tool
 
    Without --session and --transcript it takes the one conversation of this folder that is in use (this_thread).
-   COMMAND is a `git push ...` as the base tool takes it, any other single command word for word (a tag, a deploy, a
-   delete), `edit FILE...` for the rules files Codex loads, or `tool NAME input:HASH` for an MCP call (the hook prints
-   it). A grant covers that command in that folder and nothing else.
+   COMMAND is what the base tool takes (`git push ...`, a publish, a delete with whole names, `mcp__server__tool C-...`: since
+   6.0.0 the base guard asks about these itself, so one record answers both), any other single command word for word (a tag, a
+   deploy), `edit FILE...` for the rules files Codex loads, or `tool NAME input:HASH` for an MCP call the base does not hold
+   (the hook prints it). `tool NAME KIND`, `judged`, `small`, `show`, `ready` go to the base tool as they are. A grant covers that command in that folder and nothing else.
 3. refusal(): the question cdx_hook.py asks before a step that cannot be called back: None (go on), or why not, with the
    command that records the user's words. The checks are the base ones (consent.check): the message is in the rollout, the
    user sent it, its text is the same, the action is the recorded one, nothing he said since is unread.
@@ -25,6 +26,7 @@ Subagent rollouts hold no UserMessage. The transcript format is not a stable int
 """
 
 from functools import lru_cache
+from importlib.machinery import SourceFileLoader
 import hashlib
 import importlib.util
 import json
@@ -43,7 +45,7 @@ APP_BLOCK = re.compile(r"\s*<in-app-browser-context\b[^>]*>.*?</in-app-browser-c
 CALLS = {"function_call": "arguments", "custom_tool_call": "input", "local_shell_call": "action"}
 WORTH = (b'"UserMessage"', b'"message"')  # a line with neither is a tool result, a token count or a reasoning step
 # the commands a hook asks the agent to run: what was said, and the table of what was asked for. They write records only
-OWN_COMMANDS = {"cdx_consent.py": {"messages", "grant", "read", "done", "status"}, "request_ledger.py": {"check", "seen", "init"}}
+OWN_COMMANDS = {"cdx_consent.py": {"messages", "grant", "read", "done", "status", "show", "tool", "judged", "small", "ready"}, "request_ledger.py": {"check", "seen", "init"}}
 OWN_COMMANDS["consent.py"] = OWN_COMMANDS["cdx_consent.py"]
 OWN_COMMANDS["pause_ctl.py"] = {"on", "status"}  # KI-409: stopping needs no approved brief; `off` waits for it, as in 5.1.0
 
@@ -168,9 +170,13 @@ def guard():
 
 @lru_cache(maxsize=1)
 def book():
-    """The base module, this copy only. The base looks for the id of a line in `uuid`, for transcripts of one host in one
-    folder, and for git commands in tool_use blocks; a rollout has them in other places."""
-    module = _load("consent")
+    """The base module, this copy only."""
+    return taught(_load("consent"))
+
+
+def taught(module):
+    """The base looks for the id of a line in `uuid`, for transcripts of one host in one folder, and for git commands in
+    tool_use blocks; a rollout has them in other places."""
     parse, resolve = module.entry_of, module.resolve
 
     def entry_of(raw):
@@ -212,6 +218,25 @@ def book():
     return module
 
 
+class Taught(SourceFileLoader):
+    def exec_module(self, module):
+        super().exec_module(module)
+        taught(module)
+
+
+def run_guard(argv):
+    """safe_hook_guard.py, with a consent.py that finds its way in a rollout. Since 6.0.0 the base guard compares an action with the
+    user's words itself; its own copy reads who said what through this file, but no id of the assistant's question (--context), so
+    a delete the user agreed to would be refused for ever."""
+    plain = importlib.util.spec_from_file_location
+
+    def spec_of(name, location=None, **more):
+        return plain(name, location, **({"loader": Taught(name, str(location))} if name == "dw_consent" else more))
+    importlib.util.spec_from_file_location = spec_of
+    sys.argv = [str(TOOLS / "safe_hook_guard.py"), *argv]
+    return _load("safe_hook_guard").main()
+
+
 # ---- the action ----
 
 def words_in(command):
@@ -228,6 +253,26 @@ def by_base(words):
     """A push or a removal the base rules know: they say which forms of it can be approved at all."""
     return bool(words) and re.split(r"[\\/]", words[0])[-1].casefold() in ("git", "git.exe") \
         and guard().git_split(list(words[1:]))[0] in ("push", "branch", "worktree")
+
+
+def base_words(text):
+    """What a base check says, with this file as the command to run: Codex tells a command no id of its conversation, and
+    consent.py by itself looks for Claude Code's."""
+    mine = (HERE / "cdx_consent.py").as_posix()
+    return text.replace((TOOLS / "consent.py").as_posix(), mine).replace(str(TOOLS / "consent.py"), mine)
+
+
+@lru_cache(maxsize=1)
+def rules():
+    return guard().load_rules(str(TOOLS / "guard_rules.json"))
+
+
+def held_by_base(words, cwd):
+    """A command the base guard asks the user's words for by itself (hook_guard.run_action: publishing, deleting, moving a tag,
+    throwing changes away): recorded as the base compares it, or its yes would not count there. A form it does not
+    take (a delete with a wildcard) is refused with its reason, so no record is made that lets nothing through."""
+    find = getattr(guard(), "run_action", None)  # not in the tools of 5.1.0, after a rollback
+    return find is not None and any(find(" ".join(shlex.quote(w) for w in words), "bash", str(cwd), rules(), "director"))
 
 
 def delete_targets(words, cwd):
@@ -284,7 +329,7 @@ def action_of(words, cwd):
             return edit_action([Path(cwd, w) for w in words[1:]], cwd)
         if words[0] == "tool" and len(words) == 3:
             return tool_action(words[1], words[2], cwd)
-        if by_base(words):
+        if by_base(words) or re.fullmatch(r"mcp__\S+?__\S+", words[0]) or held_by_base(words, cwd):
             return book().git_action(words, cwd)
         return exact(words, cwd, delete_targets(words, cwd))
     except guard().GitSilent as error:  # KI-383: not known is never a yes, and never `there is none`
@@ -320,6 +365,16 @@ def own_command(words):
         return False
     return path in (HERE / "cdx_consent.py", TOOLS / "consent.py", TOOLS / "request_ledger.py", TOOLS / "pause_ctl.py") \
         and set(words[at + 1:at + 2]) & OWN_COMMANDS[path.name] != set() and "--run" not in words  # --run runs what the table says
+
+
+def registered(name, cwd):
+    """The kind the Director registered for this MCP tool itself (`consent.py tool NAME KIND`), or None. The base guard then holds
+    a tool that pays, sends or deletes at every call; one that looks or can be undone is not asked about again."""
+    find = getattr(book(), "tool_kind", None)
+    try:
+        return find(str(cwd), name) if find else None
+    except Exception:  # noqa: BLE001 - not known is not registered
+        return None
 
 
 def transcript(call):
@@ -378,10 +433,12 @@ def end(grant, cwd):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--guard"]:
+        sys.exit(run_guard(sys.argv[2:]))
     os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # of another host; here the thread is named with --session
     given = sys.argv[1:]
     options = given[:given.index("--")] if "--" in given else given
-    if options[:1] and options[0] in OWN_COMMANDS["consent.py"] and not {"-h", "--help"} & set(options) \
+    if options[:1] and options[0] in OWN_COMMANDS["consent.py"] - {"tool"} and not {"-h", "--help"} & set(options) \
             and not any(o.split("=")[0] in ("--session", "--transcript") for o in options):
         at = options.index("--cwd") + 1 if "--cwd" in options else len(options)
         thread, missing = this_thread(options[at] if at < len(options) else os.getcwd())

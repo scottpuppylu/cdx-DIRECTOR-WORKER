@@ -165,6 +165,7 @@ WAYS = {rule["id"]: rule["way_out"] for rule in BLOCK_RULES}
 # A stop of a base check run first (hook_guard runtime.danger / DW6, usage_line) keeps the base rule's own id
 # (DANGER_BLOCKED [D04] -> D04, USAGE_STOP: -> USAGE_STOP) and the base rule's own "Allowed: " way when it gives one.
 BASE_RULE = re.compile(r"([A-Z][A-Z0-9_]*)(?::| \[([A-Za-z0-9_-]+)\])")
+ASKED_WAY = "照上面印的做：先問使用者（他說過了就由代理記一筆，不用他多做一步），再照原樣跑一次"
 BASE_WAY = "照上面原因寫的做法改；這條基板規則不適用這個專案時，請總監調整 director_work.json 的 runtime 設定（不必關 Hook）"
 # 5.0.0 KI-198: every deny this hook gives is also a decision line in the base action log: the fields, the hash
 # chain and the lock of tools/audit_log.py (decision_entry / append_entry), in the file the base runtime guard uses
@@ -197,6 +198,8 @@ def base_denial(reason):
     if not found:
         return denial(text)
     rule = found.group(2) or found.group(1)
+    if text.startswith("ASK_FIRST"):  # 6.0.0 (KI-418): the base says how the user's yes is recorded; no setting has to change
+        return denial(text.replace(" Allowed: ", "；"), rule, ASKED_WAY)
     head, said, way = text.rpartition(" Allowed: ")
     return denial(head, rule, way.strip()) if said and way.strip() else denial(text, rule, BASE_WAY)
 
@@ -562,6 +565,14 @@ def read_number(words):
     return None
 
 
+def quoted(words):
+    """The WORDS of spec_gate `approve --director --quote WORDS` (KI-406), or None; "" when --quote is missing: the base says so."""
+    for word, after in zip(words, [*words[1:], ""]):
+        if word == "--quote" or word.startswith("--quote="):
+            return after if word == "--quote" else word[8:]
+    return "" if "--director" in words and any(program(word) == "spec_gate.py" for word in words) else None
+
+
 def run_folder(call, work):
     """The folder the command runs in: the tool's own workdir, else the session's; None when the code of a code tool names
     one that cannot be read or more than one."""
@@ -581,7 +592,7 @@ def operator(call, director, work, command, words):
     """KI-023: an approve is done by the hook itself from the user's own chat words. KI-024 / KI-372: any other
     operator-only command runs when the user's words on record cover exactly it (cdx_consent.py); no wording is judged."""
     if approve_command(words):
-        return denial(cdx_approval.approve(call, director, read_number(words))[1], "CDX_SPEC_BEFORE_LOCK")
+        return denial(cdx_approval.approve(call, director, read_number(words), quoted(words))[1], "CDX_SPEC_BEFORE_LOCK")
     folder = run_folder(call, work)
     if folder is None:
         return denial("這段程式的 workdir 看不出是哪個資料夾：把這個命令單獨跑，workdir 直接寫出來。")
@@ -750,6 +761,9 @@ def check_tool(call, director, work):
         verb = mcp_verb(name)
         if verb in MCP_READ:
             return {}
+        kind = cdx_consent.registered(name, call.get("cwd") or work)  # 6.0.0 (KI-410): what the Director says it does, not its name
+        if kind:  # pre_tool asked for the user's yes where the kind needs one; what can be undone is still work: after the spec
+            return gate(director) if kind == "可還原" else {}
         if verb in MCP_CONSENT:
             words = ["tool", name, cdx_consent.input_mark(data)]  # this input only, and once
             why = cdx_consent.refusal(call, words, Path(call.get("cwd") or work), once=True)

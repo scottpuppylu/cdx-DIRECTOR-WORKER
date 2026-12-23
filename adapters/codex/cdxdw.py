@@ -380,7 +380,7 @@ def approve_from_chat(work, director, args):
         raise Refused("找不到這個專案的 Codex 對話紀錄（rollout）；用 --transcript 指定")
     path, session = found
     passed, text = cdx_approval.approve({"session_id": args.session or session, "transcript_path": str(path)},
-                                        director, args.read)
+                                        director, args.read, args.quote)
     print(text)
     return 0 if passed else 2
 
@@ -552,6 +552,7 @@ def main(argv=None):
     approving.add_argument("--transcript", type=Path, help="Codex 對話紀錄（rollout）；不給就找這個專案最新的主對話")
     approving.add_argument("--session")
     approving.add_argument("--read", metavar="N", type=int, help="READ_FIRST 印的編號：使用者說的話都讀過了，確定是核准")
+    approving.add_argument("--quote", metavar="WORDS", help="總監照使用者說的話更新了初衷卡（版次 +1）：依據他說的哪一句，原文照抄；第一版、拿掉必要項目不能用")
     resuming = actions.add_parser("resume")
     resuming.add_argument("--at", help="排到這個時間（ISO）自動接回；不給就馬上接")
     resuming.add_argument("--not-before", help=argparse.SUPPRESS)

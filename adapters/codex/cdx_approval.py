@@ -140,9 +140,11 @@ def user_rows(call, director):
     return [dict(row, checked=True) for row in rows if any(squash(row["content"]) in text for text in said)], path
 
 
-def approve(call, director, read=None):
+def approve(call, director, read=None, quote=None):
     """KI-023: run the base approve with the user's own messages as the transcript. (passed, text). read: the number the base
-    printed with READ_FIRST (6.0.0, KI-372): the agent has read what the user wrote beside or after the card's words."""
+    printed with READ_FIRST (6.0.0, KI-372): the agent has read what the user wrote beside or after the card's words.
+    quote: approve --director --quote (6.0.0, KI-406): a new 版次 the Director wrote from what the user said; the base looks for
+    these words among the user's own messages of this conversation, and refuses a first card or one that drops a must-have."""
     spec = base_module("spec_gate")
     brief = director / "BRIEF.md"
     try:
@@ -165,8 +167,8 @@ def approve(call, director, read=None):
                               ensure_ascii=False) + "\n" for row in rows)
     folder.mkdir(parents=True, exist_ok=True)
     base_common().write_bytes_atomic(evidence, body.encode("utf-8"))
-    result = tool("spec_gate", "approve", "--brief", brief, "--from-chat", "--transcript", evidence,
-                  *(["--read", str(read)] if read is not None else []), timeout=STEP_TIMEOUT)
+    result = tool("spec_gate", "approve", "--brief", brief, *(["--director", "--quote", quote] if quote is not None else ["--from-chat"]), "--transcript", evidence,
+                  *(["--read", str(read)] if read is not None and quote is None else []), timeout=STEP_TIMEOUT)
     output = (result.stdout or "").strip("\r\n")  # the indent of the first line says it is a finding
     if result.returncode != 0 or not output.splitlines() or not output.splitlines()[-1].startswith("SPEC_GATE: PASS"):
         lines = output.splitlines()  # a finding and the lines that go with it (READ_FIRST shows the user's messages)
@@ -190,4 +192,5 @@ def approve(call, director, read=None):
                        "規格關卡會判 APPROVAL_BROKEN。請使用者決定怎麼處理 HASHES.json。")
     locked = next((line.strip() for line in output.splitlines() if "BRIEF_LOCKED" in line), "")
     return True, (f"CDX_SPEC_APPROVAL: PASS {locked}；Hook 已用使用者在對話裡打的字核准、寫好快照和核准紀錄"
-                  f"（{target.name}），這個指令不用再跑，直接做下一步。")
+                  f"（{target.name}），這個指令不用再跑，直接做下一步。" + "".join(
+                      f"\n{line.strip()}" for line in output.splitlines() if line.strip().startswith("TELL_THE_USER")))

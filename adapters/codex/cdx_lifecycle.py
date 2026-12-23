@@ -5,12 +5,13 @@ import os
 from pathlib import Path
 import re
 import shlex
+import sys
 import tempfile
 from time import localtime, monotonic, strftime
 
 import cdx_talk
 from cdx_setup import director_config, language_settings
-from runtime import TOOLS, Refused, base_module, require, tool
+from runtime import TOOLS, Refused, base_module, require, run, tool
 
 PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Delete File|Update File|Move to): (.+)$", re.M)
 PATCH_TOOLS = ("apply_patch", "Edit", "Write")
@@ -54,9 +55,11 @@ def guard_calls(call, director):
 
 
 def common_check(name, args, call, director, timeout=STEP_TIMEOUT):
-    result = tool(name, *args, "--config", director / "director_work.json",
-                  cwd=call.get("cwd") or director.parent, timeout=timeout,
-                  input_text=json.dumps(call, ensure_ascii=False))
+    start = tool if name != "safe_hook_guard" else lambda _, *more, **how: run(
+        sys.executable, "-I", "-B", "-X", "utf8", Path(__file__).with_name("cdx_consent.py"), "--guard", *more, **how)
+    result = start(name, *args, "--config", director / "director_work.json",
+                   cwd=call.get("cwd") or director.parent, timeout=timeout,
+                   input_text=json.dumps(call, ensure_ascii=False))
     if result.returncode not in (0, 2):
         raise Refused(f"{name} 未回覆有效的檢查結果")
     if result.returncode == 2:
@@ -138,7 +141,10 @@ def shell_view(call):
 
 
 def pre_tool(call, director):
-    notes = []
+    import cdx_consent
+    source, notes = cdx_consent.transcript(call), []
+    if source:  # Codex may name no rollout, or one that is archived: the base reads the user's words on record there
+        call = dict(call, transcript_path=source)
     guard = "safe_hook_guard" if (TOOLS / "safe_hook_guard.py").is_file() else "hook_guard"  # the tools of 5.1.0 after a rollback
     deadline = monotonic() + GUARD_BUDGET
     for each in (part for view in shell_view(call) for part in guard_calls(view, director)):
@@ -148,7 +154,8 @@ def pre_tool(call, director):
         blocked, note = common_check(guard, ("--hook", "pre-tool"), each, director,
                                      timeout=min(STEP_TIMEOUT, left))
         if blocked:
-            return blocked, ""
+            return cdx_consent.base_words(blocked), ""
+        note = cdx_consent.base_words(note)
         if note and note not in notes:
             notes.append(note)
     if call.get("tool_name") not in READ_TOOLS:

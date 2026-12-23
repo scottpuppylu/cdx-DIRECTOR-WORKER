@@ -342,6 +342,14 @@
       "expect": "with a half-copied adapter file the installed hook lets reading, git add and git commit through and denies the rest with the way to repair it"
     },
     {
+      "name": "test_ki_406_the_director_updates_the_card_from_what_the_user_said",
+      "ki": "KI-406",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "approve --director --quote reaches the base with the user's own messages of the rollout: a first card, words he did not say and a dropped must-have are refused, an update is recorded and what changed is told"
+    },
+    {
       "name": "test_ki_427_a_rollout_is_read_in_pieces",
       "ki": "KI-427",
       "added": "6.0.0",
