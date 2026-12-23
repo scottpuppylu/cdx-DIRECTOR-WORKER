@@ -215,6 +215,7 @@ def taught(module):
 
     module.entry_of, module.same_host, module.remote_changed = entry_of, same_host, remote_changed
     module.git_action, module.resolve = resolve, action_of
+    module.WORTH = (*module.WORTH, *WORTH)  # user_wrote() skips a line without these: the Director would be taken for a worker (KI-421)
     return module
 
 

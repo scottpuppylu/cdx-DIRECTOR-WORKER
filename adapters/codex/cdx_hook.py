@@ -509,6 +509,7 @@ def base_guard():
         spec = importlib.util.spec_from_file_location("dw_base_hook_guard", TOOLS / "hook_guard.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        module.load_consent = cdx_consent.book  # the one that reads a rollout: who wrote what is asked there (KI-421)
         return module
     except (OSError, ImportError, AttributeError, SyntaxError):
         return None

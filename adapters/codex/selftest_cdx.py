@@ -806,6 +806,7 @@ class AdapterTest(unittest.TestCase):
         self.assertIsNone(cdx_talk.write(self.root / "missing.jsonl", self.root))
         product = self.repo / "fixture_n13.py"
         product.write_text("x = 1\n", encoding="utf-8")
+        os.utime(product, (1_700_000_000, 1_700_000_000))  # not written during the seconds the made-up command runs
         patch_text = "*** Begin Patch\n*** Add File: fixture_n13.py\n+x = 1\n*** End Patch"
         wrote = self.call_rows("apply_patch", patch_text, '{"output":"Success","metadata":{"exit_code":0}}', "p", custom=True)
         ran = lambda code, key="r": self.call_rows("exec_command", {"cmd": "python fixture_n13.py"}, f"Process exited with code {code}\nOutput:\nok 3 passed", key)  # noqa: E731
@@ -1488,8 +1489,9 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.without_hints(self.act(send, {"to": "x"}, mail)), {})
         self.assertDenied(self.act(send, {"to": "x"}, mail))
         # one the base asks about only once still waits for his words here, as before; what the Director registered as a look goes
-        share = ("mcp__board__share_item", {"id": "x"})
+        share = ("mcp__github__push_files", {"id": "x"})
         self.assertDenied(self.act(*share, mail))
+        time.sleep(2.1)  # the base takes two calls within two seconds as sent together, before the question was read
         self.assertIn("沒有記錄使用者同意", self.reason(self.act(*share, mail)))
         self.consent("grant", mail, "--message", "user-message-0", words=("tool", share[0], cdx_consent.input_mark(share[1])))
         self.assertEqual(self.without_hints(self.act(*share, mail)), {})
@@ -1505,6 +1507,8 @@ class AdapterTest(unittest.TestCase):
         script = (self.director / "adapters" / "codex" / "cdx_consent.py").as_posix()
         record = {"command": f"python -I -X utf8 '{script}' grant --transcript x --message user-message-0 -- git reset HEAD"}
         self.assertEqual(self.without_hints(self.act("Bash", record, said)), {})
+        handed = self.user_rollout(name="rollout-worker.jsonl")  # KI-421: nobody wrote here, so it is a worker's
+        self.assertIn("KI-421", self.reason(self.act("Bash", record, handed)))
         sub = self.user_rollout("x", thread="subagent", source={"subagent": "review"}, name="rollout-sub.jsonl")
         self.assertIn("KI-372", self.reason(self.act("Bash", record, sub)))
         self.set_roles(director_sessions=["another"])
