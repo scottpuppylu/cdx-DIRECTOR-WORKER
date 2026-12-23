@@ -55,6 +55,11 @@ def end_started(started):
         if born:
             kill_tree(pid, [pid], born + 1)
 
+def minutes_ago(n):
+    """The time of a fixture message. Since 6.0.0 (KI-418) a yes counts for 12 hours, so a fixed date in a fixture is too old."""
+    return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=n)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
 class AdapterTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="dw-codex-test-")
@@ -647,11 +652,11 @@ class AdapterTest(unittest.TestCase):
             for name, arg in reads:
                 seen.clear()
                 self.assertEqual(cdx_hook.respond(self.event(name, arg), self.director), {})
-                self.assertEqual(seen, ["hook_guard"])
+                self.assertEqual(seen, ["safe_hook_guard"])  # 6.0.0 KI-419: it starts hook_guard, and answers when that is broken
             gate.assert_not_called()
             seen.clear()
             cdx_hook.respond(self.event("Bash", {"command": "git status"}), self.director)
-            self.assertEqual(seen, ["hook_guard", "usage_line"])
+            self.assertEqual(seen, ["safe_hook_guard", "usage_line"])
         # 5.0.0 KI-021: an MCP tool whose name starts with a reading verb runs (no spec gate); a sending one needs
         # the user's own words (KI-024).
         self.assertNotIn("permissionDecision", self.hook("mcp__files__read_file", {"path": "product.txt"}).get("hookSpecificOutput", {}))
@@ -662,7 +667,7 @@ class AdapterTest(unittest.TestCase):
         with spy_on(skipped), patch.object(cdx_hook, "pre_tool", skipped.pre_tool):
             seen.clear()
             cdx_hook.respond(self.event(*reads[0]), self.director)
-            self.assertNotIn("hook_guard", seen)
+            self.assertNotIn("safe_hook_guard", seen)
 
     def test_rules_loaded_refuses_when_the_record_is_not_written(self):
         # P2-2: the base recorder exits 0 with a WARN; the manual command must not print RECORDED then.
@@ -1058,19 +1063,19 @@ class AdapterTest(unittest.TestCase):
         user typed (the response_item and the event_msg item_completed UserMessage Codex writes for it; client None: a
         message a program handed in, `codex exec` or a relay, has no client_id; legacy: the
         older event_msg user_message), then the assistant's own words when `agent` is given."""
-        rows = [{"timestamp": "2026-12-12T01:00:00.000Z", "type": "session_meta",
+        rows = [{"timestamp": minutes_ago(60), "type": "session_meta",
                  "payload": {"id": "sess-fixture", "source": source, "thread_source": thread,
                              "cwd": str(cwd or self.repo), "originator": "codex_vscode"}}]
         for n, text in enumerate(texts):
-            rows.append({"timestamp": "2026-12-12T01:01:00.000Z", "type": "response_item",
+            rows.append({"timestamp": minutes_ago(59), "type": "response_item",
                          "payload": {"type": "message", "role": "user",
                                      "content": [{"type": "input_text", "text": text}]}})
             said = ({"type": "user_message", "message": text} if legacy else
                     {"type": "item_completed", "turn_id": f"turn-{n}",
                      "item": {"type": "UserMessage", "id": f"user-message-{n}", "client_id": client, "content": [{"type": "text", "text": text}]}})
-            rows.append({"timestamp": "2026-12-12T01:01:00.000Z", "type": "event_msg", "payload": said})
+            rows.append({"timestamp": minutes_ago(59), "type": "event_msg", "payload": said})
         if agent:
-            rows.append({"timestamp": "2026-12-12T01:02:00.000Z", "type": "event_msg",
+            rows.append({"timestamp": minutes_ago(58), "type": "event_msg",
                          "payload": {"type": "item_completed", "turn_id": "turn-agent",
                                      "item": {"type": "AgentMessage", "phase": "final_answer",
                                               "content": [{"type": "Text", "text": agent}]}}})
@@ -1482,7 +1487,7 @@ class AdapterTest(unittest.TestCase):
                 payload = ({"type": "item_completed", "turn_id": f"t-{n}", "item": {
                     "type": "UserMessage", "id": f"user-said-{n}", "client_id": "c", "content": [{"type": "text", "text": text}]}} if who == "u" else
                     {"type": "message", "id": f"agent-said-{n}", "role": "assistant", "content": [{"type": "output_text", "text": text}]})
-                handle.write(json.dumps({"timestamp": f"2026-12-12T01:{n + 2:02d}:00.000Z", "type": "event_msg" if who == "u" else "response_item",
+                handle.write(json.dumps({"timestamp": minutes_ago(58 - n), "type": "event_msg" if who == "u" else "response_item",
                                          "payload": payload}, ensure_ascii=False) + "\n")
         return path
 
@@ -2786,8 +2791,8 @@ class AdapterTest(unittest.TestCase):
             self.assertTrue((self.director / "brief-history" / "HASHES" / f"{name}.sha256").is_file(), name)
 
     def test_a6_chat_approval_names_its_items(self):
-        # A6 (R-4, KI-185): the chat approval goes through the base approve, which keeps it in <project>/.dw_state/
-        # approvals.json with the item it settles (the brief and its revision), so no APPROVAL_NO_ITEMS.
+        # A6 (R-4, KI-185): the chat approval goes through the base approve, which keeps it in approvals.json of the one
+        # state folder of the project (6.0.0 KI-371: _runtime.state_home, before <project>/.dw_state) with the item it settles (the brief and its revision), so no APPROVAL_NO_ITEMS.
         self.install()
         self.brief()
         words = "對，就是這樣，開始做"
@@ -2797,7 +2802,7 @@ class AdapterTest(unittest.TestCase):
         reply = self.reason(self.act("Bash", command, said))
         self.assertIn("CDX_SPEC_APPROVAL: PASS", reply)
         self.assertNotIn("APPROVAL_NO_ITEMS", reply)
-        kept = json.loads((self.repo / ".dw_state" / "approvals.json").read_text(encoding="utf-8"))
+        kept = json.loads((runtime.base_module("_runtime").state_home(self.repo) / "approvals.json").read_text(encoding="utf-8"))
         self.assertRegex(kept[-1]["items"][0], r"^BRIEF\.md@rev\d+$")
         self.assertEqual(len(kept[-1]["items"]), 1)
 

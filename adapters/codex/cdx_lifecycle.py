@@ -351,7 +351,7 @@ def stop_check(call, director):
             return on_copy("stop_gate", ("--hook", "stop"), call, copy, director)
     blocked, note = common_check("stop_gate", ("--hook", "stop"), call, director)
     if base_module("stop_gate").done_claim(str(call.get("last_assistant_message") or "")):
-        note = "\n".join(filter(None, (note, "~ NOT_CHECKED 讀不到這段對話的紀錄，改了檔之後有沒有測過沒有核對：自己看一次再說完成")))
+        note = "\n".join(filter(None, (note, "~ N13 NOT_CHECKED 讀不到這段對話的紀錄，改了檔之後有沒有測過沒有核對：自己看一次再說完成")))
     return blocked, note
 
 

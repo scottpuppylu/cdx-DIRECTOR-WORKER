@@ -910,7 +910,7 @@ def false_block_probe(rule_id, negative):
                 day.mkdir(parents=True)
                 (day / f"rollout-2026-01-01T00-00-00-{thread}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in (
                     {"type": "session_meta", "payload": {"id": thread, "source": "vscode", "thread_source": "user"}},
-                    {"type": "event_msg", "timestamp": "2026-01-01T00:00:01Z", "payload": {
+                    {"type": "event_msg", "timestamp": cdx_approval.now(), "payload": {
                         "type": "item_completed", "thread_id": thread, "item": {
                             "type": "UserMessage", "id": "user-message-1", "client_id": "c",
                             "content": [{"type": "text", "text": call["said"]}]}}})), encoding="utf-8")
