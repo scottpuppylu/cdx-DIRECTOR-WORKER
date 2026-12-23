@@ -79,23 +79,23 @@ Claude 版的「建置時就把待決頁做成我的 Claude 私人頁面並置�
 | `README.md` | 啟動與地圖 | 第一次 |
 | `PURPOSE.md` | 初衷與底線 | 談需求前；改規則、工具、範本前 |
 | `BOOTSTRAP.md` | 建置步驟 | 第一次 |
-| `docs/01_roles_authority.md` | 角色與權限 | **每輪必讀** |
-| `docs/02_work_orders_gates.md` | 派工、裁決與排程 | 派工、裁決時 |
-| `docs/03_communication.md` | 訊息與待決 | **每輪必讀** |
-| `docs/04_quota_efficiency.md` | 額度與測量 | 設定時、每週複查時 |
-| `docs/05_models_effort.md` | 模型與思考程度 | 開新工作線時 |
+| `docs/01_roles_authority.md` | 角色、權限、總監自決和送 PO 的事 | **每輪必讀** |
+| `docs/02_work_orders_gates.md` | 工單、gate、報告、裁決、測試排程 | 派工、裁決時 |
+| `docs/03_communication.md` | 何時發訊息、待決頁、PO 訊息不漏讀 | **每輪必讀** |
+| `docs/04_quota_efficiency.md` | 額度成本、省法、量法 | 設定、每週複查時 |
+| `docs/05_models_effort.md` | 模型和思考程度（effort） | 開新工作線時 |
 | `docs/06_resume_lossless.md` | RESUME_STATE、每輪第一步 | **每輪必讀**（恢復時） |
-| `docs/06b_on_demand_procedures.md` | 恢復、刪檔與程序 | 恢復、建機制、刪檔時 |
-| `docs/07_quality_gates.md` | 驗收、盲審、修正上限、第 5a 節領域審查 | 審查時 |
-| `docs/08_safety_rules.md` | 要 PO 核准的事、git 與檔案的禁止事項 | **每輪必讀** |
-| `docs/09_memory.md` | 記憶索引的大小與整理 | 每週、超過門檻時 |
-| `docs/10_lessons_learned.md` | 規則由來 | 寫規則、查邊界時 |
-| `docs/11_claude_desktop.md` | Claude 的桌面工具 | 操作 Claude 版時 |
-| `docs/12a_before_brief.md` | 問需求、貼卡、鎖卡 | 小白模式第一輪 |
-| `docs/12_chat_to_product.md` | 初衷卡、選擇題、工單 | 談需求或派工時 |
-| `docs/13_bootstrap_details.md` | 建置細節 | 建置時 |
-| `docs/14_user_guide.md` | 用法與常見問題 | 查操作時 |
-| `docs/15_upgrading.md` | 何時升級與遷移方法 | 升級時 |
+| `docs/06b_on_demand_procedures.md` | 恢復、重建機制、額度重置喚醒、刪檔前比對 | 這些事發生時 |
+| `docs/07_quality_gates.md` | 工程與成品分開、盲審包、常識閘門、修正上限、第 5a 節領域審查 | 審查成品時 |
+| `docs/08_safety_rules.md` | 要 PO 核准的事、git 和檔案禁令 | **每輪必讀** |
+| `docs/09_memory.md` | 記憶索引大小和整理 | 每週、超過門檻時 |
+| `docs/10_lessons_learned.md` | 教訓、規則的理由 | 寫新規則前 |
+| `docs/11_claude_desktop.md` | Claude Desktop 的工具 | 在 Desktop 上時 |
+| `docs/12a_before_brief.md` | 怎麼問、貼卡、鎖卡 | 小白模式第一輪 |
+| `docs/12_chat_to_product.md` | 兩種模式、初衷卡、待決頁網頁、防做歪 | 談需求、選擇題、寫工單時 |
+| `docs/13_bootstrap_details.md` | BOOTSTRAP 各步完整做法 | 做到那一步時 |
+| `docs/14_user_guide.md` | 使用者說明、常見問題、名詞、防護 | 回答使用者時 |
+| `docs/15_upgrading.md` | 何時升、怎麼升 | 升級時 |
 | `templates/` | 工單、報告等範本（清單見 `docs/14`） | 建置與派工時 |
 | `tools/` | 設定、檢查、交件、續航工具 | 見 `tools/README.md` |
 | `director_work.example.json` | 工具設定範例 | 建置時 |
