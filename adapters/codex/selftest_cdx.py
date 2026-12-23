@@ -1054,10 +1054,10 @@ class AdapterTest(unittest.TestCase):
         self.assertNotRegex((HERE / "README.md").read_text(encoding="utf-8"), user_step)
 
     # 5.0.0 KI-021..KI-025: the Codex host as seen in local rollouts on 2026-12-12 (tool names, rollout fields).
-    def call_hook(self, payload):
+    def call_hook(self, payload, mark=""):
         entry = self.director / "adapters" / "codex" / "cdx_hook.py"
         p = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(entry), "--director", str(self.director)],
-                           input=json.dumps(payload), capture_output=True, encoding="utf-8")
+                           input=mark + json.dumps(payload), capture_output=True, encoding="utf-8")
         self.assertEqual(p.returncode, 0, p.stderr)
         return json.loads(p.stdout) if p.stdout.strip() else {}
 
@@ -1707,7 +1707,11 @@ class AdapterTest(unittest.TestCase):
         write = ("apply_patch", {"command": self.patch_text("product.md")})
         shown = ("Bash", {"command": "git status"})
         self.assertEqual(self.without_hints(self.installed_hook(*write)), {})
+        # Windows PowerShell with a UTF-8 console puts a byte order mark before what it hands on: the same answers with one
+        marked = dict(self.event(*write), session_id="sess-fixture")
+        self.assertEqual(self.without_hints(self.call_hook(marked, mark="\ufeff")), {})
         pause("on", "--reason", "等使用者回來")
+        self.assertIn("[PAUSE]", self.reason(self.call_hook(marked, mark="\ufeff")))
         reason = self.reason(self.installed_hook(*write))
         for part in ("[PAUSE]", "等使用者回來", "pause_ctl.py", "off"):
             self.assertIn(part, reason)
@@ -2000,8 +2004,12 @@ class AdapterTest(unittest.TestCase):
         self.install()
         plain = run(sys.executable, "-I", "-X", "utf8", self.director / "tools" / "dw.py", "start", "--repo", self.repo).stdout
         ours = run(sys.executable, "-I", "-B", "-X", "utf8", self.director / "adapters" / "codex" / "cdxdw.py", "--repo", self.repo, "dw", "start").stdout
-        self.assertIn("DW start", ours)
-        self.assertNotEqual(plain, ours)
+        # 6.0.0: the base reads VARIANT.json (hook_files) by itself now, so dw.py alone knows the guards too. The two texts differed
+        # only when the clock line fell in another second. What run_dw still adds, the two with an action log, is asked below.
+        for text in (plain, ours):
+            self.assertIn("DW start", text)
+            self.assertNotIn("沒接自動檢查", text)
+            self.assertNotIn("一個都沒有", text)
         seen = {}
 
         def look(*_):
@@ -2009,9 +2017,14 @@ class AdapterTest(unittest.TestCase):
             return 0
         with patch.dict(os.environ, {"HOME": str(self.root), "USERPROFILE": str(self.root)}):
             with patch.object(runtime.base_module("dw"), "settings_of", runtime.base_module("dw").settings_of), patch.object(runtime.base_module("dw"), "main", look):
+                alone = runtime.base_module("dw").settings_of(self.repo)  # before run_dw puts its own in place
                 self.assertEqual(cdx_after.run_dw(["start"], self.repo, "x.jsonl"), 0)
-        runs = {hook["command"].split()[0] for data in seen["found"] for rows in data["hooks"].values()
-                for row in rows for hook in row["hooks"] if hook["command"].split()[0].endswith(".py")}
+
+        def names(found):
+            return {hook["command"].split()[0] for data in found for rows in data["hooks"].values()
+                    for row in rows for hook in row["hooks"] if hook["command"].split()[0].endswith(".py")}
+        runs = names(seen["found"])
+        self.assertEqual(runs - names(alone), {"loop_guard.py", "audit_log.py"})
         self.assertLessEqual({"safe_hook_guard.py", "stop_gate.py", "resume_inject.py", "handoff.py", "poll_hint.py", "inject_scan.py", "loop_guard.py",
                               "audit_log.py", "lang_check.py", "usage_line.py"}, runs)
         for name in runs:  # it names what really runs: each is called somewhere in this package

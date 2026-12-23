@@ -868,21 +868,29 @@ def false_block_probe(rule_id, negative):
     `rule_id` that is stopped is a false block). The call runs in a throwaway project: `locked` stands for an approved
     brief (the spec gate answers as if approved, else as before approval), `said` is a message of the user in a rollout,
     recorded for this call as the agent does it (cdx_consent.py grant), and CODEX_HOME is an empty folder, so the host's Codex settings and rollouts are never read.
-    Any stop counts (deny or ask), whichever rule gives it. rule_id is not needed to decide: each negative must pass."""
+    Any stop counts (deny or ask), whichever rule gives it. rule_id is not needed to decide: each negative must pass.
+    On a PC without git (the rules pack is checked there too) a git command cannot run at all, and the user's words for one
+    cannot be kept (that takes its remote): there is no call that could be stopped wrongly, so that one negative is not asked.
+    Every other one is, in a folder that is no repository."""
+    import shutil
     import tempfile
     call = negative if isinstance(negative, dict) else {}
+    no_git = bool(call.get("said")) and shutil.which("git") is None
+    if no_git and call.get("tool_name") == "Bash" and program(call["tool_input"]["command"].split()[0]) == "git":
+        return False
     saved_gate, saved_home, thread = globals()["gate"], os.environ.get("CODEX_HOME"), "00000000-0000-4000-8000-000000000001"
     with tempfile.TemporaryDirectory(prefix="dw-cdx-probe-") as temporary:
         work = Path(temporary).resolve() / "project"
-        (work / ".git").mkdir(parents=True)
-        (work / "DIRECTOR").mkdir()
+        (work / "DIRECTOR").mkdir(parents=True)
+        if not no_git:
+            (work / ".git").mkdir()
         (work.parent / "codex-home").mkdir()
         os.environ["CODEX_HOME"] = str(work.parent / "codex-home")
         globals()["gate"] = (lambda director: {}) if call.get("locked") else (
             lambda director: denial("初衷卡還沒核准", "CDX_SPEC_BEFORE_LOCK"))
         try:
             if call.get("said"):
-                for args in (("init", "-q"), ("remote", "add", "origin", "https://example.invalid/x.git")):
+                for args in () if no_git else (("init", "-q"), ("remote", "add", "origin", "https://example.invalid/x.git")):
                     subprocess.run(["git", "-C", str(work), *args], capture_output=True, timeout=20, check=True)
                 day = work.parent / "codex-home" / "sessions" / "2026" / "01" / "01"
                 day.mkdir(parents=True)
@@ -915,7 +923,7 @@ def show(result):
 
 def main(answer=show):
     """answer: writes the result out; cdx_hook.py hands in its own, so that it knows whether there was one."""
-    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdin.reconfigure(encoding="utf-8-sig")  # Windows PowerShell puts a byte order mark first when its console is UTF-8
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--director", required=True, type=Path)
     args = parser.parse_args()
