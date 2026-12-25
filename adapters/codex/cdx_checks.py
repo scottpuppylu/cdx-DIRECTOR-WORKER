@@ -26,6 +26,15 @@ from runtime import TOOLS, Refused, base_module, checkout, contained, git, prima
 
 READ_COMMANDS = {"ls", "pwd", "rg", "grep", "cat", "get-location", "get-content",
                  "get-item", "get-childitem", "select-string", "test-path"}
+# 6.0.0 KI-441: what may stand behind a | in a line of reads. They change nothing whatever their arguments (`sort -o`, `uniq IN OUT` and
+# `tee` write, so they are not here), and a script block or a calculated property needs a sign reads() does not let through.
+READ_FILTERS = {"select-object", "measure-object", "sort-object", "format-table", "format-list", "format-hex", "out-string", "head", "tail", "wc"}
+PURE_WORDS = {"join-path", "split-path", "resolve-path", "get-date"}  # KI-473: they only build a value; a read inside a bracket
+# KI-473: quoted text as bash and as PowerShell read it (\" and typed curly quotes differ); what is left can be an operator there
+BASH_TEXT = re.compile(r"""\\.|"(?:[^"\\`$]|\\.)*"|'[^']*'""")
+PS_TEXT = re.compile("[\"\u201c-\u201e](?:[^\"\u201c-\u201e`]|`.)*[\"\u201c-\u201e]|['\u2018-\u201b][^'\u2018-\u201b]*['\u2018-\u201b]")
+SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
+GIT_BRACES = re.compile(r"@\{[\w.:/+-]*\}|\{[\w.*/-]*(?:,[\w.*/-]*)+\}")  # HEAD@{1}, @{u}, a.{txt,md}: no command in it for either shell
 # AGENTS.md is not here since 5.0.0 KI-217: it is CDX_AGENTS_MD below, as strong as the base G40 for CLAUDE.md.
 PROTECTED = {".git", ".codex", ".github", ".gitignore"}
 STATE_PROTECTED = {"adapters", "tools", "brief-history", "director_work.json"}
@@ -59,6 +68,20 @@ MCP_CONSENT = {"send": "send", "post": "send", "share": "send", "forward": "send
                "merge": "push", "delete": "delete", "remove": "delete", "trash": "delete", "destroy": "delete",
                "drop": "delete", "purge": "delete", "pay": "pay", "purchase": "pay", "buy": "pay", "transfer": "pay",
                "charge": "pay", "refund": "pay"}
+# 6.0.0 KI-449: what the messages of DW themselves tell the agent to run, so no check may stop it: {tool: (its first words, its options)}.
+# They read, or keep a record in DIRECTOR; `pause_ctl.py stop` ends only processes of this project. An option not named here, or a
+# short form of one, waits for the brief as before. `name=` takes a value, `name+` the words after it. test_b20_suggested.py asks for each.
+TOLD_TO_RUN = {
+    "stop_gate.py": ("check wake leftovers timers timer-add timer-done", "config= window= reset= from-usage write no-os-wake margin= id= at= what= by= message= strict"),
+    "wake_os.py": ("wakes list", "config="), "pause_ctl.py": ("procs stop", "director= root= pause snapshot= settle="), "_runtime.py": ("", "config= check"),
+    "have_it.py": ("find stopped siblings lessons decisions", "director= max= files+ about= foundation"), "notices.py": ("report answer", "text="),
+    "loop_guard.py": ("scan", "audit= transcript= no-subagents session= json out="), "poll_hint.py": ("report", "log= since= days= window= times= json"),
+    "worktree.py": ("status cwd same merged", ""), "audit_log.py": ("verify head cite", "log="), "handoff.py": ("export verify", "director="),
+    "request_ledger.py": ("later waits mentions handover", "director= on= key= answer="), "spec_gate.py": ("check", "brief="),
+    "gate_check.py": ("", "brief= final= hash+ match+ evidence-dir="), "safety_gate.py": ("", "lock-tests+ plan-hash= order= repo="), "round_check.py": ("", "across+"),
+    "dispatch_check.py": ("", "dup= order="), "memory_size_check.py": ("", "chain+ must-read= rules-file= max-bytes="), "pack_check.py": ("check", ""),
+    "transcript_audit.py": ("blind", "pack= transcript="), "doctor.py": ("", "local-checks"), "cdxdw.py": ("doctor", "repo="), "cdx_consent.py": ("", ""),
+}
 WORKDIR_LITERAL = re.compile(r"""\bworkdir["']?\s*:\s*(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)')""")
 COMPOUND = "看不出實際動作的複合命令：請拆成單一命令分次執行。"
 # 5.0.0 common rule 3: every stop this hook makes, why a reminder is not enough, the way out, and calls that must
@@ -68,7 +91,7 @@ COMPOUND = "看不出實際動作的複合命令：請拆成單一命令分次�
 # `refines`: the base guard_rules.json rule this one is the Codex form of (hook_guard.first puts it first).
 BLOCK_RULES = [
     {"id": "CDX_SPEC_BEFORE_LOCK",
-     "purpose": "產品寫入、開工作樹、派工、在 Codex 跑非唯讀命令前，初衷卡要先由使用者在對話裡確認（R6）",
+     "purpose": "產品寫入、開工作樹、派工、在 Codex 跑非唯讀命令前，初衷卡要先由使用者在對話裡確認（R6）；DW 的訊息自己叫代理跑的檢查和紀錄（TOLD_TO_RUN）照跑",
      "why_not_remind": "還沒談定就動手，做出來的東西要整批重做；提醒擋不住已經跑掉的寫入和派工",
      "way_out": "把初衷卡給使用者看；使用者在對話裡說確認，原話寫進卡，代理跑 approve，Hook 自動核准",
      "negatives": [{"tool_name": "Bash", "tool_input": {"command": "git status"}},
@@ -110,11 +133,14 @@ BLOCK_RULES = [
                {"tool_name": "Write", "tool_input": {"file_path": "docs/agents_guide.md"}, "locked": True},
                {"tool_name": "Bash", "tool_input": {"command": "Get-Content TEAM_GUIDE.md"}}]},
     {"id": "CDX_COMPOUND",
-     "purpose": "看不出實際動作的串接命令（; && | 重導向、$() ）不猜，請拆開",
+     "purpose": "看不出實際動作的串接命令（; && | 重導向、$() ）不猜，請拆開；每一段都確定只是讀取的串接照跑",
      "why_not_remind": "串接裡可以藏 push 或刪除，Hook 讀不出來就等於沒檢查",
      "way_out": "拆成一個一個的命令；搜尋字串裡的 | 放在引號裡照常可用",
      "negatives": [{"tool_name": "Bash", "tool_input": {"command": 'rg -n "foo|bar" docs'}},
                {"tool_name": "Bash", "tool_input": {"command": "Select-String -Pattern 'a;b' notes.md"}},
+               {"tool_name": "Bash", "tool_input": {"command": "Get-Content README.md; git status --short | Select-Object -First 5"}},
+               {"tool_name": "Bash", "tool_input": {"command": 'git log --grep "fix (a)"'}},
+               {"tool_name": "Bash", "tool_input": {"command": "Get-Content (Get-ChildItem docs)"}},
                {"tool_name": "Bash", "tool_input": {"command": "git log --oneline -3"}}]},
     {"id": "CDX_CANNOT_CHECK",
      "purpose": "Hook 讀不出這個呼叫（內容讀不到、看不出命令或檔案）或檢查本身出錯、逾時時，先停下這一步",
@@ -427,9 +453,59 @@ def command_words(command):
         words = shlex.split(command)
     except ValueError:
         return []
-    if words and outside != command and re.search(r"[;&|<>%`$]", command) and program(words[0]) not in READ_COMMANDS:
+    if words and outside != command and re.search(r"[;&|<>%`$]", command) and program(words[0]) not in READ_COMMANDS and not reads(command):
         return []
     return words
+
+
+def reads(command, inside=False):
+    """6.0.0 KI-441, KI-473: how many commands (between ; && || |) this line has, when every one is certainly only a read; else 0. Each must be
+    one that runs alone (readonly), or a filter behind a |. The line is looked at as bash and as PowerShell read its quotes, and they have to see
+    the same commands: PowerShell knows no \" and runs what stands in a bracket, so `cat "a\"; rm x; cat \"b"` and `Get-Content (Remove-Item x)`
+    are no reads. A bracket that holds a read itself is one, and quoted text is text. Anything not certain is a no: another program, a
+    redirect, a variable, `$(`, a script block, a single &, a line break."""
+    if not isinstance(command, str) or re.search(r"[\r\n]", command) or any("$(" in m.group() for m in PS_TEXT.finditer(command) if m.group()[0] not in SINGLE_QUOTES):
+        return 0
+    blank = lambda m: "_" * len(m.group())  # noqa: E731
+    views = [GIT_BRACES.sub(blank, text.sub(blank, command)) for text in (BASH_TEXT, PS_TEXT)]
+    if re.search("[\"'\u2018-\u201e]", views[1]) and "#" not in views[1]:
+        views.pop()  # a quote that never closes: PowerShell runs nothing of such a line
+    cuts = [[m.span() for m in re.finditer(r"\|\||&&|[;|]|\Z", bare)] for bare in views]
+    if cuts[0] != cuts[-1]:
+        return 0
+    at, before = 0, ""
+    for start, end in cuts[0]:
+        part = command[at:start]
+        if any(re.search(r"[<>`$%&{}]", bare[at:start]) or not brackets_read(bare[at:start], part) for bare in views):
+            return 0
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            return 0
+        head = words[0].casefold() if words else ""
+        if not words or words[0] != part.split()[0].strip("\"'") or not (readonly(words) or before == "|" and head in READ_FILTERS or inside and head in PURE_WORDS):
+            return 0
+        at, before = end, command[start:end]
+    return len(cuts[0])
+
+
+def brackets_read(bare, part):
+    """Does every bracket outside quotes hold a read of its own, or only text? A method call (`x.Delete()`) is neither."""
+    opened = []
+    for at, sign in enumerate(bare):
+        if sign == "(":
+            opened.append(at)
+        elif sign == ")":
+            if not opened:
+                return False
+            start = opened.pop()
+            if opened:
+                continue  # looked at with the outer one
+            body = part[start + 1:at]
+            text = re.fullmatch(r"[\s_,\d]+", bare[start + 1:at]) and not re.search(r"[A-Za-z_]", BASH_TEXT.sub("", body))
+            if start and bare[start - 1] not in " \t,:=@" or not text and reads(body.strip(), True) != 1:
+                return False
+    return not opened
 
 
 def readonly(words):
@@ -445,6 +521,8 @@ def readonly(words):
         return words[2:3] == ["list"]
     if words[1] == "branch":
         return words[2:] in ([], ["--list"], ["--show-current"])
+    if words[1] == "remote":
+        return words[2:] in ([], ["-v"], ["--verbose"])
     return words[1] in {"status", "log", "show", "rev-parse", "diff", "ls-files", "ls-tree"}
 
 
@@ -592,13 +670,54 @@ def recording(call, director, command, words):
     return denial(why, "CDX_IRREVERSIBLE") if why else {}
 
 
+def told_to_run(call, director, work, words):
+    """KI-449: a line of TOLD_TO_RUN with a tool of this very installation, for this very project and nothing else on it."""
+    script, rest = cdx_consent.own_script(words)
+    folder = run_folder(call, work)
+    homes = [Path(work).resolve(), Path(director).resolve().parent]
+    if script is None or script.name not in TOLD_TO_RUN or script.parent not in (Path(__file__).resolve().parent, TOOLS.resolve()) or folder is None or folder.resolve() not in homes:
+        return False
+    if rest in (["--help"], ["-h"]):
+        return True
+    verbs, options = (part.split() for part in TOLD_TO_RUN[script.name])
+    plain, at = [], 0
+    while at < len(rest):
+        word, at = rest[at], at + 1
+        if not word.startswith("-"):
+            plain.append(word)
+            continue
+        name, given, value = word[2:].partition("=")
+        if word[:2] == "--" and name + "+" in options and not given:
+            while at < len(rest) and not rest[at].startswith("-"):
+                at += 1
+        elif word[:2] == "--" and name + "=" in options:
+            if not given:
+                value, at = (rest[at] if at < len(rest) else ""), at + 1
+            if name not in ("config", "director", "repo", "order", "out"):
+                continue  # not a place: `--reset 2099-01-01T00:00:00+08:00` is no file name
+            try:
+                place = (folder / value).resolve()
+            except (OSError, ValueError):  # a name no file can have is none of these places
+                return False
+            if (name == "config" and place != Path(director).resolve() / "director_work.json" or name == "director" and place != Path(director).resolve()
+                    or name == "repo" and place not in homes or name == "order" and not contained(place, Path(director).resolve())
+                    or name == "out" and check_patch([place], Path(director).resolve(), Path(work).resolve()) != {}):
+                return False
+        elif word[:2] != "--" or given or name not in options:
+            return False
+    return plain[0] in verbs if verbs and plain else not plain and bool(rest) and not verbs
+
+
 def check_patch(paths, director, work):
     """{} for DIRECTOR notes only, a denial, or None (product files: the spec gate decides)."""
     if not paths:
         return denial("無法確認修改的檔案。")
     state_only = True
     for path in paths:
-        target = path.resolve()
+        try:
+            target = path.resolve()
+        except (OSError, ValueError):  # Python 3.9 on Windows: a name no file can have
+            return denial("無法確認修改的檔案。")
         if contained(target, director):
             parts = {part.casefold() for part in target.relative_to(director).parts}
             if parts & STATE_PROTECTED or target.suffix.casefold() not in (".md", ".txt", ".json", ".jsonl"):
@@ -616,13 +735,15 @@ def check_command(command, call, director, work):
     if command == doctor_command(work, director):
         return {}
     words = command_words(command)
-    if readonly(words):
+    if reads(command):
         return {}
     if not words:
         return denial(COMPOUND, "CDX_COMPOUND")
     record = recording(call, director, command, cdx_consent.words_in(command))
     if record is not None:
         return record
+    if told_to_run(call, director, work, cdx_consent.words_in(command)):
+        return {}
     if operator_only(words):
         return operator(call, director, work, command, words)
     return None
@@ -694,7 +815,8 @@ def paused(call, director, work):
 
     def goes_on(step):
         data = step.get("tool_input")
-        return guard.pause_verdict(step, rules, profile) or readonly(command_words(data.get("command") if isinstance(data, dict) else None))
+        line = data.get("command") if isinstance(data, dict) else None
+        return guard.pause_verdict(step, rules, profile) or bool(reads(line))
 
     if readable and all(goes_on(step) for step in rules_file_probes(call, work) or [call]):
         return None
