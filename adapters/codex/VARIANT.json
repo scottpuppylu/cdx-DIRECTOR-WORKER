@@ -4,6 +4,23 @@
   "consent_reader": "adapters/codex/cdx_consent.py",
   "consent_command": "adapters/codex/cdx_consent.py",
   "rollback_command": "adapters/codex/cdxdw.py rollback",
+  "guard_host": {
+    "platform": "Codex",
+    "answer": "adapters/codex/cdx_hook.py LIMIT",
+    "wait": "adapters/codex/cdx_setup.py HOOK_TIMEOUT",
+    "late": "stops",
+    "broken": "stops",
+    "stops_with": {
+      "key": "onFailure",
+      "value": "block",
+      "in": "adapters/codex/cdx_setup.py",
+      "since": "0.173.0",
+      "but": "更早的 Codex 和以前信任過的 Hook 照樣執行，安裝和 doctor 會說是哪一種"
+    },
+    "asks": false,
+    "source": "openai/codex#62831",
+    "looked": "2026-12-26"
+  },
   "hook_files": {
     "files": [
       ".codex/hooks.json",
