@@ -23,7 +23,7 @@ from cdx_checks import audit_path, check_tool
 from cdx_lifecycle import language_line, pre_tool, record_rules, resume_failure, resume_state, stopping
 from cdx_review import review_server, review_turn
 from cdx_rpc import AppServer, RPCError
-from cdx_setup import (EVENTS, configure_worktree, director_config, doctor_command, hook_handler, install, path_at, rollback,
+from cdx_setup import (EVENTS, configure_worktree, director_config, doctor_command, failure_line, hook_handler, install, path_at, rollback,
                        setup_ready)
 from desktop import attach
 from runtime import (HERE, ROOT, SHA, Refused, base_common, base_module, checkout, git, primary, require,
@@ -586,7 +586,7 @@ def main(argv=None):
                 raise Refused("在主要工作目錄安裝，再到隔離工作樹交接")
             if args.action == "onboard":
                 enabled = args.hooks == "on"
-                install(repo, director, "beginner", args.execute, hooks=enabled, configure_host=enabled)
+                install(repo, director, "beginner", args.execute, hooks=enabled, configure_host=enabled, codex=args.codex)
                 if args.execute:
                     if setup_ready(work, director) and not args.no_auto_trust:
                         try:
@@ -634,8 +634,10 @@ def main(argv=None):
             elif args.live:
                 if not live_hooks(work, director, args.codex):
                     return 3
+                print(failure_line(work, director, args.codex))
                 print("CDX_DOCTOR: PASS hooks=on (host trust confirmed)")
             else:
+                print(failure_line(work, director, args.codex))
                 print("CDX_DOCTOR: CONFIGURED hooks=on (host trust untested)")
         elif args.action == "spec-check":
             print(specification(director))
