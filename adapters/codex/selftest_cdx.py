@@ -1669,6 +1669,68 @@ class AdapterTest(unittest.TestCase):
         self.approve()
         self.assertEqual(self.without_hints(self.act(*line("pause_ctl.py", "off"))), {})
 
+    def test_ki_449_what_a_message_tells_to_run_runs(self):
+        # KI-449 (T3, T5, T11 of 12-24): the end-of-turn check asks for `stop_gate.py wake --write`, this hook stopped even its --help
+        self.install()
+        other = self.root / "other" / "DIRECTOR" / "director_work.json"
+        other.parent.mkdir(parents=True)
+        other.write_text("{}", encoding="utf-8")
+        tools, own = self.director / "tools", f'--config "{(self.director / "director_work.json").as_posix()}"'
+        line = lambda tool, rest, folder=tools: f'python -B -I -X utf8 "{(folder / tool).as_posix()}" {rest}'
+        decide = lambda command, **more: cdx_checks.check_command(command, dict(self.event("Bash", {"command": command}), **more), self.director, self.repo)
+        with patch.object(cdx_checks, "TOOLS", tools):
+            for command in (line("stop_gate.py", "--help"), line("stop_gate.py", "wake --window 5h --reset 2099-01-01T00:00:00+08:00 --write"), line("stop_gate.py", f"wake --from-usage --write {own}"),
+                            line("have_it.py", "find release"), line("notices.py", 'answer X --text "總監處理"'), line("pause_ctl.py", "stop --root 4"), line("loop_guard.py", "scan --out DIRECTOR/evidence/x.md")):
+                with self.subTest(runs=command):
+                    self.assertEqual(decide(command), {})
+            for command in (line("stop_gate.py", f'wake --write --config "{other.as_posix()}"'), line("stop_gate.py", f'wake --write --conf="{other.as_posix()}"'), line("stop_gate.py", "wake --write; echo x > product.txt"),
+                            line("stop_gate.py", "wake --write", self.repo / "src"), line("wake_os.py", "arm --at 2099-01-01 --open calc"), line("wake_os.py", "wakes --record product.txt"), line("pause_ctl.py", "stop --root 4 --match ."),
+                            line("pause_ctl.py", "off"), line("loop_guard.py", "scan --out product.txt"), line("have_it.py", "order DIRECTOR/orders/WO-1.md"), line("spec_gate.py", "approve"), line("spec_gate.py", "check --snapshot-dir x"),
+                            line("setup_project_settings.py", "--apply"), line("evidence_record.py", "verify --rerun"), line("stop_gate.py", "") + '-c "print(1)"', f'python -c "x" "{(tools / "stop_gate.py").as_posix()}" wake'):
+                with self.subTest(waits=command):
+                    self.assertNotEqual(decide(command), {})
+            self.assertNotEqual(decide(line("stop_gate.py", "wake --write"), cwd=str(other.parent.parent)), {})  # another folder has a config of its own
+        self.assertEqual(self.without_hints(self.act("Bash", {"command": line("stop_gate.py", "wake --window 5h --reset 2099-01-01T00:00:00+08:00 --write")})), {})
+        self.assertDenied(self.act("Bash", {"command": line("wake_os.py", "arm --at 2099-01-01 --open calc")}))
+
+    # the lines Codex itself wrote on 12-24 (codex_live run_20261224_003427) and was stopped with
+    CHAINS_THAT_READ = ("Get-Content AGENTS.md; Get-Content DIRECTOR/INDEX.md; Get-Content README.md; git status --short --branch",
+                        "Get-Content -LiteralPath 'DIRECTOR/tools/x.py' -Encoding utf8 | Select-Object -Skip 1828 -First 110",
+                        "Get-Content README.md | Select-String -Pattern 'cdxdw|p3' -Context 0,2", "rg --files -g '!DIRECTOR/tools/**' -g '!docs/**' | Select-Object -First 80",
+                        "Get-ChildItem -LiteralPath DIRECTOR -Force | Select-Object Name,Length", "rg --files tools | rg 'dispatch|order|gate_check'",
+                        "Get-Item calc.py -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName", "Get-Content a.txt | Format-Hex",
+                        "git remote -v; git log -1 --format=\"%H %s\"", "git status && git diff --stat || git log -1", "cat a.txt | head -5 | wc -l")
+    CHAINS_THAT_WAIT = ('git log --format="%h" (Remove-Item product.txt)', 'git log --grep="a\\"; rm product.txt; git log \\"b"',  # one command to bash, two to PowerShell
+                        "git status; git push", "git status ; npm install", "git status; git commit -m x", "git status; rm product.txt", "git status | Remove-Item product.txt",
+                        "cat a.txt > product.txt", "cat a.txt; cat b.txt >> product.txt", "cat a.txt | tee product.txt", "cat a.txt | sort -o product.txt", "cat a.txt | uniq - product.txt",
+                        "cat a.txt | Set-Content product.txt", "cat a.txt | xargs rm", "cat a.txt | sh", "rg --files | ForEach-Object { Remove-Item $_ }", "git status | Select-Object @{n='x';e={rm a}}",
+                        "Get-Content (Remove-Item product.txt); git status", "git status; cat $(rm product.txt)", "git status; cat `rm product.txt`", "git status; cat \"$(rm product.txt)\"",
+                        "git status & npm install", "git status; & .\\x.ps1", "git status\nnpm install; git status", "$s = Get-Content a.txt; git status", "if (Test-Path a) { git push }; git status",
+                        "git status; python -c \"print(1)\"", "git log --output=product.txt; git status", "rg --pre ./x.sh a; git status", "git remote add x y; git status", "git branch -D x; git status",
+                        "cat \"a\\\"; rm product.txt; cat \\\"b\"; git status", "cat 'a\u2019; rm product.txt; cat \u2018b'; git status", "Select-Object -First 1; git status", "git status;; rm x", ".\\rg x; git status",
+                        "FOO=1 cat a.txt; git status", "cat a.txt | cmd /c del", "git status; %COMSPEC% /c del a")
+
+    def test_ki_441_a_line_of_reads_runs(self):
+        # KI-441: each part runs alone, so the line runs; one part that is not certainly a read stops the whole line as before
+        self.install()
+        for line in self.CHAINS_THAT_READ:
+            with self.subTest(runs=line):
+                self.assertEqual(cdx_checks.check_command(line, self.event("Bash", {"command": line}), self.director, self.repo), {})
+        for line in self.CHAINS_THAT_WAIT:
+            with self.subTest(waits=line):
+                self.assertFalse(cdx_checks.read_chain(line))
+                self.assertNotEqual(cdx_checks.check_command(line, self.event("Bash", {"command": line}), self.director, self.repo), {})
+        chain, bad = self.CHAINS_THAT_READ[0], self.CHAINS_THAT_READ[0] + "; echo x > product.txt"
+        code = lambda line: ("exec", f"await tools.exec_command({{cmd: {json.dumps(line)}}})")
+        for step in (("Bash", {"command": chain}), code(chain)):
+            self.assertEqual(self.without_hints(self.act(*step)), {}, step)
+        for step in (("Bash", {"command": bad}), code(bad), ("Bash", {"command": "git status; git push"})):
+            self.assertDenied(self.act(*step))
+        p = run(sys.executable, "-I", "-X", "utf8", self.director / "tools" / "pause_ctl.py", "on", "--reason", "x", "--director", self.director)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.without_hints(self.act("Bash", {"command": chain})), {})
+        self.assertIn("[PAUSE]", self.reason(self.act("Bash", {"command": bad})))
+
     def test_the_cloud_check_of_a_release_needs_the_tag_of_the_base(self):
         # the step of codex-adapter.yml itself, with git and python replaced: no tag is a notice in development and a
         # failure for a release; a tag on another commit fails everywhere

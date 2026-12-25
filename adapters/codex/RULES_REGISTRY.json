@@ -63,11 +63,12 @@
       "id": "CDX_COMPOUND",
       "layer": "cdx",
       "source": "adapters/codex/cdx_checks.py#BLOCK_RULES",
-      "sentence": "看不出實際動作的串接命令（; && | 重導向、$()）Codex Hook 不猜，擋下請代理拆開",
+      "sentence": "看不出實際動作的串接命令（; && | 重導向、$()）Codex Hook 不猜，擋下請代理拆開；每一段都確定只是讀取的串接照跑",
       "form": "block",
       "enforced_by": [
         "adapters/codex/cdx_checks.py:check_command",
-        "test_ki_042_deny_names_rule_and_way"
+        "test_ki_042_deny_names_rule_and_way",
+        "test_ki_441_a_line_of_reads_runs"
       ],
       "added": "5.0.0",
       "ki": "KI-187"
