@@ -355,19 +355,24 @@ def input_mark(data):
 
 # ---- 3. the question of the hook ----
 
+def own_script(words):
+    """(the script of a plain `python SCRIPT ...` line, the words after it), or (None, [])."""
+    at = next((i for i, w in enumerate(words) if w.endswith(".py")), None)
+    if at is None or not re.fullmatch(r"(?:python|py)[\d.]*", re.split(r"[\\/]", words[0])[-1].casefold().removesuffix(".exe")):
+        return None, []
+    if any(w not in ("-I", "-B", "-E", "-s", "-X", "utf8") for w in words[1:at]):
+        return None, []
+    try:
+        return Path(words[at]).resolve(), words[at + 1:]
+    except (OSError, ValueError):
+        return None, []
+
+
 def own_command(words):
     """A record or a look with one of OWN_COMMANDS of this very installation, and nothing else on the line."""
-    at = next((i for i, w in enumerate(words) if re.split(r"[\\/]", w)[-1] in OWN_COMMANDS), None)
-    if at is None or not re.fullmatch(r"(?:python|py)[\d.]*", re.split(r"[\\/]", words[0])[-1].casefold().removesuffix(".exe")):
-        return False
-    if any(w not in ("-I", "-B", "-E", "-s", "-X", "utf8") for w in words[1:at]):
-        return False
-    try:
-        path = Path(words[at]).resolve()
-    except (OSError, ValueError):
-        return False
+    path, rest = own_script(words)
     return path in (HERE / "cdx_consent.py", TOOLS / "consent.py", TOOLS / "request_ledger.py", TOOLS / "pause_ctl.py") \
-        and set(words[at + 1:at + 2]) & OWN_COMMANDS[path.name] != set() and "--run" not in words  # --run runs what the table says
+        and set(rest[:1]) & OWN_COMMANDS[path.name] != set() and "--run" not in words  # --run runs what the table says
 
 
 def registered(name, cwd):
