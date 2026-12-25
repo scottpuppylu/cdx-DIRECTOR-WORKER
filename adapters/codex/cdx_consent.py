@@ -355,19 +355,24 @@ def input_mark(data):
 
 # ---- 3. the question of the hook ----
 
+def own_script(words):
+    """(the script of a plain `python SCRIPT ...` line, the words after it), or (None, [])."""
+    at = next((i for i, w in enumerate(words) if w.endswith(".py")), None)
+    if at is None or not re.fullmatch(r"(?:python|py)[\d.]*", re.split(r"[\\/]", words[0])[-1].casefold().removesuffix(".exe")):
+        return None, []
+    if any(w not in ("-I", "-B", "-E", "-s", "-X", "utf8") for w in words[1:at]):
+        return None, []
+    try:
+        return Path(words[at]).resolve(), words[at + 1:]
+    except (OSError, ValueError):
+        return None, []
+
+
 def own_command(words):
     """A record or a look with one of OWN_COMMANDS of this very installation, and nothing else on the line."""
-    at = next((i for i, w in enumerate(words) if re.split(r"[\\/]", w)[-1] in OWN_COMMANDS), None)
-    if at is None or not re.fullmatch(r"(?:python|py)[\d.]*", re.split(r"[\\/]", words[0])[-1].casefold().removesuffix(".exe")):
-        return False
-    if any(w not in ("-I", "-B", "-E", "-s", "-X", "utf8") for w in words[1:at]):
-        return False
-    try:
-        path = Path(words[at]).resolve()
-    except (OSError, ValueError):
-        return False
+    path, rest = own_script(words)
     return path in (HERE / "cdx_consent.py", TOOLS / "consent.py", TOOLS / "request_ledger.py", TOOLS / "pause_ctl.py") \
-        and set(words[at + 1:at + 2]) & OWN_COMMANDS[path.name] != set() and "--run" not in words  # --run runs what the table says
+        and set(rest[:1]) & OWN_COMMANDS[path.name] != set() and "--run" not in words  # --run runs what the table says
 
 
 def registered(name, cwd):
@@ -416,6 +421,8 @@ def refusal(call, words, cwd, note="", once=False):
                  lambda m: f"{tool} {m[1]} {where}", why)
     if why.startswith("使用者在核准之後又說了"):  # agreed before, and there is something to read
         return f"{start}：{why}\n由你執行，不用請使用者多做一步；記完再跑一次原本的動作。{note}"
+    if why.startswith("這裡寫不進去"):  # nothing can be recorded here: the steps below would only go round in a circle
+        return f"{start}：{why}。{note}"
     if why.startswith("沒有記錄使用者同意這個動作"):  # the steps below say how, with the program of this variant
         why = why.partition("：")[0]
     return (f"{start}：{why}\n"
@@ -440,12 +447,12 @@ if __name__ == "__main__":
     os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # of another host; here the thread is named with --session
     given = sys.argv[1:]
     options = given[:given.index("--")] if "--" in given else given
-    if options[:1] and options[0] in OWN_COMMANDS["consent.py"] - {"tool"} and not {"-h", "--help"} & set(options) \
+    if options[:1] and options[0] in OWN_COMMANDS["consent.py"] and not {"-h", "--help"} & set(options) \
             and not any(o.split("=")[0] in ("--session", "--transcript") for o in options):
         at = options.index("--cwd") + 1 if "--cwd" in options else len(options)
         thread, missing = this_thread(options[at] if at < len(options) else os.getcwd())
-        if not thread:
+        if not thread and options[0] != "tool":  # what a tool does holds for the project: known without a conversation too
             sys.exit(print(f"CONSENT: REFUSED {missing}") or 1)
-        given = [options[0], "--session", thread, *given[1:]]
+        given = [options[0], *(["--session", thread] if thread else []), *given[1:]]
     guard().GIT_WAIT = max(guard().GIT_WAIT, 60)  # as in the base consent.py: nobody waits for a hook here
     sys.exit(book().main(given))
