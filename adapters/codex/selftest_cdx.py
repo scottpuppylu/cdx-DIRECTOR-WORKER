@@ -2177,6 +2177,22 @@ class AdapterTest(unittest.TestCase):
             self.assertNotIn("GRANTED", refused.stdout)
             self.assertDenied(self.act("Bash", {"command": "git push origin main"}, first, session=a))
 
+    def test_ki_524_director_work_json_says_whether_hooks_are_on(self):
+        def said():
+            config = json.loads((self.director / "director_work.json").read_bytes())
+            setup = json.loads((self.director / "adapters/codex/SETUP.json").read_bytes())
+            return config["hooks"], setup["hooks"]
+
+        self.install("beginner")  # hooks by default; the example the config starts from says false
+        self.assertEqual(said(), (True, True))
+        self.install("beginner", "off")
+        self.assertEqual(said(), (False, False))
+        self.install("beginner", "on")
+        self.assertEqual(said(), (True, True))
+        broken = self.mutant("cdx_setup", [('config["hooks"] = enabled', "pass")])
+        broken.install(self.repo, self.director, "beginner", True, hooks=False)
+        self.assertEqual(said(), (True, False), "without that line the file keeps the old value, so the checks above see it")
+
     def test_ki_506_cdx_shown_files_are_not_shown_again(self):
         """6.0.1 (KI-506): a push to main ran the adapter's self-test again on the very files the candidate round had shown, and a tag once more.
         The program in the workflow is run with made-up rounds: only a green round of all machines with the same files counts."""
@@ -3700,6 +3716,7 @@ def part_of(names, part, jobs):
 
 
 def main(registered=(
+        "test_ki_524_director_work_json_says_whether_hooks_are_on",
         "test_ki_021_unlisted_after_lock_policy",
         "test_ki_021_exec_js_as_shell",
         "test_ki_021_block_rules_have_purpose_and_counterexamples",

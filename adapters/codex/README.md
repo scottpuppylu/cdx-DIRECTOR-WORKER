@@ -60,7 +60,7 @@ python -I -B -X utf8 adapters/codex/cdxdw.py --repo PROJECT onboard --execute
 
 各例使用 `python -I -B -X utf8` 執行。安裝後除安裝與規則包發版檢查，其餘動作可由 `DIRECTOR/adapters/codex/cdxdw.py` 執行。交接前如有兩套工作目錄，請核對 Git 共用目錄及當前 SHA。跨獨立 clone 依基板的 `handoff.py verify` 搬移證據與 refs，再開同名工單續作。
 
-R6 核准前可讀與研究，可經明確路徑在 `DIRECTOR/` 寫需求與進度；DW 的訊息自己叫代理跑的檢查和紀錄（`cdx_checks.py` 的 `TOLD_TO_RUN`，例如 `stop_gate.py wake --write`、`have_it.py`，6.0.0 KI-449）也照跑，只限這次安裝的程式、這個專案自己的設定檔和列出的選項。核准前，Hook 會對收到的產品寫入、開工作樹與派工呼叫查規格。核准後，命令攔截依指定規則，受保護路徑的檢查仍有效。其他 Git 操作由 `AGENTS.md` 把關。放行與拒絕結果用合成事件驗過。使用 Hook 路線時，`onboard` 和 `doctor --live` 會核對信任狀態。Hook 無法啟動或逾時時，Codex 0.173.0 起、新裝的 Hook 會停下那個動作（`onFailure`，6.0.0 KI-479）；更早的 Codex，和以前信任過的 Hook，照樣放行：加上這個字 Codex 會先停用它，要使用者重新信任，所以升級不自動加。`install` 和 `doctor` 印 `CDX_HOOK_FAILURE` 說是哪一種。受管派工、工作樹及發版檢查的工具本身取得失敗或缺失的結果時一律拒絕。
+R6 核准前可讀與研究，可經明確路徑在 `DIRECTOR/` 寫需求與進度；DW 的訊息自己叫代理跑的檢查和紀錄（`cdx_checks.py` 的 `TOLD_TO_RUN`，例如 `stop_gate.py wake --write`、`have_it.py`，6.0.0 KI-449）也照跑，只限這次安裝的程式、這個專案自己的設定檔和列出的選項。核准前，Hook 會對收到的產品寫入、開工作樹與派工呼叫查規格。核准後，命令攔截依指定規則，受保護路徑的檢查仍有效。其他 Git 操作由 `AGENTS.md` 把關。放行與拒絕結果用合成事件驗過；推送和刪檔另在真的 Codex 0.180.0 裡試過（2026-12-27，範圍見 `CHANGELOG.md` 的 6.0.1 段）。使用 Hook 路線時，`onboard` 和 `doctor --live` 會核對信任狀態。Hook 無法啟動或逾時時，Codex 0.173.0 起、新裝的 Hook 會停下那個動作（`onFailure`，6.0.0 KI-479）；更早的 Codex，和以前信任過的 Hook，照樣放行：加上這個字 Codex 會先停用它，要使用者重新信任，所以升級不自動加。`install` 和 `doctor` 印 `CDX_HOOK_FAILURE` 說是哪一種。受管派工、工作樹及發版檢查的工具本身取得失敗或缺失的結果時一律拒絕。
 
 Hook 的 `timeout` 是 40 秒，大於內部逾時的最壞加總（`PreToolUse` 29 秒：補丁各路徑的守門合計最多 10 秒，動作之後的提醒最多 4 秒；`Stop` 18 秒），所以宿主不會在檢查做完前因逾時放行。單位是秒（官方文件）；Codex 到時間會讓動作照跑，所以啟動檔在 34 秒先回答：讀檔和存進度照常，其他停下並說「電腦忙，再跑一次」。守門本身更早回答：4 秒沒查完就說 `HOOK_BUSY`（同樣讀檔和存進度照常），因為每一步只給它 5 秒（6.0.0，KI-475）。做不到（KI-432）：基板建議的守門 90 秒、其他 60 秒沒有照用，因為秒數是使用者信任過的 Hook 定義的一部分，一改 Codex 就停用 Hook，要使用者重新信任。升級和 5.1.0 一樣寫 40 秒，使用者自己的 Hook 不動。讀取類工具（`Read`、`Glob`、`Grep`、`WebSearch`、`WebFetch`、`web_search`、`view_image`、`update_plan`、`request_user_input`）照跑基板 `hook_guard`，不查用量線和規格關卡。`exec`／`js` 的 JavaScript 會呼叫內層工具：每個寫死的命令當殼層命令查，內含的補丁照路徑查，只讀的照跑，其他等核准。殼層命令是清單（例如 `["bash","-lc","..."]`）時看真正跑的那段。MCP 工具（`mcp__...`）看名稱的動詞：list、read、search 之類照跑；write、update 之類核准前等規格；send、push、delete、buy 之類收不回來，照下一段要有使用者的話可以對。6.0.0 起基板先問「這個工具會做什麼」，由總監登記一次（`cdx_consent.py tool <工具> 查詢|可還原|花錢|送出|刪除`）：登記過就照登記的，不再看名字；花錢、送出、刪除每次都要有使用者的同意，可還原的等規格核准。開代理或送話給代理的工具（`spawn_agent`、`send_input` 等）核准前等規格。Hook 不認得的工具名照跑，記進 `DIRECTOR/.dw_state/codex-unlisted.jsonl`（`ALLOW_UNLISTED`）給總監查，不擋。
 
@@ -80,7 +80,7 @@ Hook 的 `timeout` 是 40 秒，大於內部逾時的最壞加總（`PreToolUse`
 
 `git stash`、`git tag`、`git config`、`git clean` 改照基板 `hook_guard` 的判斷（`git_change`）：基板判定不改動倉庫的寫法放行，例如 `git stash list`、`git tag -l`、`git config --get user.name`、`git clean -n`。寫入的寫法（`git stash push`／`pop`／`drop`、`git tag v1`、`git config KEY VALUE`、`git clean -f`）照樣擋下。`git push --dry-run` 也照樣擋下，因為它還是會用使用者的憑證連到遠端。這些寫入的寫法也照上一段，要有使用者的話可以對。
 
-**提醒怎麼送到** 下表是基板 6.0.0 的全部提醒。「模擬」表示只用做出來的回合紀錄和 Hook 輸入驗過，沒有在真的 Codex 對話裡看過；真平台測試前，每一列都是這個狀態。
+**提醒怎麼送到** 下表是基板 6.0.0 的全部提醒。「模擬」表示只用做出來的回合紀錄和 Hook 輸入驗過，沒有在真的 Codex 對話裡看過；2026-12-27 用 Codex 0.180.0、模型 gpt-6.1-terra 重測，在對話紀錄裡看到模型收到三種：`HINT H-185`（這個動作已核准、不必重問）、使用者後來又說的話、別的對話裡還能用的同意（`OTHER_YES`，不在下表）。其餘還沒看過。
 
 | 提醒 | 基板在哪裡給 | 這裡怎麼送到模型 | 狀態 |
 |---|---|---|---|
@@ -91,7 +91,7 @@ Hook 的 `timeout` 是 40 秒，大於內部逾時的最壞加總（`PreToolUse`
 | H-425 子代理做太久 | 動作前 | 子代理自己收到一次；總監從提醒信箱收到 | 模擬 |
 | H-176 複查到期、H-177 被切斷的工作、H-180P 只改檔沒派工、H-386 背景程式還開著、H-405 派工沒檢查、PO 引用沒來源 | 停下時 | 放進提醒信箱，下一個動作或下一則訊息送到 | 模擬 |
 | H-343 像以前講過的更正、上一則回覆語言不對 | 使用者送出訊息 | `UserPromptSubmit` 的 `additionalContext` | 模擬 |
-| 提醒信箱（到期的事、使用者又說的話、自動續接失敗） | 動作前、開新對話 | `additionalContext`，寫出去之後才記給過 | 模擬 |
+| 提醒信箱（到期的事、使用者又說的話、自動續接失敗） | 動作前、開新對話 | `additionalContext`，寫出去之後才記給過 | 使用者又說的話：真的 Codex 看過；其餘模擬 |
 | 壓縮太頻繁（KI-360）、換手對不起來（KI-394）、錯過的喚醒 | 開新對話 | `SessionStart` 的 `additionalContext` | 模擬 |
 | 遮掉工具輸出裡的密碼 | 動作後 | 做不到：Hook 改不了已經給模型的輸出；寫進紀錄的那份會遮 | 做不到 |
 

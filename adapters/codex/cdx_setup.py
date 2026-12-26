@@ -385,6 +385,7 @@ def install(repo, director, mode, execute, hooks=None, *, configure_host=True, c
         config = defaults.copy()
         config.pop("strength", None)
     config["mode"] = effective_mode
+    config["hooks"] = enabled  # KI-524: the example says false; the file says what this install really did
     config.setdefault("language", defaults["language"])
     language = language_settings(config)
     runtime = config.setdefault("runtime", {})

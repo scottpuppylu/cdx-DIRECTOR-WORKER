@@ -508,6 +508,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "the workflow's own program, run with made-up rounds, takes only a green round of all machines with the same files and else runs everything; what is not in the files is still checked; the link stays"
+    },
+    {
+      "name": "test_ki_524_director_work_json_says_whether_hooks_are_on",
+      "ki": "KI-524",
+      "added": "6.0.1",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "install with hooks on and off: director_work.json \"hooks\" equals what SETUP.json records; without that line it keeps the old value"
     }
   ]
 }
