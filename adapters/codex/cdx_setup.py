@@ -1,9 +1,13 @@
 """Install the project-local Codex adapter and find its active hooks."""
 
+import functools
 import json
 import os
 from pathlib import Path
+import re
 import shlex
+import shutil
+import subprocess
 import sys
 from time import strftime
 
@@ -26,6 +30,10 @@ INSTALLED_SKILL = ".agents/" + SKILL
 # selftest_cdx locks this. Codex reads it as seconds. It is part of the definition the user trusted: another number would switch
 # the hooks off until he trusts them again, so the 60 / 90 s of the base (KI-432) are not taken over; cdx_hook.LIMIT answers first.
 HOOK_TIMEOUT = 40
+# 6.0.0 (KI-479): from this version on Codex stops a call whose guard did not start, died or was cut off, when the hook says
+# onFailure: block (openai/codex#62831); an older one ignores the word. The word is part of what the user trusted, as the timeout is: written
+# into a hook he trusted before, or trusted by an older Codex that did not see it, it would switch the guard off. So only a new hook gets it.
+FAILURE_SINCE = (0, 173, 0)
 ADAPTER_FILES = (SKILL, "artifacts.py", "cdx_usage.py", "runtime.py", "cdxdw.py", "cdx_setup.py", "cdx_rpc.py", "cdx_review.py",
                  "desktop.py", "cdx_lifecycle.py", "cdx_approval.py", "cdx_consent.py", "cdx_talk.py", "cdx_after.py", "cdx_checks.py",
                  "BASE_SYNC.json", "VARIANT.json", "cdx_hook.py")  # cdx_hook.py starts all the others: written last
@@ -57,12 +65,56 @@ def doctor_command(work, director):
                           "--repo", str(work), "doctor", "--live"))
 
 
-def hook_handler(director, event):
+@functools.lru_cache(maxsize=None)
+def codex_version(program=None):
+    """(major, minor, patch) of the Codex that is here, or None: none found, or it does not say."""
+    program = program or shutil.which("codex")
+    try:
+        said = run(program, "--version", timeout=20).stdout if program else ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    hit = re.search(r"\b(\d+)\.(\d+)\.(\d+)(-[\w.]+)?", said or "")
+    if not hit:
+        return None
+    number = tuple(map(int, hit.group(1, 2, 3)))
+    return None if hit[4] and number == FAILURE_SINCE else number  # an alpha of that very version may not know the word yet
+
+
+def old_handler(work, director, event="PreToolUse"):
+    """The hook of this package that stands in this folder's hooks.json, or None."""
+    tail = hook_commands(director)
+    try:
+        groups = json.loads((work / ".codex" / "hooks.json").read_text(encoding="utf-8-sig"))["hooks"][event]
+        return next((item for group in groups for item in group["hooks"]
+                     if managed_hook(item, event, (" " + windows_quote(tail), " " + shlex.join(tail)))), None)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def failure_policy(work, director, codex=None):
+    """(does a guard that does not start stop the call here, why). A hook that is there stays as it is; a new worktree does as the main folder."""
+    old = old_handler(work, director) or old_handler(director.parent, director)
+    if old:
+        return (True, "寫在這個專案的 Hook 裡") if old.get("onFailure") == "block" else (
+            False, "這份 Hook 是以前信任過的，沒有寫；加上去 Codex 會先停用它，要使用者重新信任，所以不自動加")
+    version = codex_version(codex)
+    if version is None:
+        return False, "查不到 Codex 的版本"
+    return version >= FAILURE_SINCE, f"Codex {'.'.join(map(str, version))}，{'.'.join(map(str, FAILURE_SINCE))} 起才有這個設定"
+
+
+def failure_line(work, director, codex=None):
+    stops, why = failure_policy(work, director, codex)
+    return f"CDX_HOOK_FAILURE: {'STOPS 守門起不來時，Codex 會停下那個動作' if stops else 'GOES_ON 守門起不來時，Codex 會照樣執行'}（{why}）"
+
+
+def hook_handler(director, event, stops=False):
     argv = (sys.executable, *hook_commands(director))
     if os.name == "nt" and any(any(c in arg for c in "\r\n`") for arg in argv):
         raise Refused("Hook 路徑含控制字元")
     return {"type": "command", "command": shell_command(argv), "commandWindows": "& " + windows_quote(argv),
-            "statusMessage": f"cdxdw {event}", "timeout": HOOK_TIMEOUT}
+            "statusMessage": f"cdxdw {event}", "timeout": HOOK_TIMEOUT,
+            **({"onFailure": "block"} if stops and event == "PreToolUse" else {})}
 
 
 def managed_hook(item, event, suffixes):
@@ -71,7 +123,7 @@ def managed_hook(item, event, suffixes):
                     for key in ("command", "commandWindows")))
 
 
-def settings(work, director, enabled=True):
+def settings(work, director, enabled=True, codex=None):
     path = work / ".codex" / "hooks.json"
     if not enabled and (not path.is_file() or path != path.resolve()
                         or git(work, "ls-files", "--", ".codex/hooks.json")):
@@ -109,7 +161,7 @@ def settings(work, director, enabled=True):
             elif handlers:
                 retained.append(dict(group, hooks=handlers))
         if enabled:
-            group = {"hooks": [hook_handler(director, event)]}
+            group = {"hooks": [hook_handler(director, event, event == "PreToolUse" and failure_policy(work, director, codex)[0])]}
             if matcher is not None:
                 group["matcher"] = matcher
             retained.append(group)
@@ -172,10 +224,10 @@ def setup_ready(work, director):
     return enabled
 
 
-def configure_worktree(work, director, enabled=None):
+def configure_worktree(work, director, enabled=None, codex=None):
     if enabled is None:
         enabled = hooks_enabled(director)
-    settings(work, director, enabled)
+    settings(work, director, enabled, codex)
     common = base_common()
     if enabled or work != director.parent:
         skill, payload = skill_plan(work)
@@ -189,7 +241,7 @@ def configure_worktree(work, director, enabled=None):
         require(tool_git_ignore(work, INSTALLED_SKILL), "續接技能必須是本機檔案")
         if read_existing(skill) != payload:
             common.write_bytes_atomic(skill, payload)
-    plan = settings(work, director, enabled)
+    plan = settings(work, director, enabled, codex)
     if plan:
         path, data = plan
         if not path.is_file() or json.loads(path.read_text(encoding="utf-8-sig")) != data:
@@ -316,7 +368,7 @@ def rollback(repo, director, version, rules, execute):
     print(f"CDX_ROLLBACK: DONE version={version}（檔案、掛鉤和檢查都是那一版的；要再升級就重跑新版的 install --execute）")
 
 
-def install(repo, director, mode, execute, hooks=None, *, configure_host=True):
+def install(repo, director, mode, execute, hooks=None, *, configure_host=True, codex=None):
     director = path_at(repo, "DIRECTOR")
     if git(repo, "ls-files", "--", "DIRECTOR"):
         raise Refused("DIRECTOR 已被 Git 追蹤，請先處理這份紀錄的保存方式")
@@ -325,7 +377,7 @@ def install(repo, director, mode, execute, hooks=None, *, configure_host=True):
     effective_mode = mode or previous_mode
     enabled = hooks_enabled(director) if hooks is None else hooks
     if configure_host:
-        settings(repo, director, enabled)
+        settings(repo, director, enabled, codex)
         if enabled:
             skill_plan(repo)
     defaults = json.loads((ROOT / "director_work.example.json").read_text(encoding="utf-8-sig"))
@@ -414,14 +466,16 @@ def install(repo, director, mode, execute, hooks=None, *, configure_host=True):
     if not os.path.lexists(own):
         ensure_gitignore(director, ["*"])
     common.write_bytes_atomic(agents, rules)
+    policy = failure_line(repo, director, codex) if enabled else ""
     if configure_host:
-        configure_worktree(repo, director, enabled)
+        configure_worktree(repo, director, enabled, codex)
     common.write_json_atomic(path_at(director, PROFILE), {"hooks": enabled})
     # 6.0.0 (KI-347, KI-374): the table of the user's requests, and where this project keeps its switches. The base installer
     # does it for a project it can recognise; at a first install here the config is written only after it ran.
     for line in base_module("install").request_lines(director / "tools", make=True):
         print(line, flush=True)
     if enabled:
+        print(policy, flush=True)
         print("CDX_INSTALL: APPLIED hooks=on (由 Codex 查核 Hook 信任)", flush=True)
     else:
         print("CDX_INSTALL: APPLIED hooks=off (可直接繼續，派工由規格關卡驗證)")
