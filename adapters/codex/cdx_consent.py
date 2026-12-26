@@ -27,8 +27,10 @@ Subagent rollouts hold no UserMessage. The transcript format is not a stable int
 """
 
 from functools import lru_cache
+from contextlib import redirect_stdout
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -443,6 +445,83 @@ def end(grant, cwd):
                 module.save(each)
 
 
+# ---- KI-497: one conversation, one name ----
+# A record is filed under the name given with --session. The hook input has the uuid, the base prints the name of the file
+# (rollout-<time>-<uuid>): under both, one conversation had two records, and neither saw the other.
+
+LONG_NAME = re.compile(rf"(--(?:session|from|for) )rollout-[\w-]*?-({THREAD.pattern})(?![\w-])")
+
+
+def thread_of(name):
+    """The uuid the hook input has, for the file name of a conversation that exists; anything else is returned as it is."""
+    found = ROLLOUT.fullmatch(name) if isinstance(name, str) else None
+    return found[1] if found and thread_file(name) else name
+
+
+# heard.py names the yeses of "other conversations" by the record's name, so one of this conversation under its long name
+# comes out as `read --session X --from X`: not another conversation's. The hooks run heard.py in two places, so it is
+# taken out of what they say, and the heading with it when nothing else is left.
+OWN_YES = re.compile(rf"\n  [^\n]*\n    收回：[^\n]* read --session ({THREAD.pattern}) --from \1 [^\n]*")
+NO_YES = re.compile(r"OTHER_YES [^\n]*：\n他這句如果是要收回[^\n]*\n?")
+
+
+def short_names(text):
+    """A line printed for the agent, with the uuid where the base wrote the file name."""
+    return NO_YES.sub("", OWN_YES.sub("", LONG_NAME.sub(r"\1\2", text)))
+
+
+def runs(given):
+    """The command lines the base is to run for GIVEN: names brought to the uuid, one line for each record the
+    conversation already has (an earlier run filed some under the long name: they stay readable and can be ended)."""
+    cut = given.index("--") if "--" in given else len(given)
+    options, words = [], given[cut:]
+    for one in given[:cut]:
+        flag, equals, value = one.partition("=")
+        options += [flag, value] if equals and flag in ("--session", "--transcript", "--from", "--for") else [one]
+    command = options[0] if options else ""
+
+    def at(flag):
+        return options.index(flag) + 1 if flag in options[:-1] else None
+    path = Path(options[at("--transcript")]) if at("--transcript") else None
+    if path and thread_of(path.stem) != path.stem and thread_file(path.stem).resolve() == path.resolve() \
+            and (not at("--session") or thread_of(options[at("--session")]) == thread_of(path.stem)):
+        del options[at("--transcript") - 1:at("--transcript") + 1]  # the base takes a file only under its own name
+        if not at("--session"):
+            options += ["--session", thread_of(path.stem)]
+    for i, flag in enumerate(options[:-1]):
+        if flag in ("--session", "--from"):
+            options[i + 1] = thread_of(options[i + 1])
+        elif flag == "--for" and thread_file(options[i + 1]):
+            options[i + 1] = thread_file(options[i + 1]).stem  # what the base compares a second conversation by
+    session = options[at("--session")] if at("--session") else None
+    if session and at("--from") and options[at("--from")] == session:
+        del options[at("--from") - 1:at("--from") + 1]  # his own words here, not those of another conversation
+    if not session or command in ("judged", "small", "tool") or not THREAD.fullmatch(session):
+        return [options + words]
+    cwd = options[at("--cwd")] if at("--cwd") else os.getcwd()
+    module = book()
+    stored = sorted((b["session"] for b in module.books(module.places(cwd)) if thread_of(b["session"]) == session),
+                    key=lambda name: name != session)
+    lines = []
+    for name in stored[:1] if command in ("grant", "messages") else stored:
+        options[at("--session")] = name
+        lines.append(options + words)
+    return lines or [options + words]
+
+
+def run(given):
+    codes = []
+    for line in runs(given):
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")  # main() reconfigures stdout
+        with redirect_stdout(out):
+            codes.append(book().main(line))
+        out.flush()
+        sys.stdout.write(short_names(out.buffer.getvalue().decode("utf-8")))
+        if codes[-1] == 0 and line[0] == "ready":
+            break
+    return 0 if 0 in codes else codes[0]
+
+
 if __name__ == "__main__":
     os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # of another host; here the thread is named with --session
     given = sys.argv[1:]
@@ -455,4 +534,5 @@ if __name__ == "__main__":
             sys.exit(print(f"CONSENT: REFUSED {missing}") or 1)
         given = [options[0], *(["--session", thread] if thread else []), *given[1:]]
     guard().GIT_WAIT = max(guard().GIT_WAIT, 60)  # as in the base consent.py: nobody waits for a hook here
-    sys.exit(book().main(given))
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.exit(run(given))

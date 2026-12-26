@@ -926,7 +926,7 @@ def name_thread(value, thread):
     """value with --session THREAD on every consent command in it: the hook knows which conversation it is, the command
     does not, and with several open in one folder a line without it is refused and the agent went through the others."""
     if isinstance(value, str):
-        return PRINTED_COMMAND.sub(lambda m: f"{m[1]} --session {thread}", value)
+        return PRINTED_COMMAND.sub(lambda m: f"{m[1]} --session {thread}", cdx_consent.short_names(value))
     if isinstance(value, dict):
         return {key: name_thread(item, thread) for key, item in value.items()}
     return [name_thread(item, thread) for item in value] if isinstance(value, list) else value

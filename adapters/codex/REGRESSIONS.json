@@ -468,6 +468,22 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "the language reminder of a stop reaches the model once, not also under lang:<conversation>"
+    },
+    {
+      "name": "test_ki_497_one_conversation_has_one_name_whatever_the_command_was_given",
+      "ki": "KI-497",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a yes recorded under the rollout file name or the uuid is one record: found, listed as this conversation's own, and ended from another one; a record already under the long name too"
+    },
+    {
+      "name": "test_ki_496_a_yes_taken_back_in_another_conversation_is_ended_by_the_line_the_hook_prints",
+      "ki": "KI-496",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "through cdx_hook.py: he takes a yes back in another conversation, the prompt hook names it with the line that ends it, and the push is then stopped"
     }
   ]
 }

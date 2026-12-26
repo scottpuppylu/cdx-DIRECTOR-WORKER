@@ -2010,6 +2010,74 @@ class AdapterTest(unittest.TestCase):
         self.assertIn("使用者直接下令的事和小修自己做", said)
         self.assertLessEqual(len(block.replace(b"\r\n", b"\n")), 744, "the resident rules grew")
 
+    def test_ki_497_one_conversation_has_one_name_whatever_the_command_was_given(self):
+        a, b, old = (f"01a2b13{n}-e475-7b33-8795-3d1f415bf207" for n in "456")
+        yes = "可以，把目前的 main 推到 origin"
+        said = lambda ident, text: ("event_msg", {"type": "item_completed", "item": {  # noqa: E731
+            "type": "UserMessage", "id": ident, "client_id": "c", "content": [{"type": "text", "text": text}]}})
+        git(self.repo, "remote", "add", "origin", "https://example.invalid/x.git")
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex-home")}):
+            self.install()
+            self.approve()
+            files = {a: self.rollout(a, said("message-a", yes)), b: self.rollout(b, said("message-b", "算了")),
+                     old: self.rollout(old, said("message-o", yes))}
+            long = {name: path.stem for name, path in files.items()}
+
+            def command(*args, script="adapters/codex/cdx_consent.py", words=()):
+                done = run(sys.executable, "-I", "-B", "-X", "utf8", self.director / script, args[0], "--cwd", self.repo,
+                           *args[1:], *(["--", *words] if words else []))
+                return done.stdout + done.stderr
+
+            def push(name):
+                return self.act("Bash", {"command": "git push origin main"}, files[name], session=name)
+
+            def prompt(name):
+                return json.dumps(self.say("你做到哪了", files[name], session=name), ensure_ascii=False)
+            line = ("git", "push", "origin", "main")
+            for given, asked in ((long[a], a), (a, long[a])):
+                grant = command("grant", "--session", given, "--message", "message-a", words=line)
+                self.assertIn("GRANTED", grant)
+                status = command("status", "--session", asked)
+                self.assertIn("git push origin main", status.split("別的對話")[0])
+                self.assertNotIn("permissionDecision", push(a).get("hookSpecificOutput", {}))
+                self.assertNotIn("OTHER_YES", prompt(a))
+                self.assertNotIn("rollout-", status)
+                ident = re.search(r"GRANTED (G-\d+)", grant)[1]
+                ended = command("read", "--session", asked, "--from", long[b], "--grant", ident, "--verdict", "不同意")
+                self.assertIn("結束的核准", ended)
+                self.assertDenied(push(a))
+            # a record an earlier run filed under the long name (the base program keeps the name it is given)
+            made = command("grant", "--session", long[old], "--message", "message-o", words=line, script="tools/consent.py")
+            self.assertIn("GRANTED", made)
+            self.assertNotIn("OTHER_YES", prompt(old))
+            self.assertIn("git push origin main", command("status", "--session", old).split("別的對話")[0])
+            self.assertIn("OTHER_YES", prompt(b))  # it is still found from elsewhere
+            self.assertIn("結束的核准", command("read", "--session", old, "--from", b, "--grant", "G-1", "--verdict", "不同意"))
+            self.assertDenied(push(old))
+            self.assertIn("REFUSED", command("status", "--session", "rollout-x-01a2b139-e475-7b33-8795-3d1f415bf207"))
+
+    def test_ki_496_a_yes_taken_back_in_another_conversation_is_ended_by_the_line_the_hook_prints(self):
+        a, b = "01a2b137-e475-7b33-8795-3d1f415bf207", "01a2b138-e475-7b33-8795-3d1f415bf207"
+        said = lambda ident, text: ("event_msg", {"type": "item_completed", "item": {  # noqa: E731
+            "type": "UserMessage", "id": ident, "client_id": "c", "content": [{"type": "text", "text": text}]}})
+        git(self.repo, "remote", "add", "origin", "https://example.invalid/x.git")
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex-home")}):
+            self.install()
+            self.approve()
+            first = self.rollout(a, said("message-a", "可以，把目前的 main 推到 origin"))
+            second = self.rollout(b, said("message-b", "剛剛同意的那件事收回"))
+            done = run(sys.executable, "-I", "-B", "-X", "utf8", self.director / "adapters" / "codex" / "cdx_consent.py", "grant",
+                       "--cwd", self.repo, "--session", a, "--message", "message-a", "--", "git", "push", "origin", "main")
+            self.assertIn("GRANTED G-1", done.stdout, done.stdout + done.stderr)
+            reply = self.say("剛剛同意的那件事收回", second, session=b)
+            told = reply.get("hookSpecificOutput", {}).get("additionalContext", "")
+            self.assertIn("G-1 git push origin main", told, reply)
+            line = next(x.split("收回：", 1)[1] for x in told.splitlines() if "收回：python" in x)
+            self.assertIn(f"--session {a} --from {b} --grant G-1", line)
+            ran = run(sys.executable, *shlex.split(line)[1:])
+            self.assertIn("結束的核准：G-1", ran.stdout, ran.stdout + ran.stderr)
+            self.assertDenied(self.act("Bash", {"command": "git push origin main"}, first, session=a))
+
     def test_ki_486_the_language_reminder_of_a_stop_is_said_once(self):
         # 6.0.0: the stop keeps its reminders for the next step, and lang_check keeps its own line there too
         self.install()
@@ -3556,6 +3624,8 @@ def main(registered=(
         "test_ki_405_a_dispatch_looks_for_the_same_work_first",
         "test_ki_486_the_language_reminder_of_a_stop_is_said_once",
         "test_ki_475_the_guard_answers_before_codex_stops_waiting",
+        "test_ki_497_one_conversation_has_one_name_whatever_the_command_was_given",
+        "test_ki_496_a_yes_taken_back_in_another_conversation_is_ended_by_the_line_the_hook_prints",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]
