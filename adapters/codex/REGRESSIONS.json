@@ -452,6 +452,22 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "id_of / calls_of of cdx_consent.py: the base finds in a rollout which command ran, whether it failed (no exit code: no pass) and what it printed, also for a command inside exec"
+    },
+    {
+      "name": "test_ki_475_the_guard_answers_before_codex_stops_waiting",
+      "ki": "KI-475",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the adapter passes --answer-by 4 (below its 5 s step limit) to safe_hook_guard; a guard with no answer: a write waits with HOOK_BUSY, a read goes on"
+    },
+    {
+      "name": "test_ki_486_the_language_reminder_of_a_stop_is_said_once",
+      "ki": "KI-486",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the language reminder of a stop reaches the model once, not also under lang:<conversation>"
     }
   ]
 }

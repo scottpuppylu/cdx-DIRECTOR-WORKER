@@ -31,6 +31,9 @@ COMMAND_LITERAL = re.compile(r"""(?<![\w$])["']?(?:cmd|command)["']?\s*:\s*"""
                              r"""(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)')""")
 STEP_TIMEOUT = 5   # one base check: hook_guard (per patch path), usage_line, stop_gate, lang_check, spec_gate
 GUARD_BUDGET = 10  # every hook_guard call of one tool call together (one per patch path)
+# 6.0.0 (KI-475): the guard answers for itself after this many seconds ([HOOK_BUSY]: reading and saving go on, the rest is run again). The
+# base waits 60, which never comes here: below STEP_TIMEOUT, with a second left for Python to start.
+GUARD_ANSWER_BY = 4
 
 
 def patch_targets(call, fallback):
@@ -143,12 +146,13 @@ def pre_tool(call, director):
     if source:  # Codex may name no rollout, or one that is archived: the base reads the user's words on record there
         call = dict(call, transcript_path=source)
     guard = "safe_hook_guard" if (TOOLS / "safe_hook_guard.py").is_file() else "hook_guard"  # the tools of 5.1.0 after a rollback
+    options = ("--answer-by", str(GUARD_ANSWER_BY)) if guard == "safe_hook_guard" else ()  # hook_guard of 5.1.0 does not know it
     deadline = monotonic() + GUARD_BUDGET
     for each in (part for view in shell_view(call) for part in guard_calls(view, director)):
         left = deadline - monotonic()
         if left <= 0:
             raise Refused("呼叫前檢查逾時，先停下這個動作")
-        blocked, note = common_check(guard, ("--hook", "pre-tool"), each, director,
+        blocked, note = common_check(guard, ("--hook", "pre-tool", *options), each, director,
                                      timeout=min(STEP_TIMEOUT, left))
         if blocked:
             return blocked, ""
@@ -382,7 +386,25 @@ def stopping(call, director):
     if reminder and not keep(call, director, "stop", "上一次停下時的提醒（使用者看得到，你當時收不到）：\n" + reminder):
         if not call.get("agent_id") and call.get("session_id"):
             UNSENT.append("cdxdw：停下時的提醒沒有存進提醒信箱")
+    elif result.get("systemMessage"):
+        said_once(call, director, result["systemMessage"])
     return blocked, reminder
+
+
+def said_once(call, director, line):
+    """6.0.0 (KI-486): lang_check keeps its line under lang:<conversation> too. When the reminder of this stop still waits with the line in
+    it, the model would hear it twice: the line of lang_check goes. A stop reminder it has had already does not bring the line again, so then
+    the one of lang_check stays."""
+    found = box_of(call, director)
+    if not found:
+        return
+    notices, state, session = found
+    try:
+        row = notices.read_box(state).get(f"stop:{session}") or {}
+        if line in (row.get("text") or "") and session not in (row.get("given") or []):
+            notices.post(state, f"lang:{session}", "", None, session)
+    except Exception as error:  # noqa: BLE001 - see waiting_notices
+        box_failed("寫不進去", error)
 
 
 def resume_state(director):
