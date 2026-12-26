@@ -516,6 +516,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "install with hooks on and off: director_work.json \"hooks\" equals what SETUP.json records; without that line it keeps the old value"
+    },
+    {
+      "name": "test_ki_536_told_runs_alone",
+      "ki": "KI-536",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "have_it.py told runs before the brief alone on its line and from DW's folder; a pipe, a redirect, another command, a variable, a bracket or a file of that name elsewhere waits; the actions let through write nothing"
     }
   ]
 }

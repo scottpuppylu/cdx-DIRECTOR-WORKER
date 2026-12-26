@@ -1822,6 +1822,40 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.without_hints(self.act("Bash", {"command": line("stop_gate.py", "wake --window 5h --reset 2099-01-01T00:00:00+08:00 --write")})), {})
         self.assertDenied(self.act("Bash", {"command": line("wake_os.py", "arm --at 2099-01-01 --open calc")}))
 
+    def test_ki_536_told_runs_alone(self):
+        # DW tells the Director to run `have_it.py told`, this hook stopped it before the brief. It only prints what the user decided: it runs,
+        # alone on its line and from DW's own folder; every way around that waits, and so does a bracket, which PowerShell runs (6.0.1 let it by)
+        self.install()
+        tools = self.director / "tools"
+        tool = f'"{(tools / "have_it.py").as_posix()}"'
+        told, find = f"python {tool} told", f"python {tool} find release"
+        (self.repo / "src").mkdir(exist_ok=True)
+        (self.repo / "src" / "have_it.py").write_text("print(1)\n", encoding="utf-8")
+        decide = lambda command: cdx_checks.check_command(command, self.event("Bash", {"command": command}), self.director, self.repo)  # noqa: E731
+        with patch.object(cdx_checks, "TOOLS", tools):
+            for command in (told, f"python -B -I -X utf8 {tool} told", f"{told} --director DIRECTOR", find, f'python {tool} find "a (b) c"', f'python {tool} lessons --about "顏色（藍）"'):
+                with self.subTest(runs=command):
+                    self.assertEqual(decide(command), {})
+            for command in (f"{told} > product.txt", f"{told} >> product.txt", f"{told} 2>&1", f"{told} | tee product.txt", f"{told} | head -5", f"{told}; git status", f"{told} && git status", f"{told} || git status",
+                            f"git status; {told}", f"{told}\ngit status", f"{told} &", f"PYTHONPATH=src {told}", f"env PYTHONPATH=src {told}", f"env -i {told}", f"$env:PYTHONPATH='src'; {told}", f"$env:PYTHONPATH='src'\n{told}",
+                            f"export PYTHONPATH=src; {told}", f"cd src; {told}", f"{told} (Remove-Item README.md)", f"{find} (Remove-Item README.md)", f"{find} @(Remove-Item README.md)", f"{find} {{Remove-Item README.md}}",
+                            f"{told} $(rm README.md)", f'{told} "$(rm README.md)"', f"{told} `rm README.md`", f'{told} "a\\" (Remove-Item README.md) "b"', f"bash -c '{told}'", f"for i in 1 2; do {told}; done",
+                            "python src/have_it.py told", "python have_it.py told", f'python "{(self.director / "have_it.py").as_posix()}" told', f"python -i {tool} told", f"python -Wignore::x.Y {tool} told",
+                            f"{told} --director src", f"{told} --repo src", f"python {tool} order DIRECTOR/orders/WO-1.md", f"python {tool} forget"):
+                with self.subTest(waits=command):
+                    self.assertNotEqual(decide(command), {})
+        self.assertEqual(self.without_hints(self.act("Bash", {"command": told})), {})
+        self.assertDenied(self.act("Bash", {"command": f"{told} | tee product.txt"}))
+        (self.director / "ANTI_REPEAT_INDEX.md").write_text("# 索引\n\n| 主題 | 結論 | 來源 |\n|---|---|---|\n| 顏色 | 使用者定：用藍色 | DD-1 |\n", encoding="utf-8")
+        state = lambda: {p.relative_to(self.repo).as_posix(): p.read_bytes() for p in self.repo.rglob("*") if p.is_file() and "__pycache__" not in p.parts}  # noqa: E731
+        before = state()
+        for action in ("told", "find 藍色", "stopped", "siblings DIRECTOR/BRIEF.md", "lessons --about 顏色", "decisions DIRECTOR/BRIEF.md"):
+            with self.subTest(writes_nothing=action):
+                p = subprocess.run([sys.executable, "-B", "-X", "utf8", str(tools / "have_it.py"), *action.split()], capture_output=True, encoding="utf-8", cwd=self.repo)
+                self.assertIn(p.returncode, (0, 2), p.stdout + p.stderr)
+                self.assertNotIn("Traceback", p.stderr)
+                self.assertEqual(state(), before)
+
     # the lines Codex itself wrote on 12-24 (codex_live run_20261224_003427) and was stopped with
     CHAINS_THAT_READ = ("Get-Content AGENTS.md; Get-Content DIRECTOR/INDEX.md; Get-Content README.md; git status --short --branch",
                         "Get-Content -LiteralPath 'DIRECTOR/tools/x.py' -Encoding utf8 | Select-Object -Skip 1828 -First 110",
@@ -3717,6 +3751,7 @@ def part_of(names, part, jobs):
 
 def main(registered=(
         "test_ki_524_director_work_json_says_whether_hooks_are_on",
+        "test_ki_536_told_runs_alone",
         "test_ki_021_unlisted_after_lock_policy",
         "test_ki_021_exec_js_as_shell",
         "test_ki_021_block_rules_have_purpose_and_counterexamples",

@@ -71,10 +71,12 @@ MCP_CONSENT = {"send": "send", "post": "send", "share": "send", "forward": "send
 # 6.0.0 KI-449: what the messages of DW themselves tell the agent to run, so no check may stop it: {tool: (its first words, its options)}.
 # They read, or keep a record in DIRECTOR; `pause_ctl.py stop` ends only processes of this project. An option not named here, or a
 # short form of one, waits for the brief as before. `name=` takes a value, `name+` the words after it. test_b20_suggested.py asks for each.
+# The one list of them: a new reading action (KI-536: `have_it.py told`; one of dw.py too) gets its word here and nowhere else, after somebody
+# read in its code that it writes nothing. A line of this table runs only alone: told_to_run and command_words see to that.
 TOLD_TO_RUN = {
     "stop_gate.py": ("check wake leftovers timers timer-add timer-done", "config= window= reset= from-usage write no-os-wake margin= id= at= what= by= message= strict"),
     "wake_os.py": ("wakes list", "config="), "pause_ctl.py": ("procs stop", "director= root= pause settle="), "_runtime.py": ("", "config= check"),
-    "have_it.py": ("find stopped siblings lessons decisions", "director= max= files+ about= foundation"), "notices.py": ("report answer", "text="),
+    "have_it.py": ("find stopped siblings lessons decisions told", "director= max= files+ about= foundation"), "notices.py": ("report answer", "text="),
     "loop_guard.py": ("scan", "audit= transcript= no-subagents session= json out="), "poll_hint.py": ("report", "log= since= days= window= times= json"),
     "worktree.py": ("status cwd same merged", ""), "audit_log.py": ("verify head cite", "log="), "handoff.py": ("export verify", "director="),
     "request_ledger.py": ("later waits mentions handover", "director= on= key= answer="), "spec_gate.py": ("check", "brief="),
@@ -702,9 +704,12 @@ def recording(call, director, command, words):
     return denial(why, "CDX_IRREVERSIBLE") if why else {}
 
 
-def told_to_run(call, director, work, words):
-    """KI-449: a line of TOLD_TO_RUN with a tool of this very installation, for this very project and nothing else on it."""
-    script, rest = cdx_consent.own_script(words)
+def told_to_run(call, director, work, command):
+    """KI-449: a line of TOLD_TO_RUN with a tool of this very installation, for this very project and nothing else on it. KI-536: nor a
+    bracket outside its strings: PowerShell runs what stands in it (`have_it.py find x (Remove-Item y)`)."""
+    if any(re.search(r"[(){};&|<>`$]", text.sub("_", command)) for text in (BASH_TEXT, PS_TEXT)):
+        return False
+    script, rest = cdx_consent.own_script(cdx_consent.words_in(command))
     folder = run_folder(call, work)
     homes = [Path(work).resolve(), Path(director).resolve().parent]
     if script is None or script.name not in TOLD_TO_RUN or script.parent not in (Path(__file__).resolve().parent, TOOLS.resolve()) or folder is None or folder.resolve() not in homes:
@@ -774,7 +779,7 @@ def check_command(command, call, director, work):
     record = recording(call, director, command, cdx_consent.words_in(command))
     if record is not None:
         return record
-    if told_to_run(call, director, work, cdx_consent.words_in(command)):
+    if told_to_run(call, director, work, command):
         return {}
     if operator_only(words):
         return operator(call, director, work, command, words)
