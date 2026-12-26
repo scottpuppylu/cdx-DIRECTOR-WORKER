@@ -58,7 +58,7 @@ After you paste it, the AI checks which tool it is running in, picks the matchin
 | The AI says "done" | You can only trust it | If it changed something and neither ran nor looked at it, a program stops it once |
 | You said what you wanted | It is forgotten as the chat grows | It is a numbered line in the brief; orders and checks point back to it |
 | Quota runs out or the chat ends | You explain everything again | The next chat reads the project's own records and goes on |
-| Something is about to be pushed, paid or deleted | It may just happen | It asks you at that moment |
+| Something is about to be pushed, paid or deleted | It may just happen | It stops at that moment, and asks you first |
 | Several AIs work at once | They edit the same file | Each order says which files it may touch |
 
 <a id="how"></a>
@@ -212,11 +212,10 @@ You talk first, until it fits on one brief. Every order then names the line it s
 </p>
 
 <details>
-<summary>The brief, the choices and the decisions page</summary>
+<summary>The brief and the choices</summary>
 
 - The brief says who it is for, what it must have, what it must never have and what it looks like when done. Work starts after you confirm it. Taking out something you wanted needs your yes.
-- When you need to see something to choose, the options and real screenshots sit on one page, each with the director's advice.
-- If you do not want a web page, say so and it asks in the chat.
+- When you need to see something to choose, the options and real screenshots are noted in `DIRECTOR/PO_PENDING.md` and it asks you in the chat, each with the director's advice. This version has no web page for that.
 
 </details>
 
