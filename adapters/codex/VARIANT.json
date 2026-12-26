@@ -1,4 +1,10 @@
 {
+  "readme_words": {
+    "其他文件照地圖的「何時讀」需要時才讀（PURPOSE.md 在談需求前；小白模式另讀 12a；在 Claude Desktop 上另讀 11）": "其他文件照地圖的「何時讀」需要時才讀（PURPOSE.md 在談需求前；小白模式另讀 12a）",
+    "我同意你先發布一頁只有我看得到的「待決頁」並置頂": "要我決定的事記在 DIRECTOR/PO_PENDING.md",
+    "選擇題和成品截圖放在同一個待決頁": "選擇題和成品截圖都記在 `DIRECTOR/PO_PENDING.md`"
+  },
+  "_why_readme_words": "6.1.0 (KI-527, base KI-255): the sentences of README.md and START.md that Codex says in its own words (no Claude private page, no docs/11: DIRECTOR/PO_PENDING.md and the chat); the base selftest reads this table",
   "default_strength": "standard",
   "rules_section": "AGENTS.md",
   "consent_reader": "adapters/codex/cdx_consent.py",

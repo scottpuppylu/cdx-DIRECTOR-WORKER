@@ -2820,8 +2820,8 @@ class AdapterTest(unittest.TestCase):
         # templates/AGENTS.md it imports).
         import re
         import cdx_setup
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        resident = re.findall(r"^\| `(docs/[^`]+)` \|.*\*\*每輪必讀\*\*", readme, re.M)
+        start = (ROOT / "START.md").read_text(encoding="utf-8")  # 6.1.0 KI-527: the map moved here from README.md
+        resident = re.findall(r"^\| `(docs/[^`]+)` \|.*\*\*每輪必讀\*\*", start, re.M)
         self.assertEqual(len(resident), 4, resident)
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp).resolve()
@@ -2833,7 +2833,7 @@ class AdapterTest(unittest.TestCase):
                 target.write_bytes(body.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
                 return str(target)
 
-            general = [crlf(name) for name in ("README.md", "BOOTSTRAP.md", *resident)]
+            general = [crlf(name) for name in ("START.md", "BOOTSTRAP.md", *resident)]
             beginner = general + [crlf("docs/12a_before_brief.md")]
             (tmp / "project").mkdir()
             _, block = cdx_setup.project_agents(tmp / "project", {"label": "繁體中文（台灣）"})

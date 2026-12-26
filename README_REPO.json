@@ -1,0 +1,32 @@
+{
+ "_about": "what the Codex pages say in their own words; everything else comes from templates/readme/ (tools/readme_build.py)",
+ "address": "https://github.com/scottpuppylu/cdx-DIRECTOR-WORKER",
+ "title": ["DIRECTOR-WORK · Codex 版",
+   "DIRECTOR-WORK · Codex"],
+ "lede": ["DIRECTOR-WORK 的 Codex 版。讓一個 AI 當總監，替你派工、檢查、交付。你只要說想做什麼，最後看成品。",
+   "DIRECTOR-WORK for Codex. One AI acts as your director: it hands out the work, checks it and delivers it. You say what you want and look at the result."],
+ "tool": [" Codex ",
+   "Codex"],
+ "real_note": ["這段用五版共用的工具錄的，AI 的對話是模擬的，不是在 Codex 裡錄下來的。",
+   " It was recorded with the tools all five versions share and a simulated chat, not inside Codex."],
+ "guide": ["這一版的安裝細節、已知限制和還沒測過的清單在[平台說明](adapters/codex/README.md)，通用的防護表在[使用說明](docs/14_user_guide.md)。",
+   "Setup details, known limits and what is still untested are in the [platform guide](adapters/codex/README.md); the general table of guards is in the [user guide](docs/14_user_guide.md) (both in Traditional Chinese)."],
+ "decisions": ["3. 我同意你先在 DIRECTOR/ 寫最少的狀態檔，要我決定的事記在 DIRECTOR/PO_PENDING.md。\n   我同意代理信任本套件自己安裝的 Hook（只限這些，寫前先備份設定），不再另外問。",
+   "3. You may write the minimum state files in DIRECTOR/; note what I must decide in DIRECTOR/PO_PENDING.md.\n   You may trust the hooks this pack installs itself (only those; back up the settings first)."],
+ "install": ["安裝由總監自己做：工具放進 `DIRECTOR/`，Hook 寫進專案的 `.codex/hooks.json`，並照你貼的那句同意只信任本套件的 Hook。看到 `CDX_ONBOARD: READY` 才算裝好；後面寫 `gate=tools` 表示 Hook 沒開成，改由總監自己跑檢查，不會自動攔。",
+   "The director does the setup: the tools go into `DIRECTOR/`, the hooks into the project's `.codex/hooks.json`, and it trusts only this pack's hooks, as the prompt you pasted allows. It counts as done when `CDX_ONBOARD: READY` is printed. With `gate=tools` behind it the hooks are not on: the director then runs the checks itself and nothing is stopped automatically."],
+ "limits": ["| 情況 | 這一版會怎樣 | 試到哪裡 |\n|---|---|---|\n| 沒有你的同意就推送、刪檔 | 停下來 | 真的 Codex 試過（2026-12-27，6.0.1 版，Windows、Codex 0.180.0；你的話由測試程式代送） |\n| 公開、付費、讀密碼檔；規格沒談好就寫程式；改完沒驗證就說做好 | 停下來 | 只用模擬的輸入測過 |\n| 其他提醒：可疑的網頁文字、一直重看同一份紀錄 | 提醒一行，照跑 | 真的 Codex 裡看過三種提醒，其餘只用模擬的輸入測過 |\n| 跳出視窗問你、遮掉已經印出來的密碼、檢查的啟動檔自己壞掉、故意繞過的寫法 | 做不到 | 平台或已知限制 |\n| Windows 以外、桌面 App 的畫面、終端機介面、子代理 | 不知道 | 6.0 起沒在真的 Codex 裡測 |\n",
+   "| When | What this version does | How far it was tried |\n|---|---|---|\n| A push, or deleting a file, without your yes | Stops | Tried in a real Codex (2026-12-27, version 6.0.1, Windows, Codex 0.180.0; a test program sent the user's messages) |\n| Publishing, paying, reading password files; coding before the brief is agreed; saying done with no check | Stops | Only tried with simulated input |\n| Other reminders: suspicious text in a page, reading the same log again | One line, goes on | Three kinds were seen in a real Codex, the others only with simulated input |\n| Opening a window to ask you, hiding a password already printed, a broken start file of the check, commands built to get around it | Cannot | Limit of the platform, or known limit |\n| Other systems than Windows, the desktop app's screens, the terminal interface, subagents | Not known | Not tried in a real Codex since 6.0 |\n"],
+ "files": ["它會在專案裡建一個 `DIRECTOR/` 資料夾，在 `AGENTS.md` 加一段（原內容不動），並加上 `.codex/hooks.json`。信任 Hook 要改你的 Codex 設定檔 `config.toml`，改之前會先備份。",
+   "It makes a `DIRECTOR/` folder in the project, adds a section to `AGENTS.md` (the rest stays as it is) and adds `.codex/hooks.json`. Trusting the hooks changes your Codex settings file `config.toml`, which is backed up first."],
+ "words": {
+  "hero": {
+   "tag": ["一張工單走完全程 · Codex 版",
+   "ONE ORDER, START TO FINISH · CODEX"]
+  },
+  "guard": {
+   "b2": ["一直重看同一份紀錄",
+   "Reading the same log again"]
+  }
+ }
+}

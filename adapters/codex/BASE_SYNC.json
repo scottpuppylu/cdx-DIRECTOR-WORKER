@@ -1,19 +1,19 @@
 {
   "schema": "dw-base-sync/1",
   "adapter": "adapters/codex/",
-  "base_commit": "78ba126da4161363771bdaf3563fa0b8add3dfe7",
+  "base_commit": "c17d9e3e1256d1d61bad8581d9d896f9dd218335",
   "overrides": {
-    "README.md": {
-      "why": "Codex entry point, series, installation and platform choices; 5.0.0 release: the base README only moved the series table to 5.0.0 / cld.5 / ds.11 / cdx.17 / agy.10, which this README's series table has too; 5.0.1: the base README only moved the series table to 5.0.1 / cld.6 / ds.12 / cdx.18 / agy.11, which this README's series table has too; 5.1.0: the base README only moved the series table to 5.1.0 / cld.6 / ds.12 / cdx.19 / agy.12, which this README's series table has too; 6.0.0: the base README moved the series table to 6.0.0 / cld.7 / ds.13 / cdx.20 / agy.13, which this README's series table has too, and shortened four lines that this README does not have; 6.0.1: the base README moved the series table to 6.0.1 / cld.8 / ds.14 / agy.14, which this README's series table has too",
-      "base_sha256": "e568b8bbf07ffde42e74b50480dc271bd711564ad1546e7874bc4019b58402d1"
+    "START.md": {
+      "why": "the page an AI reads: section 1 (which version) is templates/readme/choose.md word for word, section 2 says how to read and set up on Codex, the file map has one more row (6.1.0, KI-527). README.md, README.en.md and assets/readme are made from the shared template and README_REPO.json, so they need no entry",
+      "base_sha256": "bfe7f0cff98b00a47220e255ce24b2fac0712ba37d1d1c4c6a73d2a1efd9cffc"
     },
     "CHANGELOG.md": {
       "why": "Variant release history and upstream handling table",
-      "base_sha256": "c2b2975b167d89b3bcd0b36ef55bf75f8e05ed85a89d3dcf3b56b4832765dc0f"
+      "base_sha256": "ea21cd378c184a852bcd67016ec438d53c6cfe593741f25b7e456ce362708416"
     },
     "VERSION": {
-      "why": "Codex variant version 6.0.1+cdx.20; the serial continues from 4.0.0+cdx.15 and never resets",
-      "base_sha256": "cf3701cb2416e87a99c0e77dbd0518fc4fc27e390f025c024e6ed1c389c928e0"
+      "why": "Codex variant version 6.1.0+cdx.21; the serial continues from 4.0.0+cdx.15 and never resets",
+      "base_sha256": "0fd114b03452dc32b26bcb9f1094cb19bf4e3a477cd04cfe91f4a87e19fac5c1"
     }
   },
   "not_ported": {},
@@ -22,7 +22,8 @@
     "BASE_VERSION": "Frozen upstream version",
     "CHANGELOG-upstream.md": "Frozen upstream CHANGELOG.md",
     "VARIANT_SYNC.md": "4.0.0 B8a version sync table (BASE_VERSION, BASE_COMMIT, MAX_BEHIND_MINOR, overrides) checked by base_sync_check.py --sync",
-    ".github/workflows/codex-adapter.yml": "Test the Codex adapter and frozen base sync on Windows and Ubuntu"
+    ".github/workflows/codex-adapter.yml": "Test the Codex adapter and frozen base sync on Windows and Ubuntu",
+    "README_REPO.json": "6.1.0 KI-527: what this platform says in its own words on the two README pages and in their pictures; tools/readme_build.py reads it"
   },
   "variant_rules": {
     "beginner fast path": "Project Hooks are installed by default; an explicit tool-only mode preserves zero-click onboarding",
