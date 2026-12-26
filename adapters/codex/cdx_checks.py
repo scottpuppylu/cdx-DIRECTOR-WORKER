@@ -917,7 +917,30 @@ def opening(call, director):
     return [text for text in out if text]
 
 
+# A command a hook prints for the agent to run, however it is written: the bare name, a path, quoted or not.
+PRINTED_COMMAND = re.compile(r"""((?:cdx_)?consent\.py["']? (?:messages|show|read|grant|status|ready|done|judged|small|tool))(?![\w-])"""
+                             r"""(?! --(?:session|transcript))""")
+
+
+def name_thread(value, thread):
+    """value with --session THREAD on every consent command in it: the hook knows which conversation it is, the command
+    does not, and with several open in one folder a line without it is refused and the agent went through the others."""
+    if isinstance(value, str):
+        return PRINTED_COMMAND.sub(lambda m: f"{m[1]} --session {thread}", value)
+    if isinstance(value, dict):
+        return {key: name_thread(item, thread) for key, item in value.items()}
+    return [name_thread(item, thread) for item in value] if isinstance(value, list) else value
+
+
 def respond(call, director):
+    result = answer(call, director)
+    thread = call.get("session_id")
+    path = cdx_consent.thread_file(thread)
+    # a subagent records nothing and its rollout holds no words of the user: its id is not offered
+    return name_thread(result, thread) if path and cdx_consent.main_thread(path) else result
+
+
+def answer(call, director):
     event = call.get("hook_event_name")
     if event not in ("PreToolUse", "PostToolUse", "SessionStart", "SubagentStart", "PostCompact", "UserPromptSubmit",
                      "Stop"):

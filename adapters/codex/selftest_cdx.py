@@ -1982,6 +1982,34 @@ class AdapterTest(unittest.TestCase):
         self.call_hook(stop)
         self.assertEqual(self.context(self.say("再來", rollout, session="sess-lang")).count("上一則回覆"), 1)
 
+    def test_the_commands_of_a_stop_name_the_conversation_they_were_printed_in(self):
+        self.install()
+        self.approve()
+        mine, other = "01a2b134-e475-7b33-8795-3d1f415bf207", "01a2b132-1c95-7753-8ec1-47dd7c59acb9"
+        said = ("event_msg", {"type": "user_message", "message": "看一下", "client_id": "c1"})
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex")}):
+            day = self.root / "codex" / "sessions" / "2026" / "12" / "26"
+            day.mkdir(parents=True)
+            for thread in (other, mine):  # two conversations of this folder in use, as in the live run
+                (day / f"rollout-2026-12-26T15-16-03-{thread}.jsonl").write_text("".join(
+                    json.dumps({"timestamp": datetime.datetime.now().astimezone().isoformat(), "type": kind, "payload": payload}) + "\n"
+                    for kind, payload in (("session_meta", {"id": thread, "source": "vscode", "thread_source": "user",
+                                                            "cwd": str(self.repo)}), said)), encoding="utf-8")
+            call = dict(self.event("Bash", {"command": "git push origin main"}), session_id=mine,
+                        transcript_path=str(day / f"rollout-2026-12-26T15-16-03-{mine}.jsonl"))
+            reason = self.reason(cdx_checks.respond(call, self.director))
+        printed = re.findall(r"""consent\.py["']? (?:messages|grant)(?: --session \S+)?""", reason)
+        self.assertTrue(printed, reason)
+        self.assertEqual([line for line in printed if not line.endswith(f"--session {mine}")], [], reason)
+
+    def test_the_resident_rules_say_how_to_dispatch_and_what_the_director_does_himself(self):
+        block = (cdxdw.HERE.parents[1] / "AGENTS.md").read_bytes()
+        said = block.decode("utf-8")
+        script = re.search(r"`python -I -B -X utf8 DIRECTOR/(\S+) dispatch ", said)
+        self.assertTrue(script and (cdxdw.HERE.parents[1] / script[1]).is_file(), "no command for dispatch that can be run")
+        self.assertIn("使用者直接下令的事和小修自己做", said)
+        self.assertLessEqual(len(block.replace(b"\r\n", b"\n")), 744, "the resident rules grew")
+
     def test_ki_486_the_language_reminder_of_a_stop_is_said_once(self):
         # 6.0.0: the stop keeps its reminders for the next step, and lang_check keeps its own line there too
         self.install()
