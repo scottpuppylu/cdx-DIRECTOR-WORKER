@@ -492,6 +492,22 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "before the brief git -C status, ls-remote by name and the other git reads run; -c, --output, --upload-pack, an address, an alias and every write wait"
+    },
+    {
+      "name": "test_ki_509_words_taken_back_in_another_conversation_record_no_yes_again",
+      "ki": "KI-509",
+      "added": "6.0.1",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the Codex retest: a yes taken back in another conversation is not recorded again from the old message, before and after the director wrote the no down"
+    },
+    {
+      "name": "test_ki_506_cdx_shown_files_are_not_shown_again",
+      "ki": "KI-506",
+      "added": "6.0.1",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the workflow's own program, run with made-up rounds, takes only a green round of all machines with the same files and else runs everything; what is not in the files is still checked; the link stays"
     }
   ]
 }

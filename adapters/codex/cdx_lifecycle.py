@@ -359,8 +359,6 @@ def stop_check(call, director):
 
 def language(call, director, phase):
     args = ("--hook", phase)
-    if phase == "stop":
-        args += ("--state", director / ".dw_state" / "codex-language.json")
     transcript = call.get("transcript_path")
     needs_transcript = phase == "prompt" or not call.get("last_assistant_message")
     if isinstance(transcript, str) and transcript and needs_transcript:
@@ -377,9 +375,7 @@ def stopping(call, director):
     blocked, note = stop_check(call, director)
     note = "\n".join(line for line in note.splitlines() if not line.startswith("STOP_GATE: PASS"))
     output = language(call, director, "stop")
-    result = json.loads(output) if output else {}
-    if result.get("decision") == "block":
-        blocked = "\n".join(filter(None, (blocked, result["reason"])))
+    result = json.loads(output) if output else {}  # 6.0.1 (KI-514): a language is a reminder, never a reason to stop
     reminder = "\n".join(filter(None, (note, result.get("systemMessage"))))
     # KI-405: the user sees this, the model does not (Codex: a systemMessage is a UI warning). All of it waits for the next
     # step, in the place where the base keeps its own part of it (stop_gate.keep_for_agent).

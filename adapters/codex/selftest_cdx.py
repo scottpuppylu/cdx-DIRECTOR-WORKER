@@ -63,6 +63,70 @@ def minutes_ago(n):
     return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=n)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
+SHOWN_ASK = r'''
+import contextlib, datetime, io, json, os, pathlib, sys, tempfile
+tools, flow, code = sys.argv[1], sys.argv[2], sys.stdin.read()
+sys.path.insert(0, tools)
+import selftest
+now = datetime.datetime.now(datetime.timezone.utc)
+at = lambda days: (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+good = {"id": 7, "conclusion": "success", "status": "completed", "event": "push", "created_at": at(1), "head_branch": "candidate/9.9.9", "head_sha": "a" * 40, "html_url": "u7", "head_commit": {"tree_id": "t1"}}
+rounds = {"candidate": good, "main": dict(good, head_branch="main"), "a part of the matrix on another branch": dict(good, head_branch="wip/x"), "a tag": dict(good, head_branch="v9.9.9"),
+          "red": dict(good, conclusion="failure"), "not ended": dict(good, conclusion=None, status="in_progress"), "other files": dict(good, head_commit={"tree_id": "t2"}),
+          "old": dict(good, created_at=at(20)), "a pull request": dict(good, event="pull_request"), "none": None, "no answer": "no answer", "by hand": good, "this round itself": dict(good, id=9)}
+selftest.git_said, out = (lambda root, *args: "t1"), {}
+for what, run in rounds.items():
+    def api(path):
+        if run == "no answer":
+            return None
+        return json.dumps({"workflow_runs": [good] if f"/{flow}/" not in path else [run] if run else []}).encode()  # the other workflows and the base are green
+    selftest.cloud_api = api
+    with tempfile.TemporaryDirectory() as folder:
+        said = pathlib.Path(folder, "out")
+        said.write_text("", encoding="utf-8")
+        os.environ.update(GITHUB_REPOSITORY="o/x", GITHUB_RUN_ID="9", GITHUB_EVENT_NAME="workflow_dispatch" if what == "by hand" else "push", GITHUB_OUTPUT=str(said))
+        with contextlib.redirect_stdout(io.StringIO()):
+            exec(compile(code, "plan", "exec"), {"__name__": "__main__"})
+        out[what] = dict(line.split("=", 1) for line in said.read_text(encoding="utf-8").splitlines())["shown"]
+print(json.dumps(out))
+'''
+
+
+def shown_wrong(flow, name, suite):
+    """What is wrong with how the adapter's workflow leaves out what a round showed on the same files (the program in its job `plan` is run)."""
+    jobs = dict(re.findall(r"^  ([\w-]+):[ \t]*\n((?:(?:    .*|[ \t]*|  #.*)\n)+)", flow.split("\njobs:\n", 1)[1] + "\n", re.M))
+    plan, wrong = jobs.pop("plan", ""), []
+    code = re.search(r"<<'EOF'\n(.*?)\n +EOF\n", plan, re.S)
+    done = subprocess.run([sys.executable, "-I", "-X", "utf8", "-c", SHOWN_ASK, str(ROOT / "tools"), name], input=re.sub(r"^ {10}", "", code.group(1), flags=re.M) if code else "",
+                          capture_output=True, encoding="utf-8", errors="replace", timeout=120)
+    try:
+        said = json.loads(done.stdout)
+    except ValueError:
+        return [f"the program of the job plan does not run: {done.stderr[-300:]}"]
+    wrong += [f"{what}: shown={shown!r}" for what, shown in said.items() if shown != ("7" if what in ("candidate", "main") else "")]
+    wrong += [] if re.search(r"^on:\n  push:\n    branches-ignore: \[gh-pages\]", flow, re.M) else ["a push of a tag starts it"]
+    wrong += [] if "shown: ${{ steps.plan.outputs.shown }}" in plan and re.search(r"if: \$\{\{ steps\.plan\.outputs\.shown != '' \}\}\n(?: .*\n)*? +run: echo .*\$ROUND.*GITHUB_STEP_SUMMARY", plan) else ["no link to the round"]
+    wrong += [] if jobs else ["no job"]
+    for job, text in jobs.items():
+        wrong += [] if re.search(r"^    needs: plan\n    if: \$\{\{ !cancelled\(\) ", text, re.M) else [f"{job}: nothing runs when the plan gave no answer"]
+        head, steps = text.split("\n    steps:\n", 1)
+        if "needs.plan.outputs.shown == ''" in head:  # the whole job is left out: only one that has nothing but the self-test
+            wrong += [f"{job}: a check of what is not in the files is left out"] * ("matrix:" in head or f"{suite}.py" not in steps)
+            continue
+        for step in re.split(r"^      - ", steps, flags=re.M)[1:]:
+            gated = "needs.plan.outputs.shown == ''" in step
+            if (f"{suite}.py" in step) != gated:
+                wrong.append(f"{job}: {step.splitlines()[0]}: {'a check of what is not in the files is left out' if gated else 'the self-test runs again'}")
+    wrong += [] if re.search(r"fromJSON\(needs\.plan\.outputs\.shown != '' && '\[\{\"os\":\"ubuntu-24\.04\",\"python\":\"3\.12\",\"part\":\"1/\d\"\}\]' \|\| \(", flow) else ["every machine starts again"]
+    return wrong
+
+
+SHOWN_MUTANTS = (("a round that ran a part of the matrix counts", ' if str(run.get("head_branch")) == "main" or str(run.get("head_branch")).startswith("candidate/")]', "]"),
+                 ("the round of another workflow counts", 'path.replace("/selftest.yml/", "/FLOW/")', "path"), ("tags start it", "    branches-ignore: [gh-pages]", "    branches-ignore_: [gh-pages]"),
+                 ("no answer means nothing runs", "if: ${{ !cancelled() ", "if: ${{ success() "), ("the self-test runs again", "        if: ${{ needs.plan.outputs.shown == '' }}\n", ""),
+                 ("the tags are not looked at", "if: ${{ !cancelled() }}", "if: ${{ !cancelled() && needs.plan.outputs.shown == '' }}"), ("no link", ' | tee -a "$GITHUB_STEP_SUMMARY"', ""), ("every machine again", "needs.plan.outputs.shown != '' && '[", "needs.plan.outputs.none != '' && '["))
+
+
 class AdapterTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="dw-codex-test-")
@@ -318,11 +382,15 @@ class AdapterTest(unittest.TestCase):
         self.install()
         foreign = "Please review the project status and read the engineering evidence carefully before giving me your response. " * 3
         call = dict(self.event(None, {}, "Stop"), last_assistant_message=foreign, session_id="language-test")
+        config = self.director / "director_work.json"
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["language"] = dict(data.get("language") or {}, check="po_error")  # an older setting: it stopped a reply until 6.0.1 (KI-514)
+        config.write_text(json.dumps(data), encoding="utf-8")
         result = cdx_checks.respond(call, self.director)
-        self.assertEqual(result["decision"], "block")
-        self.assertIn("LANG_DRIFT", result["reason"])
-        said = cdx_checks.respond(dict(call, stop_hook_active=True), self.director)["systemMessage"]  # what the user sees
+        self.assertNotIn("decision", result)
+        said = result["systemMessage"]  # what the user sees
         self.assertIn("上一則回覆", said)
+        self.assertIn("LANG_DRIFT", said)
         self.assertIn("上一則回覆", self.next_context("language-test"))  # KI-405: and the model, at its next call
         transcript = self.root / "rollout.jsonl"
         transcript.write_text(json.dumps({"type": "response_item", "payload": {"type": "message",
@@ -1589,14 +1657,15 @@ class AdapterTest(unittest.TestCase):
         entry = json.loads(relay.read_text(encoding="utf-8").splitlines()[2])
         self.assertEqual((cdx_consent.spoken(entry)["sure"], blind.spoken(entry)["sure"]), (False, True))
 
-    def asked_rollout(self, *talk, name):
-        """A rollout of (who, text) in this order; the ids are agent-said-0, user-said-1, ... by place."""
+    def asked_rollout(self, *talk, name, first=0):
+        """A rollout of (who, text) in this order; the ids are agent-said-0, user-said-1, ... by place, counted from FIRST."""
         path = self.user_rollout(name=name)
         with path.open("a", encoding="utf-8") as handle:
             for n, (who, text) in enumerate(talk):
-                payload = ({"type": "item_completed", "turn_id": f"t-{n}", "item": {
-                    "type": "UserMessage", "id": f"user-said-{n}", "client_id": "c", "content": [{"type": "text", "text": text}]}} if who == "u" else
-                    {"type": "message", "id": f"agent-said-{n}", "role": "assistant", "content": [{"type": "output_text", "text": text}]})
+                i = first + n
+                payload = ({"type": "item_completed", "turn_id": f"t-{i}", "item": {
+                    "type": "UserMessage", "id": f"user-said-{i}", "client_id": "c", "content": [{"type": "text", "text": text}]}} if who == "u" else
+                    {"type": "message", "id": f"agent-said-{i}", "role": "assistant", "content": [{"type": "output_text", "text": text}]})
                 handle.write(json.dumps({"timestamp": minutes_ago(58 - n), "type": "event_msg" if who == "u" else "response_item",
                                          "payload": payload}, ensure_ascii=False) + "\n")
         return path
@@ -1622,21 +1691,22 @@ class AdapterTest(unittest.TestCase):
         self.assertIn("等等，先留著", self.reason(remove(later, *both[1:])))
         self.consent("read", later, "--upto", "user-said-3", "--verdict", "取消")
         self.assertDenied(remove(later, *both[1:]))
-        good = self.asked_rollout(ask, ("u", "好，清掉"), name="rollout-del.jsonl")
+        # ids of its own: the yes of "later" was taken back, and since 6.0.1 (KI-509) that message records nothing again
+        good = self.asked_rollout(ask, ("u", "好，清掉"), name="rollout-del.jsonl", first=10)
         self.assertDenied(remove(good, *both[1:]))  # nothing recorded yet
-        said = self.consent("grant", good, "--message", "user-said-1", words=both, expected=1)  # his words alone name nothing
-        self.assertIn("agent-said-0", said)  # it shows which message to cite
-        self.consent("grant", good, "--message", "user-said-1", "--context", "agent-said-0", words=both)
+        said = self.consent("grant", good, "--message", "user-said-11", words=both, expected=1)  # his words alone name nothing
+        self.assertIn("agent-said-10", said)  # it shows which message to cite
+        self.consent("grant", good, "--message", "user-said-11", "--context", "agent-said-10", words=both)
         self.assertEqual(self.without_hints(remove(good, *both[1:])), {})
         other = self.asked_rollout(("u", "先不要刪"), name="rollout-other-thread.jsonl")  # as in 5.1.0: not in another conversation
         other.write_text(other.read_text(encoding="utf-8").replace("sess-fixture", "sess-another"), encoding="utf-8")
         self.assertDenied(self.act("Bash", {"command": " ".join(both)}, other, session="sess-another"))
         # one more than the list, at the record and at the run
-        self.assertIn("keep.txt", self.consent("grant", good, "--message", "user-said-1", "--context", "agent-said-0", words=(*both, "keep.txt"), expected=1))
+        self.assertIn("keep.txt", self.consent("grant", good, "--message", "user-said-11", "--context", "agent-said-10", words=(*both, "keep.txt"), expected=1))
         self.assertDenied(remove(good, *both[1:], "keep.txt"))
         # a pattern: 6.0.0 (KI-418) the base guard takes whole names only, so the record is refused too and says why; a file that
         # came after the answer can never be on the list
-        self.assertIn("whole name", self.consent("grant", good, "--message", "user-said-1", "--context", "agent-said-0", words=("rm", "old-*.txt"), expected=1))
+        self.assertIn("whole name", self.consent("grant", good, "--message", "user-said-11", "--context", "agent-said-10", words=("rm", "old-*.txt"), expected=1))
         self.assertDenied(remove(good, "old-*.txt"))
         (self.repo / "old-c.txt").write_text("x", encoding="utf-8")
         self.assertDenied(remove(good, "old-*.txt"))
@@ -2034,8 +2104,10 @@ class AdapterTest(unittest.TestCase):
             def prompt(name):
                 return json.dumps(self.say("你做到哪了", files[name], session=name), ensure_ascii=False)
             line = ("git", "push", "origin", "main")
-            for given, asked in ((long[a], a), (a, long[a])):
-                grant = command("grant", "--session", given, "--message", "message-a", words=line)
+            for given, asked, ident in ((long[a], a, "message-a"), (a, long[a], "message-a2")):
+                if ident == "message-a2":  # a yes taken back is not recorded again from the same words (6.0.1, KI-509): he says it anew
+                    files[a] = self.rollout(a, said("message-a", yes), said(ident, yes))
+                grant = command("grant", "--session", given, "--message", ident, words=line)
                 self.assertIn("GRANTED", grant)
                 status = command("status", "--session", asked)
                 self.assertIn("git push origin main", status.split("別的對話")[0])
@@ -2077,6 +2149,43 @@ class AdapterTest(unittest.TestCase):
             ran = run(sys.executable, *shlex.split(line)[1:])
             self.assertIn("結束的核准：G-1", ran.stdout, ran.stdout + ran.stderr)
             self.assertDenied(self.act("Bash", {"command": "git push origin main"}, first, session=a))
+
+    def test_ki_509_words_taken_back_in_another_conversation_record_no_yes_again(self):
+        """6.0.1 (KI-509), the Codex retest: B takes a yes back, then A quotes its own old message once more."""
+        a, b = "01a2b137-e475-7b33-8795-3d1f415bf207", "01a2b138-e475-7b33-8795-3d1f415bf207"
+        said = lambda ident, text: ("event_msg", {"type": "item_completed", "item": {  # noqa: E731
+            "type": "UserMessage", "id": ident, "client_id": "c", "content": [{"type": "text", "text": text}]}})
+        git(self.repo, "remote", "add", "origin", "https://example.invalid/x.git")
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex-home")}):
+            self.install()
+            self.approve()
+            first = self.rollout(a, said("message-a", "可以，把目前的 main 推到 origin"))
+            second = self.rollout(b, said("message-b", "剛剛同意的那件事收回"))
+            again = lambda: run(sys.executable, "-I", "-B", "-X", "utf8", self.director / "adapters" / "codex" / "cdx_consent.py", "grant",  # noqa: E731
+                                "--cwd", self.repo, "--session", a, "--message", "message-a", "--", "git", "push", "origin", "main")
+            self.assertIn("GRANTED G-1", again().stdout)
+            self.assertNotIn("deny", json.dumps(self.act("Bash", {"command": "git push origin main"}, first, session=a)))  # used
+            told = self.say("剛剛同意的那件事收回", second, session=b).get("hookSpecificOutput", {}).get("additionalContext", "")
+            unrecorded = again()  # nobody has recorded that he took it back: what he said since is shown first
+            self.assertNotIn("GRANTED", unrecorded.stdout)
+            self.assertIn("剛剛同意的那件事收回", unrecorded.stdout)
+            line = next(x.split("收回：", 1)[1] for x in told.splitlines() if "收回：python" in x)
+            ran = run(sys.executable, *shlex.split(line)[1:])
+            self.assertIn("結束的核准：G-1", ran.stdout, ran.stdout + ran.stderr)
+            refused = again()
+            self.assertIn("不能再拿來登記", refused.stdout, refused.stdout + refused.stderr)
+            self.assertNotIn("GRANTED", refused.stdout)
+            self.assertDenied(self.act("Bash", {"command": "git push origin main"}, first, session=a))
+
+    def test_ki_506_cdx_shown_files_are_not_shown_again(self):
+        """6.0.1 (KI-506): a push to main ran the adapter's self-test again on the very files the candidate round had shown, and a tag once more.
+        The program in the workflow is run with made-up rounds: only a green round of all machines with the same files counts."""
+        text = (ROOT / ".github" / "workflows" / "codex-adapter.yml").read_text(encoding="utf-8")
+        self.assertEqual(shown_wrong(text, "codex-adapter.yml", "selftest_cdx"), [])
+        for what, old, new in SHOWN_MUTANTS:
+            changed = text.replace(old.replace("FLOW", "codex-adapter.yml"), new, 1)
+            self.assertNotEqual(changed, text, what)
+            self.assertTrue(shown_wrong(changed, "codex-adapter.yml", "selftest_cdx"), what)
 
     def test_ki_510_git_reads_run_before_the_brief_and_nothing_else_of_git_does(self):
         self.install()
@@ -3652,6 +3761,8 @@ def main(registered=(
         "test_ki_497_one_conversation_has_one_name_whatever_the_command_was_given",
         "test_ki_496_a_yes_taken_back_in_another_conversation_is_ended_by_the_line_the_hook_prints",
         "test_ki_510_git_reads_run_before_the_brief_and_nothing_else_of_git_does",
+        "test_ki_509_words_taken_back_in_another_conversation_record_no_yes_again",
+        "test_ki_506_cdx_shown_files_are_not_shown_again",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]
