@@ -2,7 +2,7 @@
 
 ## 6.0.0+cdx.20 — 2026-12-26
 
-跟上基板 DIRECTOR-WORK 6.0.0（標籤 `v6.0.0`，commit `f28702a`）。MAJOR：和基板同一版；沒有新的必填欄位，5.1.0+cdx.19 的功能都還在。基板的改動見 `CHANGELOG-upstream.md` 的 6.0.0 段；這裡只寫 cdx 自己的部分。
+跟上基板 DIRECTOR-WORK 6.0.0（標籤 `v6.0.0`，commit `57f41e3`）。MAJOR：和基板同一版；沒有新的必填欄位，5.1.0+cdx.19 的功能都還在。基板的改動見 `CHANGELOG-upstream.md` 的 6.0.0 段；這裡只寫 cdx 自己的部分。
 
 **這一版多了什麼（簡單說）**
 
@@ -21,7 +21,7 @@
 
 | 上游項目 | 怎麼處理（沿用／改寫／不做） | 理由 |
 |---|---|---|
-| 基板 6.0.0 的檔案（KI-340～489，含最後一批） | 沿用 | 逐位元組相同，`base_sync_check --strict` 是 PASS |
+| 基板 6.0.0 的檔案（KI-340～491，含最後一批） | 沿用 | 逐位元組相同，`base_sync_check --strict` 是 PASS |
 | KI-372（使用者的同意由代理記錄，程式只查事實） | 改寫 | 判斷沿用基板 `consent.py`；Codex 的對話紀錄格式不同，訊息、編號和「是不是使用者送的」由 `cdx_consent.py` 讀 |
 | KI-359（提醒送到模型） | 改寫 | Codex 的 `systemMessage` 只是介面警告，改走 `additionalContext` |
 | KI-375（使用者後來又說的話） | 改寫 | 直接讀 Codex 的 rollout，不讀 Hook 交給基板的那份短副本 |
