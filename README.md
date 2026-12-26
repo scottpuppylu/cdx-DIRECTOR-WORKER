@@ -20,7 +20,7 @@ cdxdw 用 **Codex Desktop 或 CLI** 定規格、派工和驗收。選好專案�
 
 ## 所屬系列
 
-基板 DIRECTOR-WORK `6.0.1`，提交 `92b76a4`。
+基板 DIRECTOR-WORK `6.0.1`，提交 `ef89140`。
 
 | repo | 平台 | 版號 | 適合什麼情況用 |
 |---|---|---|---|
