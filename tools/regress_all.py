@@ -79,9 +79,10 @@ name whose number is not one of its ki entries is `~ WARN REG_KI_NAME`.
        A row of what used to stop something and only reminds now: "as": "reminder" and "seen": where the agent sees it. While
        nobody has shown that it gets there: "not_proven": "..." - it passes here, and release.py stops on it.
        First line `KEPT: PASS|FAIL ... lost_or_not_explained=n not_proven=n`; exit 0 / 1, and 2 when it could not look.
-  regress_all.py --kept OLD --old-tests [--part K/N] [--jobs N] [--only GROUP ...]
+  regress_all.py --kept OLD --old-tests [--part K/N] [--jobs N] [--only GROUP ...] [--looks-at]
        OLD's own self-test on the tools of this version: what it caught before it still catches. A group that differs needs a
-       row of kind "old test". Last lines `KEPT_BEHAVIOUR: PASS|FAIL`, then the groups.
+       row of kind "old test" ("by": our own test that shows the same for certain, run when the old one fails by chance). Last lines
+       `KEPT_BEHAVIOUR: PASS|FAIL`, then the groups.
        KI-419: that self-test also runs on OLD's own tools, and every call it makes of a tool is written down for both: the bad
        examples are the calls OLD stopped (a failing exit code, a hook answer deny / block / ask). `FOUNDATION: PASS|FAIL
        stopped_by_old=n stopped_by_new=n let_through=n allowed=n not_compared=n; passed_by_old=n stopped_now=n`: one call this
@@ -125,6 +126,7 @@ import hashlib
 import importlib.util
 import inspect
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -394,6 +396,19 @@ def previous_release(repo):
     return max(older, key=version_key), f"the {name} heading below {top} (VERSION {version or 'missing'})"
 
 
+def newer(entries, released):
+    """The names of the rows added after that version; the version must be one."""
+    base = version_key(released)
+    return [e["name"] for e in entries if version_key(e.get("added")) and version_key(e["added"]) > base]
+
+
+def new_here(repo, paths=None, since=None):
+    """6.0.0 (KI-499): (the previous release, or `since`; the tests of this checkout added after it): what --new --since runs."""
+    paths = paths or [repo / "tools" / "REGRESSIONS.json", *adapter_files(repo, "REGRESSIONS.json")]
+    was = since or previous_release(repo)[0]
+    return was, list(dict.fromkeys(name for path in paths for name in newer(load_registry(path)[0], was)))
+
+
 def run_new(a, repo, registry, entries):
     # 5.0.0 C2W (KI-004): --since names the previous release (release.py: VERSION already says the new one)
     if a.since == "previous":  # 5.0.0 C3L4 (KI-242): CI, where VERSION alone finds nothing new on a release commit
@@ -405,8 +420,7 @@ def run_new(a, repo, registry, entries):
         print(f"FAIL {'--since' if a.since else 'VERSION'}: {released!r} is not a version (needed to tell new tests)")
         print("REGRESS: FAIL new=0 runs=0")
         return 2
-    new = [e["name"] for e in entries if version_key(e.get("added")) and version_key(e["added"]) > base
-           and (not a.only or e["name"] in a.only) and e["name"] not in getattr(a, "proven", "").split(",")]
+    new = [name for name in newer(entries, released) if not a.only or name in a.only]
     print(f"new tests (added after {released}): {len(new)}")
     for name in new:
         print(f"  {name}")
@@ -425,19 +439,28 @@ def run_new(a, repo, registry, entries):
         if not new:
             print(f"REGRESS: PASS new=0 runs=0{share}")
             return 0
-    command = [sys.executable, "-I", "-X", "utf8", str(pathlib.Path(__file__).resolve()), "--repo", str(repo),
-               *(["--registry", str(registry)] if a.registry else []), *[f"--layer={x}" for x in a.layer], "--only", *new]
-    done = subprocess.run([sys.executable, "-I", "-X", "utf8", str(HERE / "repeat_groups.py"), "--count", str(a.count), "--jobs", str(a.jobs),
-                           "--timeout", str(a.timeout), "--", *command], capture_output=True, encoding="utf-8",
-                          errors="replace", stdin=subprocess.DEVNULL)
-    out = done.stdout or ""
-    print(out.rstrip())
-    last = next((l for l in reversed(out.splitlines()) if l.startswith("REPEAT:")), "")
-    result = last.split()[1] if len(last.split()) > 1 else "FAIL"
-    if result not in ("PASS", "FLAKY", "FAIL"):
-        result = "FAIL"
-    if not last:
-        print(f"  - repeat_groups gave no REPEAT line (exit {done.returncode}): {(done.stderr or '')[-300:]}")
+
+    def repeated(names):
+        command = [sys.executable, "-I", "-X", "utf8", str(pathlib.Path(__file__).resolve()), "--repo", str(repo),
+                   *(["--registry", str(registry)] if a.registry else []), *[f"--layer={x}" for x in a.layer], "--only", *names]
+        return subprocess.run([sys.executable, "-I", "-X", "utf8", str(HERE / "repeat_groups.py"), "--count", str(a.count), "--jobs", str(a.jobs),
+                               "--timeout", str(a.timeout), "--", *command], capture_output=True, encoding="utf-8",
+                              errors="replace", stdin=subprocess.DEVNULL)
+    # 6.0.0 (KI-499): a run goes through its tests one by one, so with more --jobs than runs the tests are dealt out as well
+    hands = min(max(1, a.jobs // a.count), len(new))
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(hands) as pool:
+        for names, done in zip([new[i::hands] for i in range(hands)], pool.map(repeated, [new[i::hands] for i in range(hands)])):
+            out = done.stdout or ""
+            print(out.rstrip())
+            last = next((l for l in reversed(out.splitlines()) if l.startswith("REPEAT:")), "")
+            result = last.split()[1] if len(last.split()) > 1 else "FAIL"
+            if not last:
+                print(f"  - repeat_groups gave no REPEAT line (exit {done.returncode}): {(done.stderr or '')[-300:]}")
+            results.append("PASS" if result == "PASS" and done.returncode == 0 else "FLAKY" if result == "FLAKY" else "FAIL")
+            if results[-1] == "PASS":
+                print("REPEATED " + json.dumps({"runs": a.count, "names": names}))  # what the last job of the cloud counts
+    result = max(results, key=("PASS", "FLAKY", "FAIL").index)
     print(f"REGRESS: {result} new={len(new)} runs={a.count}{share}")
     return 0 if result == "PASS" and done.returncode == 0 else 1
 
@@ -664,6 +687,11 @@ def kept(a, repo):
     fewer = [f"{g}: {row[1]} checks, now {counts[1].get(g, [0, 0])[1]}" for g, row in sorted(counts[0].items()) if counts[1]
              and counts[1].get(g, [0, 0])[1] < row[1] and ("group", g) not in said]
     bad += fewer
+    if old_tree.get(DEFAULT_SUITE):
+        listed = old_groups(old_tree)
+        wrong, asked = groups_asked(old_tree, listed)
+        bad += wrong
+        notes.append(f"OLD_GROUPS {len(listed)} in {a.kept}: " + (f"its self-test was asked about {asked} names" if asked else "NOT_CHECKED, its self-test has no --only that answers"))
     ran = 0
     for call in calls:
         with tempfile.TemporaryDirectory(prefix="dw_kept_") as tmp:
@@ -704,10 +732,18 @@ STOPPED = {0: "放行", 1: "問", 2: "擋／不過"}
 
 
 def strength(code, out):
-    """What an answer of a tool does to the caller: 0 let through, 1 asked, 2 stopped or not passed."""
+    """What an answer of a tool does to the caller: 0 let through, 1 asked, 2 stopped or not passed. An answer is JSON that begins a line; an
+    example of one in a help text is none (KI-518). What begins like JSON and is none is searched as text: nothing is missed."""
     if code:
         return 2
-    said = re.findall(r'"(?:permissionDecision|decision)"\s*:\s*"(\w+)"', out or "")
+    said, out, at = [], out or "", 0
+    while start := re.compile(r"^[ \t]*(?=\{)", re.M).search(out, at):
+        try:
+            answer, at = json.JSONDecoder().raw_decode(out, start.end())
+            part = json.dumps(answer)
+        except ValueError:
+            part, at = out[start.end():], len(out)
+        said += re.findall(r'"(?:permissionDecision|decision)"\s*:\s*"(\w+)"', part)
     return max([{"deny": 2, "block": 2, "ask": 1}.get(s, 0) for s in said] or [0])
 
 
@@ -791,7 +827,14 @@ def record(log, suite, args):
                     sys.stdout = before
                 write(path, [a[0] if a else k.get("argv"), ""], strength(code, "".join(tee.parts)))
         module.main = main_
-    subprocess.run, importlib.machinery.SourceFileLoader.exec_module = run_, load_
+    make = tempfile.mkdtemp
+
+    def make_(suffix=None, prefix=None, dir=None):
+        suite_names = sys._getframe(1).f_globals
+        if prefix == "director_work_selftest_" and "LOOKING" in suite_names:  # KI-505: its main() begins; it says itself when a group starts, as with --looks-at
+            suite_names["LOOKING"] = lambda name: os.access(f"/dw-selftest-group/{name}", os.F_OK)
+        return make(suffix, prefix, dir)
+    subprocess.run, importlib.machinery.SourceFileLoader.exec_module, tempfile.mkdtemp = run_, load_, make_
     sys.argv = [str(suite), *args]
     runpy.run_path(str(suite), run_name="__main__")
 
@@ -936,7 +979,7 @@ sys.stderr.write(json.dumps(got))
 """
 
 
-def order_examples(tmp, new_tree, was, note, jobs=1):
+def order_examples(tmp, new_tree, was, note, jobs=1, sides=("old", "dw")):
     """(stopped by the old, by the new, passed by the old, stopped now, [let through]): the work orders of tools/samples/orders (real ones,
     names and places taken out) and every broken form of them, checked by both versions' gate_check.py --order, plain and in a project
     with the strict settings."""
@@ -963,9 +1006,9 @@ def order_examples(tmp, new_tree, was, note, jobs=1):
         try:
             return json.loads(done.stderr.strip().splitlines()[-1])
         except (ValueError, IndexError):
-            raise ValueError(f"{was if side == 'old' else 'this version'}: gate_check.py --order could not be run on the examples: {done.stderr[-300:]}") from None
+            raise ValueError(f"{was if side == sides[0] else 'this version'}: gate_check.py --order could not be run on the examples: {done.stderr[-300:]}") from None
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        got = list(pool.map(answers, [(side, part) for side in ("old", "dw") for part in range(jobs)]))
+        got = list(pool.map(answers, [(side, part) for side in sides for part in range(jobs)]))
     old, new = ({k: v for part in half for k, v in part.items()} for half in (got[:jobs], got[jobs:]))
     wrong = [names[n] for n in names if names[n].startswith("plain") and names[n].endswith(": as it is") and old[n][0] or 99 in (old[n][0], new[n][0])]
     if wrong:
@@ -979,11 +1022,51 @@ def order_examples(tmp, new_tree, was, note, jobs=1):
         (names[n], ' / '.join(old[n][1])[:300]) for n in stops if not new[n][0]]
 
 
+def suite_code(tree):
+    """[the self-test of that version, and the files of selftests/ it runs too]."""
+    return [tree.get(DEFAULT_SUITE, b"")] + [tree[file] for file in sorted(tree) if re.fullmatch(re.escape(EXTRA_SUITES) + r"test_\w+\.py", file)]
+
+
+def old_groups(old_tree):
+    """The groups the full run of that version has: what its main() hands to guarded(), and the tests of the files of selftests/. Read as
+    code: a name in a text, such as a small suite made up for a test, is not one (KI-505)."""
+    first, *rest = [ast.parse(code) for code in suite_code(old_tree)]
+    calls = [n for main in first.body if getattr(main, "name", "") == "main" for n in ast.walk(main)
+             if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "guarded" and n.args]
+    names = [n.args[0].id for n in sorted(calls, key=lambda n: n.lineno) if getattr(n.args[0], "id", "").startswith("test_")]
+    names += [n.name for tree in rest for n in tree.body if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")]
+    return list(dict.fromkeys(names))
+
+
+def groups_asked(old_tree, names):
+    """KI-505: (what is wrong with that list, how many names were asked about; 0: could not ask). The self-test of that version says itself which names
+    it does not run: `--only` with a name nobody has runs nothing and lists them. Asked before a push, so a wrong list does not first show in the cloud."""
+    text = "\n".join(code.decode("utf-8", "replace").replace("\r\n", "\n") for code in suite_code(old_tree))
+    every, nobody = sorted({*names, *re.findall(r"(?:^def |\bguarded\()(test_\w+)", text, re.M)}), "test_nobody_has_this_name"
+    refused = set()
+    with tempfile.TemporaryDirectory(prefix="dw_groups_") as tmp:
+        for name, raw in old_tree.items():
+            (pathlib.Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+            (pathlib.Path(tmp) / name).write_bytes(raw)
+        for at in range(0, len(every), 600):  # a command line of Windows ends at 32,767 characters
+            done = subprocess.run([sys.executable, "-I", "-X", "utf8", DEFAULT_SUITE, "--only", ",".join([nobody, *every[at:at + 600]])], cwd=tmp,
+                                  timeout=600, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace")
+            said = re.search(r"no such test group: (.*)", done.stderr or "")
+            if done.returncode != 2 or not said or nobody not in said[1]:
+                return [], 0
+            refused |= set(re.findall(r"test_\w+", said[1]))
+    runs = set(every) - refused
+    return [f"old group {n}: that version does not run it" for n in names if n not in runs] + [
+        f"old group {n}: that version runs it, and the list of its tests leaves it out" for n in sorted(runs - set(names))], len(every)
+
+
 def old_tests(a, repo):
     """6.0.0 KI-407: the earlier version's own self-test, run on the tools of this version: a name that is still there can
     still do something else. A check that no longer passes needs a row of kind "old test" in KEPT.json: `name` the group, `checks`
     how each failed check begins, `because`. One failed check that no row names fails the group. A mutation that looks for a line
-    of the old code finds none in the new code: that says nothing about what the tool does, and is counted as old_code."""
+    of the old code finds none in the new code: that says nothing about what the tool does, and is counted as old_code. A check that passes
+    or fails by chance names our own test of the same thing in `by`: it counts as explained only when that test passes here and now (KI-498).
+    With --looks-at a line `OLD_SEEN {name, state, from, looks}` says which files of both versions the group looked at."""
     try:
         old_tree, new_tree = tree_of(a.kept, repo), tree_of(repo, repo)
         rows = explained_rows(old_tree, new_tree)[0]
@@ -995,20 +1078,30 @@ def old_tests(a, repo):
     for r in rows:
         if r.get("kind") == "old test" and r.get("because"):
             said.setdefault(r.get("name"), []).extend(r.get("checks") or [])
+    instead = {r["name"]: r["by"] for r in rows if r.get("kind") == "old test" and r.get("because") and r.get("by")}
+    program = shutil.which("strace") if a.looks_at else None
+    if a.looks_at and (not program or os.name == "nt"):
+        print("KEPT_BEHAVIOUR: NOT_CHECKED --looks-at needs Linux and strace")
+        return 2
+    trace_looks = load_suite(HERE / "selftest.py").trace_looks if program else None
 
     def left_of(name, fails):
         """(the failed checks nothing explains, how many mutations look for old code)."""
         old = {line.split(": anchor found")[0] + ":" for line in fails if line.startswith("mutation ") and ": anchor found" in line}
         rest = [line for line in fails if not line.startswith(tuple(old))]
         return [line for line in rest if not line.startswith(tuple(said.get(name, ())))], len(old)
-    names = [n for n in a.only if n != "orders"] if a.only else re.findall(r"^    +guarded\((test_\w+)", old_tree[DEFAULT_SUITE].decode("utf-8"), re.M) + [
-        name for file in sorted(old_tree) if file.startswith(EXTRA_SUITES) for name in re.findall(r"^def (test_\w+)\(", old_tree[file].decode("utf-8"), re.M)]
+    names = [n for n in a.only if n != "orders"] if a.only else old_groups(old_tree)
     new_tree = {n: raw for n, raw in new_tree.items() if not n.startswith(EXTRA_SUITES)}  # 6.0.0: the old self-test has its own, or none
     k, n = (int(x) for x in (a.part or "1/1").split("/"))
-    names = list(dict.fromkeys(names))[k - 1::n]
-    tmp = pathlib.Path(tempfile.mkdtemp(prefix="dw_old_tests_")).resolve()
+    names = list(dict.fromkeys(names))
+    if n > 1:  # parts that take about as long as each other
+        suite = load_suite(HERE / "selftest.py")
+        names = suite.split_groups(names, n, suite.group_facts())[k - 1]
+    # KI-505: an old test reads what a tool says, and a tool names folders: no words in this path, and no longer than the self-test's own
+    tmp = pathlib.Path(tempfile.gettempdir(), f"dw_{time.time_ns()}").resolve()
+    tmp.mkdir(0o700)
     try:
-        for side, tree in (("old", old_tree), ("dw", {**new_tree, DEFAULT_SUITE: old_tree[DEFAULT_SUITE], **{n: r for n, r in old_tree.items() if "/samples/" in n or n in SUITE_FILES or n.startswith(EXTRA_SUITES)}})):
+        for side, tree in (("a", old_tree), ("b", {**new_tree, DEFAULT_SUITE: old_tree[DEFAULT_SUITE], **{n: r for n, r in old_tree.items() if "/samples/" in n or n in SUITE_FILES or n.startswith(EXTRA_SUITES)}})):
             for name, raw in tree.items():
                 (tmp / side / name).parent.mkdir(parents=True, exist_ok=True)
                 (tmp / side / name).write_bytes(raw)
@@ -1016,15 +1109,17 @@ def old_tests(a, repo):
                                                          "-c", "commit.gpgsign=false", "commit", "-q", "-m", "the new tools, the old self-test"]):
                 subprocess.run(["git", *argv], cwd=tmp / side, check=True, capture_output=True)
 
-        def one(name, side="dw"):
-            home = tmp / f"{side}_{name}"
+        def one(name, side="b"):
+            home = tmp / f"{side}{names.index(name)}"
             home.mkdir()
-            log = tmp / f"{side}_{name}.calls"
+            log = home.with_suffix(".calls")
             log.write_bytes(b"")
             env = dict(os.environ, TMP=str(home), TEMP=str(home), TMPDIR=str(home), HOME=str(home), USERPROFILE=str(home))
             for name_ in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR"):  # 6.0.0 (KI-427): an old test does not meet the conversation it is run from
                 env.pop(name_, None)
-            done = subprocess.run([sys.executable, "-I", "-X", "utf8", str(HERE / "regress_all.py"), "--record", str(log), str(tmp / side / DEFAULT_SUITE), "--only", name], cwd=tmp / side,
+            trace = home.with_suffix(".trace")
+            done = subprocess.run([*([program, "-f", "-qq", "--seccomp-bpf", "-y", "-s", "4096", "-e", "trace=%file,clone,clone3,fork,vfork", "-o", str(trace)] if program else []),
+                                   sys.executable, "-I", "-X", "utf8", str(HERE / "regress_all.py"), "--record", str(log), str(tmp / side / DEFAULT_SUITE), "--only", name], cwd=tmp / side,
                                   env=env, timeout=a.timeout,
                                   stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace")
             last = re.search(r"selftest: (\d+)/(\d+) passed", done.stdout or "")
@@ -1032,13 +1127,34 @@ def old_tests(a, repo):
             if not last:
                 fails.append("no result: " + ((done.stderr or "").strip().splitlines() or [f"exit {done.returncode}"])[-1][:300])
             calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-            if side == "old":
-                return calls
-            pairs, lost = same_calls(one(name, "old"), calls)
-            again = {c[2]: replayed(c, (tmp / "old", tmp / "dw"), home, env, a.timeout) for c in lost if c[3]}
+            seen = looked(trace, side, name) if program else None
+            if side == "a":
+                return calls, seen
+            was, seen_old = one(name, "a")
+            seen = sorted(seen | seen_old) if seen and seen_old else None
+            pairs, lost = same_calls(was, calls)
+            again = {c[2]: replayed(c, (tmp / "a", tmp / "b"), home, env, a.timeout) for c in lost if c[3]}
             pairs, lost = pairs + [again[c[2]] for c in lost if again.get(c[2])], [c for c in lost if not again.get(c[2])]
             shutil.rmtree(home, ignore_errors=True)
-            return name, last and (int(last[1]), int(last[2])), fails, (pairs, lost)
+            return name, last and (int(last[1]), int(last[2])), fails, (pairs, lost), seen
+
+        def looked(trace, side, name):
+            """The files of that version its process, and all below it, looked at since the mark record() made; without a mark all since the
+            start, where every suite looks for adapters/ (KI-505). None when nothing was written down."""
+            with open(trace, encoding="utf-8", errors="replace") as lines:
+                first = next(lines, "")
+                mark = f'{first.split(" ", 1)[0]} access("/dw-selftest-group/loading", F_OK) = -1\n'
+                found = trace_looks(itertools.chain([mark, first], lines), tmp / side, str(tmp / side)) if first else {}
+                found = found.get(name) or found.get("loading")
+            trace.unlink()
+            return {path for path in found if not path.startswith(".git/") and path != ".git"} if found else None
+
+        def ours(name):
+            """Our own test of what that old check only meets by luck, on these tools, now."""
+            done = subprocess.run([sys.executable, "-I", "-X", "utf8", str(repo / DEFAULT_SUITE), "--only", instead[name]], timeout=a.timeout,
+                                  stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace")
+            print(f"    instead: {instead[name]} exit={done.returncode} {((done.stdout or '').strip().splitlines() or ['no result'])[-1][:200]}", flush=True)
+            return done.returncode == 0
 
         def why(name, call):
             row = next((r for r in rows if r.get("kind") == "looser" and r.get("name") == name and r.get("tool") == call[1]
@@ -1049,7 +1165,7 @@ def old_tests(a, repo):
         bad, explained, whole, code_only = [], [], [0, 0], 0
         caught, passed, let, allowed, alone, newly, needed = [0, 0], [0, 0], [], [], [], [], []
         with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-            for at, (name, got, fails, (pairs, lost)) in enumerate(pool.map(one, names), 1):
+            for at, (name, got, fails, (pairs, lost), seen) in enumerate(pool.map(one, names), 1):
                 stops = [(o, n) for o, n in pairs if o[3]]
                 goes = [(o, n) for o, n in pairs if not o[3]]
                 caught = [caught[0] + len(stops), caught[1] + sum(n[3] >= o[3] for o, n in stops)]
@@ -1062,15 +1178,18 @@ def old_tests(a, repo):
                 fine = got and got[0] == got[1]
                 whole = [whole[0] + (got or (0, 0))[0], whole[1] + (got or (0, 1))[1]]
                 rest, old_code = left_of(name, fails)
+                if not fine and not rest and fails and name in instead and not ours(name):
+                    rest = fails
                 state = "ok" if fine else "FAIL" if rest or not fails else "EXPLAINED" if len(fails) > old_code and name in said else "OLD_CODE"
                 print(f"[{at}/{len(names)}] {state} {name} {got and '/'.join(map(str, got)) or 'no result'}", flush=True)
+                print("OLD_SEEN " + json.dumps({"name": name, "state": state, "from": a.kept, "looks": seen}, ensure_ascii=False), flush=True)
                 if not fine:
                     code_only += state == "OLD_CODE"
                     (bad if state == "FAIL" else explained if state == "EXPLAINED" else []).append(name)
                     for line in rest if state == "FAIL" else fails[:12]:
                         print(f"    {line[:400]}", flush=True)
         if k == 1 and (not a.only or "orders" in a.only):
-            o_stop, n_stop, o_pass, n_now, through = order_examples(tmp, new_tree, a.kept, newly, a.jobs)
+            o_stop, n_stop, o_pass, n_now, through = order_examples(tmp, new_tree, a.kept, newly, a.jobs, ("a", "b"))
             caught, passed = [caught[0] + o_stop, caught[1] + n_stop], [passed[0] + o_pass, passed[1] + n_now]
             for what, said_ in through:
                 call = ["orders", "gate_check.py", what]
@@ -1361,7 +1480,6 @@ def main(argv=None):
     ap.add_argument("--check", action="store_true", help="static checks only; nothing runs")
     ap.add_argument("--new", action="store_true", help="run the tests added after VERSION --count times")
     ap.add_argument("--count", type=int, default=3, help="runs for --new (default 3)")
-    ap.add_argument("--proven", default="", help="with --new: these (comma between) a green base has shown on the same files: not run again")
     ap.add_argument("--since", help="with --new: new means added after this version, not after VERSION (release.py "
                     "passes the previous release; `previous`: read it from CHANGELOG.md and VERSION, what CI passes)")
     ap.add_argument("--timeout", type=int, default=1800, help="seconds per run for --new (default 1800)")
@@ -1374,6 +1492,7 @@ def main(argv=None):
     ap.add_argument("--old-logs", nargs="+", default=[], metavar="LOG", help="with --kept: logs of a full self-test of OLD")
     ap.add_argument("--new-logs", nargs="+", default=[], metavar="LOG", help="with --kept: the same of this version; compares the checks that ran")
     ap.add_argument("--old-tests", action="store_true", help="with --kept: run OLD's own self-test on the tools of this version")
+    ap.add_argument("--looks-at", action="store_true", help="6.0.0 (KI-499): with --old-tests, on Linux with strace: print which files each group looks at")
     ap.add_argument("--part", metavar="K/N", help="with --old-tests or --new: only the K-th of N shares")
     ap.add_argument("--jobs", type=int, help="with --old-tests: groups at a time (default 2); with --new: runs at a time (default 1)")
     if argv is None and sys.argv[1:2] == ["--record"]:

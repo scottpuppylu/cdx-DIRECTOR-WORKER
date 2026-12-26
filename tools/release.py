@@ -70,13 +70,15 @@ Steps, in order; each prints `STEP <name>: OK | FAIL | SKIP | PLAN ...`, and a F
   manual     5.0.0 C3W hook #2 (KI-040): when HEAD tracks tools/manual_step_scan.py, it scans README.md, docs/,
              templates/, tools/README.md and tools/guard_rules.json of the checkout; any MANUAL_STEP hit (a technical
              step handed to the user) stops. Other repos: SKIP
-  selftest   the selftest command exits 0 (default `python -I -X utf8 tools/selftest.py --jobs 6`)
+  selftest   the selftest command exits 0 (default `python -I -X utf8 tools/selftest.py --jobs 6`). 6.0.1 (KI-508): that default, in a repo with
+             tools/regress_all.py, is taken from the green round of this commit on GitHub, as in regress; none: it stops; --tests-here runs it here
   regress    5.0.0 C2W (KI-004): when HEAD tracks tools/regress_all.py, `regress_all.py --new --count 3 --since <the
              previous version>` must end `REGRESS: PASS`: every registered test added after the previous release
              passes 3 runs in a row, each a fresh process (FLAKY or FAIL stops). The previous version is the next
              version heading of CHANGELOG.md under <version> (none: 0.0.0, every test is new), so the tests of the
              version being released still count as new although VERSION already says it. Other repos: SKIP. 6.0.0 (KI-492): the same runs
-             seen green on GitHub for this very commit (cloud_regress) count; when that cannot be seen they run here
+             seen green on GitHub for this very commit (cloud_regress) count; when that cannot be seen, it says what would run on
+             this computer and stops, dry run too; --tests-here runs them here (KI-502)
   scan       <remote>/<branch>..HEAD, everything that goes public: paths (DIRECTOR/, CLAUDE.local.md,
              .claude/settings.local.json, Claude session transcripts), added lines and commit messages (the rules and
              the allow file of tools/privacy_scan.py, 3.0.0 B9: drive paths, user folders /Users/<name> \\Users\\<name>
@@ -93,8 +95,8 @@ Steps, in order; each prints `STEP <name>: OK | FAIL | SKIP | PLAN ...`, and a F
              words from privacy_banned.local.txt. An allowed hit needs an entry with its reason in
              tools/privacy_allow.txt. Any hit, or an allow file it cannot read, stops before anything is pushed
   lang       4.0.0 (P-LANG): lang_check.py on docs/*.md and templates/*.md of HEAD, against the config's "language"
-             (default zh-Hant-TW): a file that drifts to another language or mixes in simplified characters is a
-             `~` line and `STEP lang: WARN`; mainland-term reminders are only counted. Never stops
+             (default zh-Hant-TW): a file that is to a large part in another script is a
+             `~` line and `STEP lang: WARN`. Never stops
   plain      4.0.0 (P-PLAIN), dry run only: `lang_check.py --plain` on the 「PO 版」 part of the CHANGELOG section (a
              heading with PO 版 or 給 PO inside it): `~` lines and `STEP plain: WARN`; no such part is SKIP. Never stops
   requests   6.0.0 (KI-342, KI-347): request_ledger.py on <director>/REQUESTS.md against the commit that goes out: a request
@@ -124,6 +126,8 @@ Steps, in order; each prints `STEP <name>: OK | FAIL | SKIP | PLAN ...`, and a F
              through gh repo edit --description, then gh repo view must show it. A description with no version is left
              alone (SKIP: add one by hand); one that already says <version> is SKIP; no gh on this machine is SKIP
              (put the version in the description by hand)
+6.0.0 (KI-500, KI-502): with --execute the last four steps are first gone through without changing anything (rehearse): no gh, no access, a
+local tag elsewhere, a git without a name for the tag stop before the push, not between the push and the release.
 A rerun after a failure skips what is already done (branch already at HEAD, tag already at HEAD, release present).
 
 Config: the optional "release" object of director_work.json (--config), keys remote, branch, title ({version} is
@@ -138,7 +142,9 @@ Ends with `RELEASE: DRY_RUN|DONE|FAIL ...`. Exit codes: 0 dry run clean or relea
 Standard library plus git; gh only for the release step.
 """
 import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -414,6 +420,7 @@ def empty_tree(repo):
 class Release:
     def __init__(self, repo, config, execute, merge, version, director=None, first=False):
         self.repo, self.config, self.execute, self.merge, self.version = repo, config, execute, merge, version
+        self.tests_here = self.rehearsing = False
         self.first = first  # 5.0.0 (KI-091): --first-release, the remote has no such branch yet
         self.decisions = []  # 5.0.0 C4B T1: --decisions files for the ledger step (main sets them)
         self.ledger_repo_args, self.ledger_registry_arg = [], None  # 5.0.0 C4B T2: --ledger-repo / --ledger-registry
@@ -804,6 +811,16 @@ class Release:
         if partial:
             raise Stop(f"the selftest command runs only a part ({partial}): not release evidence",
                        f"set \"release\": {{\"selftest\": \"{DEFAULTS['selftest']}\"}} (the full run)")
+        # 6.0.1 (KI-508): DW's own whole self-test, of the repo that carries it, is what GitHub ran for this commit; any other command runs here, as before
+        if command[0] == sys.executable and re.fullmatch(r"(?:-\S+ |utf8 )*(?:\./)?tools/selftest\.py(?: --jobs[ =]\d+)?", " ".join(command[1:]).replace("\\", "/")) \
+                and (self.repo / "tools" / "regress_all.py").is_file():
+            seen, why = self.cloud_selftest()
+            if seen:
+                self.step("selftest", "OK", seen)
+                return
+            if not self.tests_here:
+                raise Stop(f"GitHub shows no green round of {(self.target or self.head())[:10]} with the whole self-test ({why}): it would run on this computer",
+                           "wait for a green selftest.yml round of this commit (a candidate/ branch starts one) and run again; or add --tests-here to run it on this computer")
         proc = run(command, self.repo)
         last = [l for l in (proc.stdout or "").splitlines() if l.strip()]
         if proc.returncode != 0:
@@ -827,6 +844,11 @@ class Release:
         if seen:
             self.step("regress", "OK", f"{seen} (tests added after {since})")
             return
+        many = self.new_tests(since)
+        if many != 0 and not self.tests_here:  # 6.0.0 (KI-502): nobody expects a release to keep this computer busy for hours
+            raise Stop(f"GitHub shows no green round of {(self.target or self.head())[:10]} with the new tests: 3 runs of {'the' if many is None else many} new test(s) "
+                       f"(added after {since}) would run on this computer",
+                       "wait for a green selftest.yml round of this commit (a candidate/ branch starts one) and run again; or add --tests-here to run them on this computer")
         command = [sys.executable, "-I", "-X", "utf8", str(HERE / "regress_all.py"), "--repo", str(self.repo), "--new", "--jobs", "3", "--timeout", "7200",
                    "--count", "3", "--since", since]
         proc = run(command, self.repo)
@@ -841,28 +863,75 @@ class Release:
                        "FLAKY_REGISTER.md and find the cause (docs/07), never rerun until it passes; commit, run again")
         self.step("regress", "OK", f"{verdict} (tests added after {since}, 3 runs each)")
 
-    def cloud_regress(self):
-        """6.0.0 (KI-492): what GitHub says of the new tests of this very commit, or None (then they run here, as before). The workflow file of the
-        commit must run every new test 2 more times (its whole self-test is the first), and the newest run of it for this commit must have ended
-        green, with those steps in it. Anything that cannot be read, is still running or is red is no proof."""
+    def new_tests(self, since):
+        """How many registered tests are newer than that version; None when that cannot be told."""
+        try:
+            spec = importlib.util.spec_from_file_location("dw_regress_all_release", HERE / "regress_all.py")
+            regress = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(regress)
+            return len(regress.new_here(self.repo, since=since)[1])
+        except (Exception, SystemExit):  # noqa: BLE001 - not told is not zero
+            return None
+
+    def cloud_round(self):
+        """6.0.0 (KI-492): (number, jobs, address) of the newest finished round of selftest.yml for this very commit when it is green, or (None, why, None).
+        GitHub is asked once for all steps (KI-508). The workflow file of the commit must run every new test 2 more times (its whole self-test is the first).
+        A round that has not ended says nothing (KI-502): the push to main starts a second one, and while it waited the tests ran here for hours.
+        Anything that cannot be read or is red is no proof."""
+        if ("cloud", self.target) not in self.known:
+            self.known["cloud", self.target] = self.ask_cloud()
+        return self.known["cloud", self.target]
+
+    def ask_cloud(self):
         flow = self.at_head(".github/workflows/selftest.yml") or ""
         counts = [int(n) for n in re.findall(r"^[^#\n]*regress_all\.py --new --count (\d+)", flow, re.M)]
         gh = shutil.which("gh")
         if not counts or min(counts) < 2 or not gh or not self.target:
-            return None
+            return None, "no gh here" if not gh else "its selftest.yml does not run the new tests again", None
         try:
             name = self.config["gh_repo"] or gh_repo_from_url(git(self.repo, "remote", "get-url", self.remote))
             if not name:
-                return None
+                return None, "the remote is not on GitHub", None
             asked = run([gh, "run", "list", "-R", name, "-c", self.target, "-w", "selftest.yml", "-L", "20", "--json", "databaseId,status,conclusion,headSha"], self.repo)
-            newest = max((r for r in json.loads(asked.stdout) if r["headSha"] == self.target), key=lambda r: r["databaseId"]) if asked.returncode == 0 else {}
-            if (newest.get("status"), newest.get("conclusion")) != ("completed", "success"):
-                return None
+            if asked.returncode != 0:
+                return None, "gh could not list the rounds", None
+            ended = [r for r in json.loads(asked.stdout) if r["headSha"] == self.target and r["status"] == "completed"]
+            if not ended:
+                return None, "no round of this commit has ended", None
+            newest = max(ended, key=lambda r: r["databaseId"])
+            if newest["conclusion"] != "success":
+                return None, f"run {newest['databaseId']}, the newest that ended, is {newest['conclusion']}", None
             asked = run([gh, "run", "view", str(newest["databaseId"]), "-R", name, "--json", "jobs"], self.repo)
-            ends = [s["conclusion"] for j in json.loads(asked.stdout)["jobs"] for s in j["steps"] if "new tests" in s["name"]] if asked.returncode == 0 else []
-        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+            if asked.returncode != 0:
+                return None, "gh could not show the round", None
+            return newest["databaseId"], json.loads(asked.stdout)["jobs"], f"https://github.com/{name}/actions/runs/{newest['databaseId']}"
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
+            return None, f"the answer of GitHub could not be read ({type(error).__name__})", None
+
+    def cloud_regress(self):
+        """What GitHub says of the new tests of this commit, or None: the steps that ran them again are in its round and green, or the one that names the
+        green round of these very files (KI-499)."""
+        number, jobs, _ = self.cloud_round()
+        try:
+            ends = [s["conclusion"] for j in jobs for s in j["steps"] if "new tests" in s["name"] and s["conclusion"] != "skipped"] if number else []
+        except (KeyError, TypeError):
             return None
-        return f"GitHub run {newest['databaseId']} of this commit is green, new tests run again in {len(ends)} jobs" if ends and set(ends) == {"success"} else None
+        return f"GitHub run {number} of this commit is green, new tests run again in {len(ends)} jobs" if ends and set(ends) == {"success"} else None
+
+    def cloud_selftest(self):
+        """6.0.1 (KI-508): (what GitHub says of the whole self-test of this commit, or None; why). Its round is green and has the job that counted what the
+        plan chose, or the self-test on Windows and on Linux, each with and without git, or the step that names the green round of these very files."""
+        number, jobs, address = self.cloud_round()
+        if not number:
+            return None, jobs
+        try:
+            green = {j["name"].split(" (")[0] for j in jobs if j["conclusion"] == "success"}
+            shown = any(s["name"].startswith("new tests, shown by round") and s["conclusion"] == "success" for j in jobs for s in j["steps"])
+        except (KeyError, TypeError, AttributeError):
+            green, shown = set(), False
+        if shown or "counted" in green or green >= {"selftest", "selftest-linux", "selftest-without-git", "selftest-linux-without-git"}:
+            return f"GitHub run {number} of this commit is green: {address}", ""
+        return None, f"run {number} ran only a part"
 
     def kept(self, version):
         """6.0.0 KI-407: everything the previous release offered is still there, or tools/KEPT.json says where it went and why."""
@@ -1051,20 +1120,18 @@ class Release:
         settings = settings or module.default_settings()
         names = [n for n in git(self.repo, "ls-tree", "-r", "--name-only", "HEAD", "--", "docs", "templates").splitlines()
                  if n.endswith(".md")]
-        drifted, terms = [], 0
+        drifted = []
         for name in names:
             shown = run(["git", "show", f"HEAD:{name}"], self.repo)
             if shown.returncode != 0:
                 continue
             result = module.analyze(shown.stdout, settings)
-            terms += "LANG_TERMS" in result["kinds"]
             if result.get("drift"):
                 drifted.append(name)
                 for line in result["lines"]:
-                    if line.startswith("~ WARN ") and "LANG_TERMS" not in line:
+                    if line.startswith("~ WARN "):
                         print(f"  ~ {name}: {line[2:]}")
         detail = (f"{len(names)} file(s) of docs/ and templates/ checked against {settings['user']}"
-                  + (f"; {terms} with LANG_TERMS reminders (lang_check.py <file> lists them)" if terms else "")
                   + "; never stops")
         self.step("lang", "WARN" if drifted else "OK", (f"{len(drifted)} file(s) not in {settings['label']}; "
                                                          if drifted else "") + detail)
@@ -1170,6 +1237,16 @@ class Release:
                        "look at the remote by hand before going on")
         self.step("push", "OK", f"ls-remote {self.branch} = {head}")
 
+    def rehearse(self, version):
+        """6.0.0 (KI-502): the steps that change something outside, gone through without changing it: what can stop one of them stops here."""
+        keep, self.execute, self.rehearsing, self.planned = self.planned, False, True, []
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                for step in (self.push, lambda: self.tag_step(version), lambda: self.release_step(version), lambda: self.describe_step(version)):
+                    step()
+        finally:
+            self.execute, self.rehearsing, self.planned = True, False, keep
+
     def remote_branch_sha(self):
         out = git(self.repo, "ls-remote", self.remote, f"refs/heads/{self.branch}")
         return out.split("\t")[0] if out else None
@@ -1187,13 +1264,16 @@ class Release:
             self.step("tag", "SKIP", f"{self.tag} is already on the remote at HEAD")
             return
         message = self.config["tag_message"].format(version=version)
-        if not self.execute:
-            self.planned.append(f"git tag -a {self.tag} -m {message!r} {head[:10]}; git push {self.remote} refs/tags/{self.tag}")
-            return
         local = git(self.repo, "rev-parse", "-q", "--verify", f"refs/tags/{self.tag}^{{commit}}", check=False)
         if local.returncode == 0 and local.stdout.strip() != head:
             raise Stop(f"a local tag {self.tag} points at {local.stdout.strip()[:10]}, not the checked commit {head[:10]}",
                        f"look at it (git show {self.tag}); delete the local one only if it is a mistake")
+        named = run(["git", "var", "GIT_COMMITTER_IDENT"], self.repo)
+        if local.returncode != 0 and named.returncode != 0:  # 6.0.0 (KI-500): the branch was public before git said so
+            raise Stop("git has no name and email here, and the tag needs them", "git config user.name and git config user.email in this repo, run again")
+        if not self.execute:
+            self.planned.append(f"git tag -a {self.tag} -m {message!r} {head[:10]}; git push {self.remote} refs/tags/{self.tag}")
+            return
         if local.returncode != 0:
             git(self.repo, "tag", "-a", self.tag, "-m", message, head)
         proc = git(self.repo, "push", self.remote, f"refs/tags/{self.tag}", check=False)
@@ -1210,7 +1290,7 @@ class Release:
         title = self.config["title"].format(version=version)
         gh = shutil.which("gh")
         kind = ["--prerelease"] if common.test_version(version) else ["--latest"]  # 6.0.0: a test version is never the latest one
-        if not self.execute and not (repo_name and gh):
+        if not self.execute and not self.rehearsing and not (repo_name and gh):
             self.planned.append(f"gh release create {self.tag} -R {repo_name or '<owner/name: set release.gh_repo>'} "
                                 f"--title {title!r} --notes-file <CHANGELOG section> {kind[0]} --verify-tag"
                                 + ("" if gh else "  (gh is not on PATH: --execute will stop here)"))
@@ -1312,6 +1392,8 @@ def main(argv=None):
     ap.add_argument("--version", help="the version to release (default: the VERSION file)")
     ap.add_argument("--merge", action="store_true", help="when HEAD and the remote branch diverged, merge into release/<version>")
     ap.add_argument("--execute", action="store_true", help="change the remote (default: dry run)")
+    ap.add_argument("--tests-here", action="store_true", help="6.0.0 (KI-502): when GitHub shows no green round of this commit, run the self-test and the new tests "
+                                                               "3 times on this computer (it can take hours); without it the release stops there")
     ap.add_argument("--first-release", action="store_true",
                     help="5.0.0: the remote has no such branch yet; the push creates it and every commit of HEAD is "
                          "scanned (without it a missing remote branch stops)")
@@ -1344,6 +1426,7 @@ def main(argv=None):
         return 2
     job = Release(repo, config, a.execute, a.merge, a.version, a.director, a.first_release)
     job.today = a.release_day
+    job.tests_here = a.tests_here
     job.decisions = a.decisions  # 5.0.0 C4B T1
     job.ledger_repo_args, job.ledger_registry_arg = a.ledger_repo, a.ledger_registry  # 5.0.0 C4B T2
     mode = "EXECUTE" if a.execute else "DRY_RUN"
@@ -1360,8 +1443,8 @@ def main(argv=None):
         job.size()  # 5.0.0 C3L4 (KI-170)
         job.rule_changes(version)  # 5.0.0 C3W hook #2 (KI-161)
         job.manual_steps()  # 5.0.0 C3W hook #2 (KI-040)
-        job.selftest()
         job.regress(version)  # 5.0.0 C2W (KI-004)
+        job.selftest()  # 6.0.0 (KI-502): after regress, which can stop at once; this takes its time
         job.scan()
         job.attribution()  # 5.0.0 C3L4 (KI-128)
         job.privacy()
@@ -1377,6 +1460,8 @@ def main(argv=None):
             job.planned.append(f"gh release create {job.tag} --verify-tag {'--prerelease' if common.test_version(version) else '--latest'}")
             job.planned.append(f"gh repo edit --description <version -> {version}>")
         else:
+            if a.execute:
+                job.rehearse(version)
             job.push()
             job.still_target("tag")
             job.tag_step(version)
