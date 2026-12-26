@@ -484,6 +484,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "through cdx_hook.py: he takes a yes back in another conversation, the prompt hook names it with the line that ends it, and the push is then stopped"
+    },
+    {
+      "name": "test_ki_510_git_reads_run_before_the_brief_and_nothing_else_of_git_does",
+      "ki": "KI-510",
+      "added": "6.0.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "before the brief git -C status, ls-remote by name and the other git reads run; -c, --output, --upload-pack, an address, an alias and every write wait"
     }
   ]
 }

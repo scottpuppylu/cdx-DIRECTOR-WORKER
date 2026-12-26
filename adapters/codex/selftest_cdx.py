@@ -727,7 +727,7 @@ class AdapterTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertDenied(self.hook("Bash", {"command": command}))
         dropped = self.mutant("cdx_checks", [('        if not (head == "git" and git_reads(words)):', "        if True:")])
-        self.assertDenied(dropped.check_tool(self.event("Bash", {"command": reads[0]}), self.director, self.repo))
+        self.assertDenied(dropped.check_tool(self.event("Bash", {"command": reads[-1]}), self.director, self.repo))  # clean is not in GIT_READS
         loose = self.mutant("cdx_checks", [("    return sub in GIT_READ_FORMS and not guard.git_change(sub, args)",
                                           "    return sub in GIT_READ_FORMS")])
         self.assertEqual(loose.check_tool(self.event("Bash", {"command": writes[1]}), self.director, self.repo), {})
@@ -2077,6 +2077,31 @@ class AdapterTest(unittest.TestCase):
             ran = run(sys.executable, *shlex.split(line)[1:])
             self.assertIn("結束的核准：G-1", ran.stdout, ran.stdout + ran.stderr)
             self.assertDenied(self.act("Bash", {"command": "git push origin main"}, first, session=a))
+
+    def test_ki_510_git_reads_run_before_the_brief_and_nothing_else_of_git_does(self):
+        self.install()
+
+        def stopped(command):
+            reply = cdx_checks.respond(self.event("Bash", {"command": command}), self.director)
+            return reply.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+        reads = ["git -C t7 status --short --branch", "git ls-remote origin refs/heads/main", "git ls-remote --heads origin",
+                 "git ls-remote", "git --no-pager -C t7 log -4 --oneline", "git log --pretty=oneline", "git rev-list --count HEAD",
+                 "git blame product.txt", "git show-ref", "git for-each-ref refs/heads", "git cat-file -p HEAD", "git grep -n initial",
+                 "git branch -a", "git tag -l", "git stash list", "git worktree list", "git remote -v", "git remote get-url origin",
+                 "git config --get user.name", "git reflog -n 5", "git notes list", "git symbolic-ref --short HEAD",
+                 "git -C t7 status; git ls-remote origin && git rev-parse main | Select-Object -First 1"]
+        self.assertEqual([c for c in reads if stopped(c)], [])
+        waits = ["git -c core.fsmonitor=evil status", "git -c alias.s=!evil s", "git -ccore.pager=evil log", "git --exec-path=x status",
+                 "git -p log", "git --git-dir=x status", "git diff --output=patch.txt", "git diff --outp=patch.txt",
+                 "git log --ext-diff -p", "git show --textconv HEAD", "git cat-file --filters HEAD:a", "git grep -Oevil initial",
+                 "git grep -nOevil initial", "git grep --open-files-in-pager=evil x", "git ls-remote --upload-pack=evil origin",
+                 "git ls-remote \"ext::sh -c evil\"", "git ls-remote https://example.invalid/x.git",
+                 "git ls-remote git@example.invalid:x.git", "git ls-remote ../elsewhere", "git st", "git -C t7 co main",
+                 "git fetch origin", "git remote update", "git remote add x y", "git branch topic", "git tag v1",
+                 "git config alias.s status", "git config --unset user.name", "git reflog expire --all", "git reflog drop main",
+                 "git stash", "git worktree add ../w", "git symbolic-ref HEAD refs/heads/x", "git -C status", "git commit -m x",
+                 "git -C t7 status; git -C t7 switch -c x", "git -C t7 status > out.txt"]
+        self.assertEqual([c for c in waits if not stopped(c)], [])
 
     def test_ki_486_the_language_reminder_of_a_stop_is_said_once(self):
         # 6.0.0: the stop keeps its reminders for the next step, and lang_check keeps its own line there too
@@ -3626,6 +3651,7 @@ def main(registered=(
         "test_ki_475_the_guard_answers_before_codex_stops_waiting",
         "test_ki_497_one_conversation_has_one_name_whatever_the_command_was_given",
         "test_ki_496_a_yes_taken_back_in_another_conversation_is_ended_by_the_line_the_hook_prints",
+        "test_ki_510_git_reads_run_before_the_brief_and_nothing_else_of_git_does",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

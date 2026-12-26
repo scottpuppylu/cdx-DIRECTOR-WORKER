@@ -508,22 +508,54 @@ def brackets_read(bare, part):
     return not opened
 
 
+# KI-510: the git commands that only read. A closed list: an alias or a subcommand nobody listed waits (the base's git_change
+# takes every name it does not know for no change). Which forms of a listed one change something is that git_change.
+GIT_READS = {"status", "log", "show", "diff", "whatchanged", "range-diff", "rev-parse", "rev-list", "ls-files", "ls-tree", "ls-remote",
+             "cat-file", "blame", "describe", "shortlog", "show-ref", "for-each-ref", "merge-base", "name-rev", "cherry", "grep",
+             "check-ignore", "count-objects", "version", "branch", "tag", "stash", "worktree", "remote", "config", "reflog", "notes",
+             "symbolic-ref"}
+# global options that change no setting (-C only names the folder); -c, --exec-path, --git-dir and -p wait
+GIT_PLAIN_OPTIONS = {"--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs"}
+# options that write a file or start another program; git also takes the start of a long one (--outp)
+GIT_RUNS = ("--output", "--ext-diff", "--textconv", "--filters", "--open-files-in-pager", "--upload-pack", "--exec", "--paginate")
+REMOTE_LOOK = {"--heads", "--branches", "-h", "-b", "--tags", "-t", "--refs", "-q", "--quiet", "--symref", "--get-url", "--exit-code"}
+
+
+def git_readonly(words):
+    """True when git WORDS may run before the brief: it reads, sets nothing for itself and starts no other program."""
+    guard = base_guard()
+    if guard is None:
+        return False
+    at = 1
+    while at < len(words) and words[at].startswith("-"):
+        if words[at] != "-C" and words[at] not in GIT_PLAIN_OPTIONS:
+            return False
+        at += 2 if words[at] == "-C" else 1
+    if at >= len(words) or words[at] not in GIT_READS:
+        return False
+    sub, args = words[at], words[at + 1:]
+    named = [arg.split("=", 1)[0] for arg in args if arg.startswith("--") and arg != "--text"]
+    if any(len(name) > 3 and (name.startswith(GIT_RUNS) or any(long.startswith(name) for long in GIT_RUNS)) for name in named):
+        return False
+    plain = [arg for arg in args if not arg.startswith("-")]
+    if sub == "ls-remote":  # a remote by its name; an address (also ext::) can start a program
+        return all(arg in REMOTE_LOOK for arg in args if arg.startswith("-")) \
+            and all(re.fullmatch(r"\w[\w./*-]*" if n else r"\w[\w.-]*", arg) for n, arg in enumerate(plain))
+    if sub == "grep" and any(re.match(r"-[A-Za-z]*O", arg) for arg in args) or sub == "reflog" and plain[:1] in (["drop"], ["write"]):
+        return False
+    return not guard.git_change(sub, args)
+
+
 def readonly(words):
-    if not words or any(arg.startswith(("--output", "--ext-diff", "--textconv", "--paginate", "--pre",
-                                        "--hostname", "--upload-pack")) for arg in words[1:]):
+    if not words:
         return False
     head = words[0].casefold()
-    if head in READ_COMMANDS:
-        return True
-    if head != "git" or len(words) < 2:
+    if head == "git":
+        return git_readonly(words)  # first: --pre below is rg's, and git log --pretty only prints
+    if any(arg.startswith(("--output", "--ext-diff", "--textconv", "--paginate", "--pre",
+                           "--hostname", "--upload-pack")) for arg in words[1:]):
         return False
-    if words[1] == "worktree":
-        return words[2:3] == ["list"]
-    if words[1] == "branch":
-        return words[2:] in ([], ["--list"], ["--show-current"])
-    if words[1] == "remote":
-        return words[2:] in ([], ["-v"], ["--verbose"])
-    return words[1] in {"status", "log", "show", "rev-parse", "diff", "ls-files", "ls-tree"}
+    return head in READ_COMMANDS
 
 
 def program(word):
