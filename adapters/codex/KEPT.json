@@ -1792,6 +1792,140 @@
    "name": "tools/lang_vocab_gen.py",
    "changed": "字表和詞表拿掉了，產生它的工具跟著拿掉",
    "because": "KI-514：語言檢查不再靠字表或詞表，也不擋任何東西，由模型照前後文判斷（使用者 2026-12-26：「就說了不要用字在程式檔，這種字詞判斷給程式漏洞永遠改不完」）"
+  },
+  {
+   "kind": "old test",
+   "name": "test_doctor",
+   "checks": [
+    "setup --runtime-guard back to remind:"
+   ],
+   "because": "KI-418：計劃第 8 節「所有動作預設只提醒」改成：六件先問的事沒有同意紀錄就停，不分模式和身分（變嚴，使用者 12-22：「該限制的是 AI 可能造成的損害」）"
+  },
+  {
+   "kind": "old test",
+   "name": "test_doctor",
+   "checks": [
+    "doctor a hook_guard.py that is not there is NOT_ENFORCED:"
+   ],
+   "because": "KI-419：指令改成啟動 safe_hook_guard.py，舊測試換不到檔名；新測試換對檔名後照樣是 NOT_ENFORCED"
+  },
+  {
+   "kind": "old test",
+   "name": "test_release_222",
+   "checks": [
+    "release 2.2.2: push and tag verified by ls-remote",
+    "release 2.2.2: a rerun skips what is done"
+   ],
+   "because": "KI-502：沒有 GitHub 倉庫或沒有 `gh` 時，發版在推送之前就停下（總監決定 2026-12-26），以前推完、打完標籤才停；舊測試的假倉庫沒有 GitHub，所以看不到推送。新的同名測試給一個假的 gh，推送、標籤和原來的突變都照樣驗"
+  },
+  {
+   "kind": "old test",
+   "name": "test_release_delivery_300",
+   "checks": [
+    "release B3: --execute pushes and tags the delivered commit",
+    "mutation release B3: without the ls-remote recheck",
+    "mutation release B3: pushing HEAD at push time",
+    "mutation release B3: HEAD remembered"
+   ],
+   "because": "KI-502：沒有 GitHub 倉庫或沒有 `gh` 時，發版在推送之前就停下（總監決定 2026-12-26），以前推完、打完標籤才停；舊測試的假倉庫沒有 GitHub，所以看不到推送。新的同名測試給一個假的 gh，推送、標籤和原來的突變都照樣驗"
+  },
+  {
+   "kind": "old test",
+   "name": "test_govern_release_400",
+   "checks": [
+    "release 4.0.0: with --reason the third release goes on",
+    "release 4.0.0: a rerun of the tagged release",
+    "mutation release 4.0.0: without the stop --execute"
+   ],
+   "because": "KI-502：沒有 GitHub 倉庫或沒有 `gh` 時，發版在推送之前就停下（總監決定 2026-12-26），以前推完、打完標籤才停；舊測試的假倉庫沒有 GitHub，所以看不到推送。新的同名測試給一個假的 gh，推送、標籤和原來的突變都照樣驗"
+  },
+  {
+   "kind": "old test",
+   "name": "test_ki_004_release_runs_new_tests_3x",
+   "checks": [
+    "ki 004 release: a new passing test passes 3 runs",
+    "ki 004 release: a failing new test stops",
+    "mutation ki 004 release:"
+   ],
+   "because": "KI-502：雲端看不到綠燈時，發版不再自己在使用者的電腦跑幾小時，改成說明會跑什麼並停下（總監決定 2026-12-26）；加 --tests-here 就和以前一樣跑，新的同名測試照這條路驗"
+  },
+  {
+   "kind": "old test",
+   "name": "test_lang_check_400",
+   "checks": [
+    "lang 4.0.0: zh-Hant with simplified characters is LANG_SCRIPT:",
+    "lang 4.0.0: --po makes a drift an ERROR, exit 1:",
+    "lang 4.0.0: --po makes simplified characters an ERROR:",
+    "lang 4.0.0 hook: stop blocks a drifted last_assistant_message once",
+    "lang 4.0.0 hook: stop without last_assistant_message reads the transcript:",
+    "lang 4.0.0: vocabulary.json names the word lists' source",
+    "lang 4.0.0: simplified-only characters hold",
+    "lang 4.0.0: mainland terms map to Taiwan terms:",
+    "test_lang_check_400 DIED: AttributeError: module 'lang_check_400_real' has no attribute 'vocabulary'"
+   ],
+   "because": "KI-514：語言檢查不再靠字表或詞表，也不擋任何東西，由模型照前後文判斷（使用者 2026-12-26：「就說了不要用字在程式檔，這種字詞判斷給程式漏洞永遠改不完」）",
+   "by": "test_lang_check_400"
+  },
+  {
+   "kind": "old test",
+   "name": "test_ki_334_project_word_list",
+   "checks": [
+    "ki334 the sample word is warned about without a list:"
+   ],
+   "because": "KI-514：語言檢查不再靠字表或詞表，也不擋任何東西，由模型照前後文判斷（使用者 2026-12-26：「就說了不要用字在程式檔，這種字詞判斷給程式漏洞永遠改不完」）",
+   "by": "test_ki_334_project_word_list"
+  },
+  {
+   "kind": "old test",
+   "name": "test_safety_400",
+   "checks": [
+    "n5: every good / bad sample gives its exit and text (format_check.py samples):",
+    "n5: a sample pair given the wrong way round fails the runner:"
+   ],
+   "because": "KI-514：語言檢查不再靠字表或詞表，也不擋任何東西，由模型照前後文判斷（使用者 2026-12-26：「就說了不要用字在程式檔，這種字詞判斷給程式漏洞永遠改不完」）",
+   "by": "test_safety_400"
+  },
+  {
+   "kind": "looser",
+   "name": "test_lang_check_400",
+   "tool": "lang_check.py",
+   "call": "drift.md\", \"--po\"",
+   "user_words": "就說了不要用字在程式檔，這種字詞判斷給程式漏洞永遠改不完",
+   "covers": "KI-514：語言檢查不再擋回覆、交件或派工，只在整段換成別種文字時提醒一行"
+  },
+  {
+   "kind": "looser",
+   "name": "test_lang_check_400",
+   "tool": "lang_check.py",
+   "call": "hans.md\", \"--po\"",
+   "user_words": "就說了不要用字在程式檔，這種字詞判斷給程式漏洞永遠改不完",
+   "covers": "KI-514：語言檢查不再擋回覆、交件或派工，只在整段換成別種文字時提醒一行"
+  },
+  {
+   "kind": "looser",
+   "name": "test_lang_check_400",
+   "tool": "lang_check.py",
+   "call": "\"--hook\", \"stop\"",
+   "user_words": "就說了不要用字在程式檔，這種字詞判斷給程式漏洞永遠改不完",
+   "covers": "KI-514：語言檢查不再擋回覆、交件或派工，只在整段換成別種文字時提醒一行"
+  },
+  {
+   "kind": "looser",
+   "name": "test_safety_400",
+   "tool": "lang_check.py",
+   "call": "lang_bad.md\", \"--po\"",
+   "user_words": "就說了不要用字在程式檔，這種字詞判斷給程式漏洞永遠改不完",
+   "covers": "KI-514：語言檢查不再擋回覆、交件或派工，只在整段換成別種文字時提醒一行"
+  },
+  {
+   "kind": "old test",
+   "name": "test_lang_check_400",
+   "checks": [
+    "regress_all: internal error (AttributeError)",
+    "no result: exit 2"
+   ],
+   "because": "KI-514：舊測試呼叫字表讀取函式 vocabulary()，這個函式和字表一起拿掉了（使用者 2026-12-26），舊測試在這裡中斷。把那一行跳過再跑，其餘沒過的都是字表、詞表、用字擋下回覆這幾項，和空白檔改報 NOT_CHECKED",
+   "by": "test_lang_check_400"
   }
  ]
 }
