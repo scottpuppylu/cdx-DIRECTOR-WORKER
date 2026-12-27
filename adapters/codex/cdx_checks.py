@@ -20,7 +20,7 @@ import cdx_consent
 from cdx_setup import director_config, doctor_command, hooks_enabled
 from cdx_lifecycle import (UNSENT, Delivery, hear, keep, resume_failure, resume_told, tell, waiting_notices,
                            CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
-                           code_text, js_string, language, language_line, nested_tools, patch_targets, pre_tool,
+                           code_text, js_string, language, language_line, nested_tools, patch_in_code, patch_targets, pre_tool,
                            record_rules, shell_commands, shell_view, stopping)
 from runtime import TOOLS, Refused, base_module, checkout, contained, git, primary, specification, tool
 
@@ -78,7 +78,7 @@ MCP_CONSENT = {"send": "send", "post": "send", "share": "send", "forward": "send
 TOLD_TO_RUN = {
     "stop_gate.py": ("check wake leftovers timers timer-add timer-done", "config= window= reset= from-usage write no-os-wake margin= id= at= what= by= message= strict"),
     "wake_os.py": ("wakes list", "config="), "pause_ctl.py": ("procs stop", "director= root= pause settle="), "_runtime.py": ("", "config= check"),
-    "have_it.py": ("find stopped siblings lessons decisions told", "director= max= files+ about= foundation"), "notices.py": ("report answer", "text="),
+    "dw.py": ("have list", "repo="), "have_it.py": ("find stopped siblings lessons decisions told", "director= max= files+ about= foundation"), "notices.py": ("report answer", "text="),
     "loop_guard.py": ("scan", "audit= transcript= no-subagents session= json out="), "poll_hint.py": ("report", "log= since= days= window= times= json"),
     "worktree.py": ("status cwd same merged", ""), "audit_log.py": ("verify head cite", "log="), "handoff.py": ("export verify", "director="),
     "request_ledger.py": ("later waits mentions handover", "director= on= key= answer="), "spec_gate.py": ("check", "brief="),
@@ -190,6 +190,8 @@ def denial(reason, rule="CDX_CANNOT_CHECK", way=None):
 def base_denial(reason):
     """A stop given by a base check (pre_tool): under the base rule it names, else as a call that cannot be checked."""
     text = str(reason).strip()
+    if text.startswith("HINT H-"):  # 6.1.0 (KI-540): held once for a second look; its own words say how to go on
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}
     found = BASE_RULE.match(text)
     if not found:
         return denial(text)
@@ -279,9 +281,8 @@ def rules_file_probes(call, work):
         paths = patch_targets(call, work) or [Path(cwd) / data[field] for field in PATH_FIELDS
                                               if isinstance(data.get(field), str) and data[field]]
     elif name in CODE_TOOLS:
-        code = code_text(call)
-        if code is not None and ("apply_patch" in nested_tools(call) or PATCH_PATH.search(code)):
-            body = code if PATCH_PATH.search(code) else code.replace("\\n", "\n")
+        body = patch_in_code(call)
+        if body is not None:
             paths = patch_targets({"tool_input": {"command": body}, "cwd": call.get("cwd")}, work)
     probes = [{"tool_name": "Edit", "tool_input": {"file_path": str(path)}, "cwd": cwd} for path in paths]
     if name in SHELL_TOOLS or name in CODE_TOOLS:
@@ -477,165 +478,26 @@ PY_KEYWORDS = {"encoding", "errors", "newline", "mode", "sep", "end", "flush", "
 
 
 @lru_cache(maxsize=1)
-def secret_rule():
-    """(G50 of the base rules, its file names, the ones it leaves out): the one list of credential files, none of its own here."""
-    rules = base_guard().load_rules(str(TOOLS / "guard_rules.json"))["rules"]
-    rule = next((r for r in rules if r["id"] == "G50"), {"match": []})
-    names = lambda *keys: sorted({glob for match in base_guard().as_list(rule["match"]) for key in keys for glob in match.get(key, [])})  # noqa: E731
-    return rule, names("globs", "path_args"), names("except", "path_except")
+def secret_rules():
+    return [r for r in base_guard().load_rules(str(TOOLS / "guard_rules.json"))["rules"] if r["category"] == "secret"]
 
 
 def secret_file(texts, folder):
-    """The first of these texts that is the name of a credential file, or None."""
-    guard, (_, globs, left_out) = base_guard(), secret_rule()
-    home = guard.rule_path(str(Path.home()), None)
-    return next((text for text in sorted(texts) if text and len(text) < 260 and not re.search(r"[\r\n\0]", text)
-                 and guard.path_word_hit(globs, left_out, text, str(folder), home)), None)
+    """The first of these texts that is the name of a credential file (the base's list and its way to compare), or None."""
+    named = base_guard().secret_by_name(secret_rules(), str(folder), base_guard().rule_path(str(Path.home()), None))
+    return next((text for text in sorted(texts) if text.strip() and len(text) < 260 and not re.search(r"[\r\n\0]", text) and named(text)), None)
 
 
-COPIES = {"copy", "copy2", "copyfile", "copytree", "move"}  # of shutil: the first word is read
-
-
-def python_files(tree):
-    """(names, sure, texts) of parsed Python code: the files it reads as far as the code itself says (text, a name set to text, a list a loop goes
-    over, Path(...) / ..., text + text), whether that is every file it reads, and all texts in it, joined ones too. A text that is only compared with
-    != or `not in` names a file that is left out."""
-    import ast
-    nodes, bound, worth = list(ast.walk(tree)), {}, {}
-    apart = {id(part) for node in nodes if isinstance(node, ast.Compare) and all(isinstance(op, (ast.NotEq, ast.NotIn)) for op in node.ops) for part in ast.walk(node)}
-
-    def bind(target, how, value):
-        if isinstance(target, ast.Name):
-            bound.setdefault(target.id, []).append((how, value))
-            told.add(id(target))
-
-    told = set()
-    for node in nodes:
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                bind(target, "is", node.value)
-        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
-            bind(node.target, "is", node.value)
-        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
-            bind(node.target, "in", node.iter)
-    for node in nodes:  # bound in any other way: not known
-        name = node.id if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load) and id(node) not in told else node.arg if isinstance(node, ast.arg) else None
-        if name:
-            bound.setdefault(name, []).append(("other", node))
-        if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
-            bound.setdefault(node.target.id, []).append(("other", node))
-
-    def every(parts, join):
-        found = {""} if parts else None
-        for n, part in enumerate(parts):
-            if part is None or found is None or len(found) * len(part) > 200:
-                return None
-            found = {join(a, b) if n else b for a in found for b in part}
-        return found
-
-    def union(parts):
-        parts = list(parts)
-        return None if not parts or None in parts else set().union(*parts)
-
-    def of(node, many=False):
-        key = (id(node), many)
-        if key not in worth:
-            worth[key] = None  # a name set from itself is not known
-            worth[key] = members(node) if many else text(node)
-        return worth[key]
-
-    def slash(a, b):
-        return b if re.match(r"[\\/]|[A-Za-z]:", b) else f"{a}/{b}"
-
-    def members(node):
-        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
-            return union(of(part) for part in node.elts)
-        if isinstance(node, ast.Name):
-            return union(of(value, True) if how == "is" else None for how, value in bound.get(node.id, []))
-        return None
-
-    def text(node):
-        if isinstance(node, ast.Constant):
-            return {node.value} if isinstance(node.value, str) else {node.value.decode("utf-8", "replace")} if isinstance(node.value, bytes) else None
-        if isinstance(node, ast.Name):
-            return union(of(value, how == "in") if how != "other" else None for how, value in bound.get(node.id, []))
-        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
-            return every([of(node.left), of(node.right)], slash if isinstance(node.op, ast.Div) else str.__add__)
-        if isinstance(node, ast.JoinedStr):
-            return every([of(part) for part in node.values], str.__add__)
-        if isinstance(node, ast.FormattedValue):
-            return of(node.value) if node.conversion == -1 and node.format_spec is None else None
-        if isinstance(node, ast.IfExp):
-            return union([of(node.body), of(node.orelse)])
-        if isinstance(node, ast.Subscript):
-            return of(node.value, True)
-        if isinstance(node, ast.Call) and not node.keywords:
-            owner = getattr(node.func, "value", None)
-            name = getattr(node.func, "id", "") if owner is None else getattr(node.func, "attr", "")
-            if name in ("Path", "PurePath", "str", "join") and node.args and (name != "join" or isinstance(owner, ast.Attribute)):  # os.path.join
-                return every([of(part) for part in node.args], slash)
-            if name == "joinpath" and owner is not None:
-                return every([of(owner), *(of(part) for part in node.args)], slash)
-            if name in ("resolve", "absolute", "as_posix", "expanduser") and owner is not None and not node.args:
-                return of(owner)
-        return None
-
-    names, sure = set(), True
-    for node in nodes:
-        if not isinstance(node, ast.Call):
-            continue
-        owner = node.func.value if isinstance(node.func, ast.Attribute) else None
-        name = node.func.attr if owner is not None else getattr(node.func, "id", "")
-        first = node.args[0] if node.args else next((word.value for word in node.keywords if word.arg in ("file", "src")), None)
-        if name == "open":
-            at = 1 if owner is None or isinstance(owner, ast.Name) and owner.id in ("io", "codecs", "os") else 0
-            mode = next((word.value for word in node.keywords if word.arg == "mode"), node.args[at] if len(node.args) > at else None)
-            if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and re.fullmatch("[wax][bt]?", mode.value):
-                continue  # it only writes
-            looked = [first] if at else [owner]
-        elif name in ("read_text", "read_bytes") and owner is not None:
-            looked = [owner]
-        elif name in COPIES and first is not None:
-            looked = [first]
-        else:
-            continue
-        for part in looked:
-            found = of(part) if part is not None else None
-            names |= found or set()
-            sure = sure and found is not None
-    texts = set().union(*(of(node) or set() for node in nodes if id(node) not in apart and isinstance(node, (ast.Constant, ast.BinOp, ast.JoinedStr, ast.Call))), set())
-    return names, sure, texts
-
-
-def python_secret(command, folder):
-    """The credential file that Python code written on this line reads, or None. The base looks at the files `cat` and its like name (G50), at none
-    that code opens. Like the base with a write (KI-219): when the code works out which file it reads, each one the line names counts."""
-    import ast
-    import textwrap
-    import warnings
+def shows_secret(command, call, folder):
+    """The denial when this line shows a password, a key or a token (the base rules G50, G51, G52, and code that opens such a file: KI-563), else None.
+    `--hook pre-tool` of the base looks at none of its rules files, so on Codex `cat .env` ran in 6.0.1; the rules are the base's, asked here."""
     guard = base_guard()
-    if guard is None or not isinstance(command, str) or not re.search("py", command, re.I):
-        return None
-    for shell in ("bash", "powershell"):
-        codes, commands = [], list(guard.simple_commands(guard.FD_DUP.sub(" ", command), shell))
-        words = {str(word) for name, rest in commands if guard.interpreter(name, rest)[0] for word in rest}
-        try:
-            guard.read_inline(command, shell, commands, str(folder), None, codes)
-        except (RecursionError, ValueError, IndexError, KeyError, TypeError, AttributeError, re.error):  # as inline_writes: each word may be the file
-            found = secret_file(words, folder)
-            if found:
-                return found
-        for code in dict.fromkeys(codes):
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    names, sure, texts = python_files(ast.parse(textwrap.dedent(code).strip()))
-            except (SyntaxError, ValueError, RecursionError, MemoryError):
-                continue  # Python runs nothing of it either
-            found = secret_file(names if sure else names | texts | {word for word in words if word not in codes}, folder)
-            if found:
-                return found
-    return None
+    if guard is None:
+        return denial("讀不到基板 hook_guard，無法確認這一行會不會印出密碼。")
+    rules = {rule["id"]: rule for rule in secret_rules()}
+    view = dict(cdx_consent.as_base(call, command), **({"cwd": str(folder)} if folder else {}))
+    hits = [hit for hit in guard.decide({"schema_version": 1, "rules": list(rules.values())}, "worker", view, TOOLS / "guard_rules.json") if hit[1] in rules and hit[0] != "none"]
+    return denial(hits[0][2], hits[0][1], rules[hits[0][1]]["allowed"]) if hits else None
 
 
 def python_reads(line, folder="."):
@@ -682,7 +544,7 @@ def python_reads(line, folder="."):
     if own & (PY_CALLS | {"json"}) or any(name.startswith("_") for name in own) or not all(map(known, nodes)):
         return False
     try:
-        names, sure, texts = python_files(tree)
+        names, sure, texts = base_guard().python_files(tree)
     except RecursionError:
         return False
     return sure and folder is not None and secret_file(names | texts, folder) is None
@@ -1008,7 +870,7 @@ def operator(call, director, work, command, words):
     if folder is None:
         return denial("這段程式的 workdir 看不出是哪個資料夾：把這個命令單獨跑，workdir 直接寫出來。")
     exact = cdx_consent.words_in(command)
-    why = cdx_consent.refusal(call, exact, folder)
+    why = cdx_consent.refusal(cdx_consent.as_base(call, command), exact, folder)
     if why:
         return denial(why, "CDX_IRREVERSIBLE")
     released(call, director, work, " ".join(exact))
@@ -1107,11 +969,9 @@ def check_command(command, call, director, work):
     if command == doctor_command(work, director):
         return {}
     folder = run_folder(call, work)
-    secret = python_secret(command, folder or work)
+    secret = shows_secret(command, call, folder)
     if secret:
-        rule = secret_rule()[0]
-        return denial(f"{rule['reason']} (the Python code on this line reads {secret!r}, or works out what it reads and names that)", rule["id"],
-                      f"{rule['allowed']}; code that reads other files names them as quoted text")
+        return secret
     words = command_words(command)
     if reads(command, folder=folder, helps=lambda part: cdx_consent.own_script(cdx_consent.words_in(part))[1] in (["--help"], ["-h"])
              and told_to_run(call, director, work, part.strip())):
@@ -1263,6 +1123,7 @@ def check_tool(call, director, work):
     return gate(director)
 
 
+JUDGED = {}  # KI-556: "result": the answer to this call as soon as nothing is left that could stop it; cdx_hook.py gives it when the time ends
 COMMITS = []  # what to mark as given once the answer is out
 
 
@@ -1297,7 +1158,7 @@ def opening(call, director):
 
 
 # A command a hook prints for the agent to run, however it is written: the bare name, a path, quoted or not.
-PRINTED_COMMAND = re.compile(r"""((?:cdx_)?consent\.py["']? (?:messages|show|read|grant|status|ready|done|judged|small|tool))(?![\w-])"""
+PRINTED_COMMAND = re.compile(r"""((?:cdx_)?consent\.py["']? (?:messages|show|read|grant|status|ready|done|judged|small|tool|checked))(?![\w-])"""
                              r"""(?! --(?:session|transcript))""")
 
 
@@ -1319,11 +1180,42 @@ def respond(call, director):
     return name_thread(result, thread) if path and cdx_consent.main_thread(path) else result
 
 
+def own_memory(call):
+    """Is this Codex tidying its own memory? It does so in a conversation of its own, which starts beside the user's, runs in <Codex home>/memories (a git
+    folder) and takes the hooks of the project along. 6.0.1 took it for a hook of the wrong project: every command of it was stopped, and the project got a
+    line about a check that did not end. Seen in the logs of a real Codex 0.180.0, 2026-12-27. A call that works in another folder is not this."""
+    roots = [cdx_consent.codex_home() / name for name in ("memories", "memories_v2")]
+    here = Path(call["cwd"])
+    root = next((root for root in roots if root.is_dir() and contained(here, root)), None)
+    if root is None or call.get("hook_event_name") != "PreToolUse":
+        return root is not None
+    body = patch_in_code(call)
+    paths = patch_targets(call if body is None else {"tool_input": {"command": body}, "cwd": call["cwd"]}, here)
+    data = call.get("tool_input")
+    paths += [here / data[field] for field in PATH_FIELDS if isinstance(data, dict) and isinstance(data.get(field), str) and data[field]]
+    folder = run_folder(call, here)
+    return folder is not None and all(contained(path, root) for path in (folder, *paths))
+
+
+def memory_call(call, director):
+    """What is checked there: what no work may do (the base guard: a push, a delete git cannot bring back, the dangerous commands; and showing a password).
+    Not the brief, the quota or the reminders of the project, and nothing said there is taken for words of the user."""
+    if call.get("hook_event_name") != "PreToolUse":
+        return {}
+    blocked, _ = pre_tool(call, director, usage=False)
+    if blocked:
+        return base_denial(blocked)
+    commands = (shell_commands(call) if call.get("tool_name") in (*SHELL_TOOLS, *CODE_TOOLS) else []) or []
+    return next(filter(None, (shows_secret(command, call, call["cwd"]) for command in commands)), {})
+
+
 def answer(call, director):
     event = call.get("hook_event_name")
     if event not in ("PreToolUse", "PostToolUse", "SessionStart", "SubagentStart", "PostCompact", "UserPromptSubmit",
                      "Stop"):
         return {}
+    if own_memory(call):
+        return memory_call(call, director) if hooks_enabled(director) else {}
     work = checkout(call["cwd"], timeout=2)
     if primary(work, timeout=2) != director.parent or director.name != "DIRECTOR":
         raise Refused("這個 Hook 和目前專案的 DIRECTOR 不相符")
@@ -1337,7 +1229,9 @@ def answer(call, director):
         # `note` from the base hook_guard: they are handed on whatever this hook decides.
         # 6.0.0 (KI-359): as additionalContext, which the Codex hooks page calls model-visible context. It was a
         # systemMessage until +cdx.19: that is a warning in the UI, so the agent never got it.
-        if result.get("hookSpecificOutput", {}).get("permissionDecision") != "deny":  # after a deny they wait for the next call
+        if result.get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
+            JUDGED["result"] = dict(result, **({"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}} if note else {}))
+            # after a deny they wait for the next call
             note = "\n".join(filter(None, [note, *after_calls(call, director, work, note)]))
         if note:
             result.setdefault("hookSpecificOutput", {"hookEventName": event})["additionalContext"] = note
@@ -1370,8 +1264,8 @@ def answer(call, director):
     if event in ("SessionStart", "SubagentStart") and call.get("session_id"):
         if event == "SessionStart" or call.get("agent_id"):
             record_rules(director, call["session_id"], call.get("agent_id"))
-    message = (f"{language_line(director)}\n讀 {director.parent / 'AGENTS.md'} 和 {director / 'INDEX.md'}。"
-               "照專案語言續接。不要重問已確認的需求。")
+    again = "" if call.get("source") == "startup" else f"{director.parent / 'AGENTS.md'} 和 "  # Codex has loaded it by then; ten of ten runs read it twice
+    message = f"{language_line(director)}\n讀 {again}{director / 'INDEX.md'}。照專案語言續接。不要重問已確認的需求。"
     if event == "PostCompact":  # KI-405: SessionStart (source compact) gives the model this text; here only the UI showed it
         return {}
     if event == "SessionStart":  # KI-359: a new conversation gets the reminders that wait for it (main() marks them given)
@@ -1457,7 +1351,9 @@ def main(answer=show):
             raise Refused("Hook 輸入須為 JSON 物件")
         event = data.get("hook_event_name", event)
         delivery = Delivery(data, args.director)
+        JUDGED.clear()
         result = respond(data, args.director.resolve(strict=True))
+        JUDGED["result"] = result
     except Exception as error:  # noqa: BLE001 - a hook that dies lets the call through (Codex fails open)
         # 6.0.0: a busy PC is no verdict on the call. GitSilent: the base's own `git gave no answer`
         if isinstance(error, subprocess.TimeoutExpired) or type(error).__name__ == "GitSilent":

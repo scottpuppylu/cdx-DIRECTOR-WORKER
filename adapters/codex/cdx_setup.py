@@ -28,7 +28,7 @@ INSTALLED_SKILL = ".agents/" + SKILL
 # checkout 2 + primary 2 + hook_guard 10 + usage_line 5 + spec_gate 5 = 24 s, and for a deny the action log line
 # (5.0.0 KI-198: git common dir 2 + lock wait 3) = 29 s; Stop: 2 + 2 + 5 + 5 = 14 s), with room for Python start-up;
 # selftest_cdx locks this. Codex reads it as seconds. It is part of the definition the user trusted: another number would switch
-# the hooks off until he trusts them again, so the 60 / 90 s of the base (KI-432) are not taken over; cdx_hook.LIMIT answers first.
+# the hooks off until he trusts them again, so the 60 / 90 s of the base (KI-432) are not taken over; cdx_hook.LIMIT (half of it, counted from the start of the process: KI-556) answers first.
 HOOK_TIMEOUT = 40
 # 6.0.0 (KI-479): from this version on Codex stops a call whose guard did not start, died or was cut off, when the hook says
 # onFailure: block (openai/codex#62831); an older one ignores the word. The word is part of what the user trusted, as the timeout is: written

@@ -4,6 +4,7 @@ from contextlib import nullcontext, redirect_stdout
 import datetime
 import importlib.util
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -703,9 +704,11 @@ class AdapterTest(unittest.TestCase):
         used = spent(cdx_lifecycle)
         self.assertGreaterEqual(max(used), 19, used)
         self.assertLessEqual(max(used) + 10, limit, used)
-        self.assertLess(max(used), cdx_hook.LIMIT, used)  # the launcher does not cut off checks that would still end
+        # 6.1.0 (KI-556): the launcher answers at half of the limit, counted from the start of the process: before the worst case here, in which every step
+        # uses all of its time. That call is stopped with "run it again", as the step that takes too long would do itself
+        self.assertLessEqual(2 * cdx_hook.LIMIT, limit)
         unbounded = self.mutant("cdx_lifecycle", [("        if left <= 0:", "        if False:"),
-                                                  ("timeout=min(STEP_TIMEOUT, left))", "timeout=GUARD_BUDGET)")])
+                                                  ("timeout=min(GUARD_STEP, left))", "timeout=GUARD_BUDGET)")])
         self.assertGreater(max(spent(unbounded)) + 10, limit)
 
     def test_reading_tools_keep_hook_guard_and_skip_usage_and_spec(self):
@@ -1578,7 +1581,7 @@ class AdapterTest(unittest.TestCase):
         said = self.user_rollout("那個分支就照你講的處理", name="rollout-a.jsonl")
         shown = self.consent("messages", said)
         self.assertIn("[user-message-0]", shown)
-        self.assertIn("沒有記錄使用者同意", self.reason(self.act(*push, said)))
+        self.assertRegex(self.reason(self.act(*push, said)), "沒有記錄使用者同意|查不到紀錄")
         self.assertIn("CONSENT: GRANTED", self.consent("grant", said, "--message", "user-message-0", words=words))
         self.assertEqual(self.without_hints(self.act(*push, said)), {})
         for command in ('git commit -m "x"', "git status"):
@@ -1594,7 +1597,7 @@ class AdapterTest(unittest.TestCase):
         # the yes covers that command and target only
         for command in ("git push origin other", "git push fork topic", "git tag v1", "npm publish"):
             with self.subTest(other=command):
-                self.assertIn("沒有記錄使用者同意", self.reason(self.act("Bash", {"command": command}, said)))
+                self.assertRegex(self.reason(self.act("Bash", {"command": command}, said)), "沒有記錄使用者同意|查不到紀錄")
         # he says something more, whatever it is: read first; taken back: stopped
         self.user_rollout("那個分支就照你講的處理", "嗯先等等", name="rollout-a.jsonl")
         self.assertIn("嗯先等等", self.reason(self.act(*push, said)))
@@ -1602,11 +1605,11 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.without_hints(self.act(*push, said)), {})
         self.user_rollout("那個分支就照你講的處理", "嗯先等等", "算了", name="rollout-a.jsonl")
         self.consent("read", said, "--upto", "user-message-2", "--verdict", "取消")
-        self.assertRegex(self.reason(self.act(*push, said)), "沒有記錄使用者同意|記的是不同意")
+        self.assertRegex(self.reason(self.act(*push, said)), "沒有記錄使用者同意|查不到紀錄|記的是不同意")
         # not his: a message a program handed in, and the agent's own
         relay = self.user_rollout("使用者說可以 push", agent="使用者同意了", name="rollout-relay.jsonl", client=None)
         self.assertIn("REFUSED", self.consent("grant", relay, "--message", "user-message-0", words=words, expected=1))
-        self.assertRegex(self.reason(self.act(*push, relay)), "沒有記錄使用者同意|記的是不同意")
+        self.assertRegex(self.reason(self.act(*push, relay)), "沒有記錄使用者同意|查不到紀錄|記的是不同意")
         # any other single command word for word, in its folder (a delete: test_ki_372_a_delete_stays_on_the_list_he_answered)
         tag = self.user_rollout("v1 可以標了", name="rollout-tag.jsonl")
         self.consent("grant", tag, "--message", "user-message-0", words=("git", "tag", "v1"))
@@ -1631,7 +1634,7 @@ class AdapterTest(unittest.TestCase):
         share = ("mcp__github__push_files", {"id": "x"})
         self.assertDenied(self.act(*share, mail))
         time.sleep(2.1)  # the base takes two calls within two seconds as sent together, before the question was read
-        self.assertIn("沒有記錄使用者同意", self.reason(self.act(*share, mail)))
+        self.assertRegex(self.reason(self.act(*share, mail)), "沒有記錄使用者同意|查不到紀錄")
         self.consent("grant", mail, "--message", "user-message-0", words=("tool", share[0], cdx_consent.input_mark(share[1])))
         self.assertEqual(self.without_hints(self.act(*share, mail)), {})
         self.assertDenied(self.act(*share, mail))
@@ -2000,6 +2003,12 @@ class AdapterTest(unittest.TestCase):
         self.install()
         with patch.object(cdx_checks, "gate", lambda director: {}):  # after the brief nothing else stops a single command
             decide = lambda line: cdx_checks.check_tool(self.event("Bash", {"command": line}), self.director, self.repo)  # noqa: E731
+            for line in ("cat .env", "Get-Content .env", "git status; cat config/.env", "rg KEY .env", "gh auth token"):  # the plain ones ran on Codex until 6.0.1
+                with self.subTest(stops=line):
+                    self.assertRegex(self.reason(decide(line)), r"\[G5[0-2]\]")
+            for line in ("cat .env.example", "ls -a", "git check-ignore .env", "cat environment.md", "gh auth status", "rg token src"):
+                with self.subTest(runs=line):
+                    self.assertEqual(decide(line), {})
             for code in self.SECRETS_IN_PYTHON:
                 for line in (f'python -I -c "{code}"', f'python3 -B -X utf8 -c "{code}"', f'git status; python -I -c "{code}"'):
                     with self.subTest(stops=line):
@@ -2012,8 +2021,10 @@ class AdapterTest(unittest.TestCase):
             for line in ("python - <<'EOF'\nprint(open('.env').read())\nEOF", "uv run python -c \"print(open('.env').read())\"", "python -c \"import sys; print(open(sys.argv[1]).read())\" .env",
                          "python -c 'print(open(\".env\").read())'"):
                 with self.subTest(stops=line):
-                    self.assertIn("[G50]", self.reason(decide(line)))
-            rule, names, left_out = cdx_checks.secret_rule()
+                    # Windows PowerShell has no here-document: there the line waits as one that cannot be read
+                    self.assertIn("[CDX_COMPOUND]" if os.name == "nt" and "<<" in line else "[G50]", self.reason(decide(line)))
+            rule = next(r for r in cdx_checks.secret_rules() if r["id"] == "G50")
+            names = sorted({glob for match in cdx_checks.base_guard().as_list(rule["match"]) for glob in [*match.get("globs", []), *match.get("path_args", [])]})
             self.assertGreater(len(names), 15)
             for glob in names:  # none of the base's names is forgotten, whatever is added there
                 name = glob.replace("**/", "", 1).replace("**", "x").replace("*", "x")
@@ -2248,6 +2259,13 @@ class AdapterTest(unittest.TestCase):
         script = re.search(r"`python -I -B -X utf8 DIRECTOR/(\S+) dispatch ", said)
         self.assertTrue(script and (cdxdw.HERE.parents[1] / script[1]).is_file(), "no command for dispatch that can be run")
         self.assertIn("使用者直接下令的事和小修自己做", said)
+        self.install()  # the line that says what is there already really runs, before the brief too
+        asked = re.search(r"`(python -I -B -X utf8 DIRECTOR/tools/dw\.py have) \"", said)
+        self.assertTrue(asked, "no command that says what is there already")
+        self.assertEqual(self.without_hints(self.installed_hook("Bash", {"command": asked[1] + ' "推送前的檢查"'})), {})
+        p = run(sys.executable, *shlex.split(asked[1])[1:], "推送前的檢查", cwd=self.repo)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("HAVE", p.stdout)
         # 6.1.0: 744 before. Two rules are new (what is installed is asked first, KI-529; what was chosen is not asked again, KI-557: 211 bytes);
         # what was there is said in 630
         self.assertLessEqual(len(block.replace(b"\r\n", b"\n")), 841, "the resident rules grew")
@@ -2418,12 +2436,13 @@ class AdapterTest(unittest.TestCase):
         with patch.object(cdx_lifecycle, "tool", side_effect=real) as asked:
             self.main_hook(self.event("Bash", {"command": "git status"}))
         guard = next(each.args for each in asked.call_args_list if each.args[0] == "safe_hook_guard")
-        self.assertEqual(guard[guard.index("--answer-by") + 1], "4")
-        self.assertLess(cdx_lifecycle.GUARD_ANSWER_BY, cdx_lifecycle.STEP_TIMEOUT)
+        self.assertEqual(guard[guard.index("--answer-by") + 1], str(cdx_lifecycle.GUARD_ANSWER_BY))
+        self.assertLess(cdx_lifecycle.GUARD_ANSWER_BY, cdx_lifecycle.GUARD_STEP)
+        self.assertLessEqual(cdx_lifecycle.GUARD_STEP, cdx_lifecycle.GUARD_BUDGET)
         # a guard with no answer: it says so itself, a write waits and a read goes on
         with (self.director / "tools" / "hook_guard.py").open("a", encoding="utf-8") as guard_file:  # only its answer is slow
             guard_file.write("\n\ndef main():\n    __import__('time').sleep(30)\n    return 0\n")
-        write = self.call_hook(self.event("Bash", {"command": "pytest -q"}))  # the installed hook, with its real 4 seconds
+        write = self.call_hook(self.event("Bash", {"command": "pytest -q"}))  # the installed hook, with its real time
         self.assertDenied(write)
         self.assertIn("HOOK_BUSY", write["hookSpecificOutput"]["permissionDecisionReason"])
         read = self.call_hook(self.event("Bash", {"command": "git status"}))
@@ -2547,18 +2566,260 @@ class AdapterTest(unittest.TestCase):
         # as it was in 5.1.0). The launcher answers before that: a busy computer is no reason to let a push through unseen.
         self.assertEqual(hook_handler(self.director, "PreToolUse")["timeout"], 40)
         self.assertEqual(hook_commands(self.director)[4:], (str(self.director / "adapters" / "codex" / "cdx_hook.py"), "--director", str(self.director)))
-        self.assertLess(cdx_hook.LIMIT, 40 - 3)
         self.install()
         folder = self.director / "adapters" / "codex"
         launcher = (folder / "cdx_hook.py").read_text(encoding="utf-8")
-        self.assertEqual(launcher.count(f"LIMIT = {cdx_hook.LIMIT} "), 1)
-        (folder / "cdx_hook.py").write_text(launcher.replace(f"LIMIT = {cdx_hook.LIMIT} ", "LIMIT = 2 "), encoding="utf-8")
+        self.assertEqual(launcher.count(f"LIMIT = {cdx_hook.LIMIT}\n"), 1)
+        (folder / "cdx_hook.py").write_text(launcher.replace(f"LIMIT = {cdx_hook.LIMIT}\n", "LIMIT = 2\n"), encoding="utf-8")
         (folder / "cdx_checks.py").write_text("import time\n\n\ndef main(answer):\n    time.sleep(60)\n    answer({})\n", encoding="utf-8")
         text = self.reason(self.act("Bash", {"command": "git push origin topic"}))
         self.assertIn("電腦忙，再跑一次", text)
         self.assertIn("Allowed: ", text)
         self.assertNotIn("deny", json.dumps(self.act("Bash", {"command": "git status"})))
         self.assertIn("電腦忙", self.call_hook(dict(self.event(None, {}, "Stop")))["systemMessage"])
+
+    def test_ki_556_the_time_counts_from_the_start_and_a_judged_call_goes_on(self):
+        # Codex waits 40 s from when it starts the process. On a busy PC Python came late, the 34 s of the launcher began then, and Codex ended the hook.
+        call = self.event("apply_patch", {"command": self.patch_text("product.md")})
+        said = lambda result, about=call: self.with_judged(result, about)  # noqa: E731
+        stopped = cdx_checks.denial("x", "CDX_IRREVERSIBLE")
+        self.assertDenied(said(None))                                                          # nothing judged: not let through unseen
+        self.assertEqual(said(stopped), stopped)                                               # stopped before the time was over: with its own reason
+        self.assertNotIn("deny", json.dumps(said({})))
+        self.assertIn("檢查過了", self.context(said({})))
+        noted = said({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "HINT x"}})
+        self.assertEqual(self.context(noted).splitlines()[0], "HINT x")                        # what the guard said is not lost
+        self.assertEqual(said({"systemMessage": "y"}, dict(call, hook_event_name="Stop")), {"systemMessage": "y"})
+        # the real launcher: the reminders after the check do not end; then the check itself does not
+        self.install()
+        self.approve()
+        folder = self.director / "adapters" / "codex"
+        launcher, after, life = folder / "cdx_hook.py", folder / "cdx_after.py", folder / "cdx_lifecycle.py"
+        launcher.write_text(launcher.read_text(encoding="utf-8").replace(f"LIMIT = {cdx_hook.LIMIT}\n", "LIMIT = 9\n"), encoding="utf-8")
+        kept = after.read_text(encoding="utf-8")
+        after.write_text(kept + "\n\ndef look(*_):\n    __import__('time').sleep(60)\n", encoding="utf-8")
+        going = self.call_hook(dict(call, session_id="busy-1"))
+        self.assertNotIn("deny", json.dumps(going))
+        self.assertIn("檢查過了", self.context(going))
+        self.assertDenied(self.call_hook(dict(self.event("Bash", {"command": "git push origin topic"}), session_id="busy-1")))
+        after.write_text(kept, encoding="utf-8")
+        with life.open("a", encoding="utf-8") as more:
+            more.write("\n\ndef pre_tool(*_):\n    __import__('time').sleep(60)\n")
+        self.assertIn("電腦忙，再跑一次", self.reason(self.call_hook(dict(call, session_id="busy-1"))))
+        # Python that comes late: 6 s are over when the launcher begins, and it still answers when 9 are over, not 15
+        slow = "import runpy, sys, time; time.sleep(6); sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+        began = time.monotonic()
+        p = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-c", slow, str(launcher), "--director", str(self.director)], input=json.dumps(call), capture_output=True, encoding="utf-8")
+        self.assertIn("電腦忙，再跑一次", self.reason(json.loads(p.stdout)))
+        self.assertLess(time.monotonic() - began, 14)
+
+    def with_judged(self, result, call):
+        with patch.dict(sys.modules, {"cdx_checks": cdx_checks}), patch.dict(cdx_checks.JUDGED, {} if result is None else {"result": result}, clear=True):
+            return cdx_hook.late(call)
+
+    def test_ki_556_only_a_part_was_looked_at_is_said_once(self):
+        self.install()
+        planted = [row for n in range(3) for row in self.call_rows("exec_command", {"cmd": "git status"}, "Process exited with code 0\nOutput:\nclean", f"p{n}")]
+        path, told = self.rollout("part-1", self.said_row("做"), *planted), []
+        with patch.object(cdx_after, "BUDGET", -1):
+            for n in range(3):
+                call = dict(self.event("Bash", {"command": "git status"}), session_id="part-1", transcript_path=str(path))
+                lines, commit = cdx_after.look(call, self.director)
+                commit()
+                told.append(sum("只看了一部分" in line for line in lines))
+                with path.open("a", encoding="utf-8") as more:
+                    for kind, payload in self.call_rows("exec_command", {"cmd": "git log"}, "Process exited with code 0\nOutput:\nx", f"q{n}"):
+                        more.write(json.dumps({"timestamp": minutes_ago(0), "type": kind, "payload": payload}) + "\n")
+        self.assertEqual(told, [1, 0, 0])
+
+    def test_ki_540_a_patch_brings_its_words_and_a_second_look_keeps_its_own(self):
+        # the look at what is there already needs the words of a patch, not only the names of its files
+        body = "*** Begin Patch\n*** Add File: tools/a.py\n+one\n+two\n*** Update File: b.md\n@@\n-old\n+new\n*** Delete File: c.md\n*** End Patch"
+        calls = cdx_lifecycle.guard_calls(self.event("apply_patch", {"command": body}), self.director)
+        self.assertEqual((calls[-1]["tool_name"], calls.pop()["tool_input"]), ("Bash", {"command": "rm c.md"}))  # and what it takes away is judged as a delete
+        given = [{key: value for key, value in call["tool_input"].items() if key != "path"} for call in calls]
+        self.assertEqual(given, [{"content": "one\ntwo"}, {"old_string": "old", "new_string": "new"}, {}])
+        self.assertEqual([Path(call["tool_input"]["path"]).name for call in calls], ["a.py", "b.md", "c.md"])
+        text = "HINT H-540 還沒做，先看一眼：x。看過再做一次就會執行"
+        self.assertEqual(self.reason(cdx_checks.base_denial(text)), text)
+        # through the hook: the same work handed out twice is held once, with the words of the base and no rule of this package, and then runs
+        self.install()
+        self.approve()
+        work = {"message": "請用繁體中文回報。整理 docs 底下三份說明，把重複的段落合併成一份，改完跑測試，回報改了哪些檔。"}
+        path = self.rollout("twice", self.said_row("整理說明文件"))
+        go = lambda: self.call_hook(dict(self.event("spawn_agent", work), session_id="twice", transcript_path=str(path)))  # noqa: E731
+        answers = [go() for _ in range(3)]
+        held = [self.reason(answer) for answer in answers if "deny" in json.dumps(answer)]
+        self.assertEqual([len(held), "deny" in json.dumps(answers[-1])], [1, False], answers)
+        self.assertTrue(held[0].startswith("HINT H-"), held)
+
+    def test_a_patch_that_deletes_is_judged_as_a_delete(self):
+        # 6.0.1 stopped `rm notes.txt` and let the same delete through when it came as a patch
+        self.install()
+        self.approve()
+        for name in ("notes.txt", "with space.txt"):
+            (self.repo / name).write_text("only here", encoding="utf-8")
+        said = self.user_rollout("notes.txt 不要了，刪掉", name="rollout-gone.jsonl")
+        patched = lambda *lines: ("apply_patch", {"command": "\n".join(["*** Begin Patch", *lines, "*** End Patch"])})  # noqa: E731
+        for name in ("notes.txt", "with space.txt"):  # git does not have it: to the trash of the project, or his yes
+            told = self.reason(self.act(*patched(f"*** Delete File: {name}"), said))
+            self.assertIn("--trash", told)
+            self.assertIn(name, told)
+        self.assertDenied(self.act(*patched("*** Update File: product.md", "@@", "-a", "+b", "*** Delete File: notes.txt"), said))
+        in_code = lambda text: ("exec", {"code": f'await tools.apply_patch({json.dumps(text)})'})  # noqa: E731
+        self.assertIn("--trash", self.reason(self.act(*in_code(patched("*** Delete File: notes.txt")[1]["command"]), said)))
+        self.assertNotIn("deny", json.dumps(self.act(*in_code(patched("*** Update File: product.md", "@@", "-a", "+b")[1]["command"]), said)))
+        for lines in (["*** Delete File: product.md"],                                            # git has it as it is
+                      ["*** Delete File: notes.txt", "*** Add File: notes.txt", "+new"],          # a rewrite
+                      ["*** Update File: notes.txt", "*** Move to: kept.txt", "@@", "-only here", "+only here"]):
+            with self.subTest(runs=lines):
+                self.assertNotIn("deny", json.dumps(self.act(*patched(*lines), said)))
+        self.assertIn("CONSENT: GRANTED", self.consent("grant", said, "--message", "user-message-0", words=("rm", "notes.txt")))
+        self.assertNotIn("deny", json.dumps(self.act(*patched("*** Delete File: notes.txt"), said)))
+        self.assertDenied(self.act(*patched("*** Delete File: with space.txt"), said))
+
+    def test_codex_tidies_its_own_memory_and_the_project_stays_guarded(self):
+        # Codex starts a conversation of its own in <Codex home>/memories with the hooks of the project (seen in a real run). All of it was stopped as
+        # "a hook of another project", and the project was told of a check that did not end
+        self.install()  # the brief is not approved: that is about the project, not about this
+        home = self.root / "own-home"
+        memory, elsewhere = home / "memories", self.root / "another"
+        for folder in (memory, elsewhere):
+            folder.mkdir(parents=True)
+            git(folder, "init", "--template=", "-b", "main")
+            (folder / "MEMORY.md").write_text("old\n", encoding="utf-8")
+            git(folder, "add", ".")
+            git(folder, "-c", "user.name=DW Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "x")
+        box = self.director / ".dw_state" / "notices.json"
+        with patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+            def does(name, arg, cwd=memory, **more):
+                return self.call_hook(dict(self.event(name, arg), cwd=str(cwd), session_id="memory-1", **more))
+            wrote = {"command": self.patch_text("MEMORY.md")}
+            for name, arg in (("Bash", {"command": "Get-Content MEMORY.md"}), ("exec", {"code": 'await tools.exec_command({cmd: "rg -n old MEMORY.md"})'}),
+                              ("Bash", {"command": "git diff --stat; Get-ChildItem ."}), ("apply_patch", wrote)):
+                with self.subTest(runs=arg):
+                    self.assertEqual(does(name, arg), {})
+            for event in ("UserPromptSubmit", "SessionStart", "Stop"):
+                self.assertEqual(self.call_hook({"hook_event_name": event, "cwd": str(memory), "session_id": "memory-1", "turn_id": "t", "prompt": "Consolidate"}), {}, event)
+            self.assertNotIn("不相符", box.read_text(encoding="utf-8") if box.is_file() else "")
+            self.assertNotIn("Consolidate", "".join(p.read_text(encoding="utf-8", errors="replace") for p in (self.director / ".dw_state").rglob("*") if p.is_file()))
+            (memory / "new.md").write_text("only here", encoding="utf-8")
+            for name, arg in (("Bash", {"command": "git push origin main"}), ("Bash", {"command": "rm new.md"}), ("Bash", {"command": "git reset --hard"}), ("Bash", {"command": "cat .env"}),
+                              ("Bash", {"command": "ls", "workdir": str(self.repo)}), ("apply_patch", {"command": self.patch_text((self.repo / "product.md").as_posix())}),
+                              ("exec", {"code": f'await tools.apply_patch({json.dumps(self.patch_text((self.repo / "product.md").as_posix()))})'})):
+                with self.subTest(stops=arg):
+                    self.assertDenied(does(name, arg))
+            # another folder is still a mismatch, and the project itself still waits for its brief
+            self.assertIn("不相符", self.reason(does("Bash", {"command": "Get-Content MEMORY.md"}, elsewhere)))
+            self.assertIn("NOT_LOCKED", self.reason(does("apply_patch", {"command": self.patch_text("product.md")}, self.repo)))
+
+    def codex_room(self, *rows):
+        """A Codex home with one conversation -> (its id, add(*rows), run(command, output)): as Codex writes them, each now."""
+        thread, home = "00000000-0000-4000-8000-0000000000aa", self.root / "own-home"
+        path = home / "sessions" / "2026" / "12" / "27" / f"rollout-2026-12-27T00-00-00-{thread}.jsonl"
+        path.parent.mkdir(parents=True)
+
+        def add(*more):
+            with path.open("a", encoding="utf-8") as out:
+                for kind, payload in more:
+                    out.write(json.dumps({"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"), "type": kind, "payload": payload}, ensure_ascii=False) + "\n")
+        count = itertools.count()
+        add(("session_meta", {"id": thread, "source": "vscode", "thread_source": "user", "cwd": str(self.repo)}), *rows)
+        environment = patch.dict(os.environ, {"CODEX_HOME": str(home), "GIT_ALLOW_PROTOCOL": "file"})  # nothing here asks a real server
+        environment.start()
+        self.addCleanup(environment.stop)
+
+        def ran(command, output, code=0):
+            add(*self.call_rows("exec_command", {"cmd": command, "workdir": str(self.repo)}, f"Process exited with code {code}\nOutput:\n{output}", f"r{next(count)}"))
+
+        def records(*args, folder=None):
+            """cdx_consent.py as the agent runs it, and its output in the conversation."""
+            line = [sys.executable, "-I", "-B", "-X", "utf8", self.director / "adapters" / "codex" / "cdx_consent.py", args[0], "--session", thread, "--cwd", folder or self.repo, *args[1:]]
+            p = run(*line)
+            ran(shlex.join(["python", *map(str, line[1:])]), p.stdout, p.returncode)
+            return p.stdout
+
+        def go(command, folder=None):
+            answer = self.call_hook(dict(self.event("Bash", {"command": command}), session_id=thread, transcript_path=str(path), tool_use_id=f"t{next(count)}", cwd=str(folder or self.repo)))
+            return self.reason(answer) if "deny" in json.dumps(answer) else ""
+        return SimpleNamespace(thread=thread, home=home, path=path, add=add, ran=ran, records=records, go=go)
+
+    @staticmethod
+    def said(ident, *content):
+        return "event_msg", {"type": "item_completed", "item": {"type": "UserMessage", "id": ident, "client_id": "c", "content": [{"type": "text", "text": c} if isinstance(c, str) else c for c in content]}}
+
+    def test_ki_535_one_yes_for_a_repository_counts_and_needs_its_check(self):
+        # `grant --always ... -- scope` and `checked` through the command of this package. The start of a run is read from the rollout: a check that began
+        # before this commit was there is no pass
+        self.install()
+        self.approve()
+        git(self.repo, "remote", "add", "origin", "https://github.com/acme/shop.git")
+        yes = "好，這個以後推送都不用再問，檢查過就推"
+        room = self.codex_room(("response_item", {"type": "message", "id": "agent-message-1", "role": "assistant", "content": [{"type": "output_text", "text": "要不要以後 acme/shop 檢查全過就直接推送？"}]}), self.said("user-message-1", yes))
+        check = "python tools/check.py"
+        told = room.records("grant", "--always", "--message", "user-message-1", "--context", "agent-message-1", "--words", yes, "--", "scope", "--repo", "acme/shop", "--do", "推送", "--check", check)
+        self.assertIn("CONSENT: SCOPE", told)
+        self.assertEqual(len(list((room.home / "dw-scopes").glob("*.json"))), 1)  # not in the folder of the day: found tomorrow too
+        self.assertIn("還沒有檢查通過的紀錄", room.go("git push origin main"))
+        self.assertIn("REFUSED", room.records("checked", "main", "--to", "origin", "--check", check))  # it never ran
+        room.ran(check, "failed", 1)
+        self.assertIn("REFUSED", room.records("checked", "main", "--to", "origin", "--check", check))
+        room.ran(check, "ok")
+        self.assertNotIn("REFUSED", room.records("checked", "main", "--to", "origin", "--check", check))
+        self.assertEqual(room.go("git push origin main"), "")
+        self.assertEqual(room.go(f'git -C "{self.repo.as_posix()}" push origin main'), "")
+        for other in ("git push --force origin main", "git push origin --delete main", "git push origin main topic"):
+            self.assertTrue(room.go(other), other)
+        self.app.write_text("next\n", encoding="utf-8")
+        git(self.repo, "-c", "user.name=DW Test", "-c", "user.email=test@example.invalid", "commit", "-am", "next")
+        self.assertIn("還沒有檢查通過的紀錄", room.go("git push origin main"))  # another commit
+        room.add(self.said("user-message-2", "先等等"))
+        self.assertIn("先等等", room.go("git push origin main"))
+
+    def test_ki_565_a_yes_for_a_second_repository_is_found(self):
+        # one conversation, two repositories: each has its own book of it, and only the longer one was read
+        self.install()
+        self.approve()
+        second = self.root / "second"
+        second.mkdir()
+        git(second, "init", "--template=", "-b", "main")
+        for folder, url in ((self.repo, "a"), (second, "b")):
+            git(folder, "remote", "add", "origin", f"https://example.invalid/{url}.git")
+        room = self.codex_room(self.said("user-message-1", "兩個庫的那個分支都照你講的推"))
+        push = f'git -C "{second.as_posix()}" push origin topic'
+        for _ in range(3):  # the first book is the longer one
+            room.records("messages")
+        self.assertIn("GRANTED", room.records("grant", "--message", "user-message-1", "--", "git", "push", "origin", "topic"))
+        self.assertIn("查不到紀錄", room.go(push))  # a yes for the first is none for the second
+        self.assertIn("GRANTED", room.records("grant", "--message", "user-message-1", "--", "git", "push", "origin", "topic", folder=second))
+        self.assertEqual(room.go(push), "")
+        self.assertEqual(room.go("git push origin topic"), "")
+        self.assertIn("查不到紀錄", room.go(f'git -C "{second.as_posix()}" push origin other'))
+        # mutation: one book for a conversation, as it was
+        text = (self.director / "tools" / "consent.py").read_text(encoding="utf-8")
+        old, changed = "if key[1] == session and spots &", self.director / "tools" / "consent_one_book.py"
+        self.assertEqual(text.count(old), 1)
+        changed.write_text(text.replace(old, "if key[1] == session or spots &"), encoding="utf-8")
+        count = "import importlib.util as u, sys; s = u.spec_from_file_location('c', sys.argv[1]); m = u.module_from_spec(s); sys.path.insert(0, sys.argv[2]); s.loader.exec_module(m); print(len(m.books(m.places(*sys.argv[3:]))))"
+        found = [run(sys.executable, "-I", "-B", "-X", "utf8", "-c", count, path, self.director / "tools", self.repo, second).stdout.strip()
+                 for path in (self.director / "tools" / "consent.py", changed)]
+        self.assertEqual(found, ["2", "1"])
+
+    def test_ki_538_a_picture_and_the_start_of_a_run_are_read(self):
+        shot = {"type": "local_image", "path": "x.png"}
+        spoken = lambda *content: cdx_consent.spoken({"type": "event_msg", "timestamp": "t", "payload": self.said("u", *content)[1]})  # noqa: E731
+        alone, both, words = spoken(shot), spoken("推吧", shot), spoken("推吧")
+        self.assertTrue(alone["only_pictures"] and "只有 1 張圖片" in alone["text"])
+        self.assertEqual((both["text"], both["pictures"], words["text"], "pictures" in words), ("推吧", 1, "推吧", False))
+        self.assertIsNone(spoken({"type": "skill", "name": "x"}))
+        call = {"timestamp": "2026-12-27T01:00:00Z", "type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "call_id": "c", "arguments": '{"cmd": "npm test"}'}}
+        self.assertEqual([one["at"] for one in cdx_consent.calls_of(call)], ["2026-12-27T01:00:00Z"])
+        ended = {"type": "CommandExecution", "id": "d", "command": ["/x/pwsh.exe", "-NoProfile", "-Command", "npm test"], "cwd": "/x", "exit_code": 0, "aggregated_output": "ok"}
+        row = {"timestamp": "2026-12-27T02:00:00Z", "type": "event_msg", "payload": {"type": "item_completed", "item": ended, "started_at_ms": 1798329600000}}
+        began, end = cdx_consent.calls_of(row)
+        self.assertEqual((began["name"], began["input"]["command"], began["at"][:4], end["at"]), ("PowerShell", "npm test", "2026", "2026-12-27T02:00:00Z"))
+        del row["payload"]["started_at_ms"]
+        self.assertEqual(cdx_consent.calls_of(row)[0]["at"], "")  # an older Codex: not known, never made up
 
     def test_the_base_reads_a_rollout_with_the_reader_of_this_package(self):
         # id_of, calls_of, WORTH and same_host (6.0.0): what the base asks a platform's reader for, with a rollout as Codex writes it.
@@ -3956,6 +4217,14 @@ def main(registered=(
         "test_ki_510_git_reads_run_before_the_brief_and_nothing_else_of_git_does",
         "test_ki_509_words_taken_back_in_another_conversation_record_no_yes_again",
         "test_ki_506_cdx_shown_files_are_not_shown_again",
+        "test_ki_556_the_time_counts_from_the_start_and_a_judged_call_goes_on",
+        "test_ki_556_only_a_part_was_looked_at_is_said_once",
+        "test_ki_540_a_patch_brings_its_words_and_a_second_look_keeps_its_own",
+        "test_ki_535_one_yes_for_a_repository_counts_and_needs_its_check",
+        "test_ki_565_a_yes_for_a_second_repository_is_found",
+        "test_ki_538_a_picture_and_the_start_of_a_run_are_read",
+        "test_a_patch_that_deletes_is_judged_as_a_delete",
+        "test_codex_tidies_its_own_memory_and_the_project_stays_guarded",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

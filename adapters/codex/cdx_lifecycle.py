@@ -31,9 +31,10 @@ COMMAND_LITERAL = re.compile(r"""(?<![\w$])["']?(?:cmd|command)["']?\s*:\s*"""
                              r"""(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)')""")
 STEP_TIMEOUT = 5   # one base check: hook_guard (per patch path), usage_line, stop_gate, lang_check, spec_gate
 GUARD_BUDGET = 10  # every hook_guard call of one tool call together (one per patch path)
+GUARD_STEP = 8     # one of them: a push that a standing yes covers asks the remote what is there (6.1.0, KI-535)
 # 6.0.0 (KI-475): the guard answers for itself after this many seconds ([HOOK_BUSY]: reading and saving go on, the rest is run again). The
-# base waits 60, which never comes here: below STEP_TIMEOUT, with a second left for Python to start.
-GUARD_ANSWER_BY = 4
+# base waits 40, which never comes here: below GUARD_STEP, with a second left.
+GUARD_ANSWER_BY = 7
 
 
 def patch_targets(call, fallback):
@@ -47,13 +48,23 @@ def patch_targets(call, fallback):
 
 def guard_calls(call, director):
     """A patch has no path field: one call per patch path, each with `path`, so hook_guard can apply
-    director_may_write (DW6) and the user-settings paths. Any other call goes through unchanged."""
+    director_may_write (DW6) and the user-settings paths, and with what the patch puts into that file (6.1.0, KI-540: the look at what is
+    there already needs the words). Any other call goes through unchanged."""
     data = call.get("tool_input")
     if (call.get("tool_name") not in PATCH_TOOLS or not isinstance(data, dict)
             or any(isinstance(data.get(field), str) for field in PATH_FIELDS)):
         return [call]
     targets = dict.fromkeys(str(path) for path in patch_targets(call, director.parent))
-    return [dict(call, tool_input={"path": path}) for path in targets] or [call]
+    place = lambda name: os.path.normcase(os.path.abspath(Path(call.get("cwd") or director.parent) / str(name).rstrip()))  # noqa: E731
+    holds = {place(given["file_path"]): {key: value for key, value in given.items() if key != "file_path"}
+             for _, given in cdx_talk.patch_calls(str(data.get("command") or "")) if given.get("file_path")}
+    # a file a patch takes away is a delete, judged as `rm` of it is: what git does not have goes to the trash of the project or waits for his yes (6.1.0;
+    # in 6.0.1 a patch removed a file nobody had saved, unasked). A file the same patch writes again is a rewrite
+    body = str(data.get("command") or "")
+    written = {place(name) for name in re.findall(r"^\*\*\* (?:Add File|Move to): (.+)$", body, re.M)}
+    gone = [name.rstrip() for name in re.findall(r"^\*\*\* Delete File: (.+)$", body, re.M) if place(name) not in written]
+    taken = [dict(call, tool_name="Bash", tool_input={"command": shlex.join(["rm", *(name.replace("\\", "/") for name in gone)])})] if gone else []
+    return [dict(call, tool_input={"path": path, **holds.get(place(path), {})}) for path in targets] + taken or [call]
 
 
 def common_check(name, args, call, director, timeout=STEP_TIMEOUT):
@@ -140,7 +151,15 @@ def shell_view(call):
             for command in (shell_commands(call) or [])] or [call]
 
 
-def pre_tool(call, director):
+def patch_in_code(call):
+    """The body of a patch written in the JavaScript of a code tool call, else None."""
+    code = code_text(call) if call.get("tool_name") in CODE_TOOLS else None
+    if code is None or not ("apply_patch" in nested_tools(call) or PATCH_PATH.search(code)):
+        return None
+    return code if PATCH_PATH.search(code) else code.replace("\\n", "\n")
+
+
+def pre_tool(call, director, usage=True):
     import cdx_consent
     source, notes = cdx_consent.transcript(call), []
     if source:  # Codex may name no rollout, or one that is archived: the base reads the user's words on record there
@@ -148,17 +167,19 @@ def pre_tool(call, director):
     guard = "safe_hook_guard" if (TOOLS / "safe_hook_guard.py").is_file() else "hook_guard"  # the tools of 5.1.0 after a rollback
     options = ("--answer-by", str(GUARD_ANSWER_BY)) if guard == "safe_hook_guard" else ()  # hook_guard of 5.1.0 does not know it
     deadline = monotonic() + GUARD_BUDGET
-    for each in (part for view in shell_view(call) for part in guard_calls(view, director)):
+    inner = patch_in_code(call)  # 6.1.0: the paths and the deletes of a patch in code are judged as those of a plain patch
+    views = shell_view(call) + ([dict(call, tool_name="apply_patch", tool_input={"command": inner})] if inner and PATCH_PATH.search(inner) else [])
+    for each in (part for view in views for part in guard_calls(view, director)):
         left = deadline - monotonic()
         if left <= 0:
             raise Refused("呼叫前檢查逾時，先停下這個動作")
         blocked, note = common_check(guard, ("--hook", "pre-tool", *options), each, director,
-                                     timeout=min(STEP_TIMEOUT, left))
+                                     timeout=min(GUARD_STEP, left))
         if blocked:
             return blocked, ""
         if note and note not in notes:
             notes.append(note)
-    if call.get("tool_name") not in READ_TOOLS:
+    if usage and call.get("tool_name") not in READ_TOOLS:
         blocked, note = common_check("usage_line", ("--hook", "pre-tool"), call, director)
         if blocked:
             return blocked, ""

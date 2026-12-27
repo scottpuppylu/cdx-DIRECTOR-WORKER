@@ -86,7 +86,7 @@ def look(call, director, log=None):
     if found is None:
         return [], lambda: None
     calls, end = found
-    lines, pending, until = [], [], monotonic() + BUDGET
+    lines, pending, until, partly = [], [], monotonic() + BUDGET, row.get("partly", False)
     hints, box = base_module("rule_hints"), None
     if log and calls:
         audit = base_module("audit_log")
@@ -104,7 +104,9 @@ def look(call, director, log=None):
             copy = cdx_talk.write(source, scratch, least=1 << 20, most=16 << 20)
             for event in fresh[-MOST:]:
                 if monotonic() > until:
-                    lines.append(f"~ NOT_CHECKED 電腦太忙，上一步之後的提醒只看了一部分（共 {len(fresh)} 個動作）")
+                    if not partly:  # KI-556: once in a conversation, not at every call of a busy PC
+                        lines.append(f"~ NOT_CHECKED 電腦太忙，上一步之後的提醒只看了一部分（共 {len(fresh)} 個動作）；之後再發生不再說")
+                    partly = True
                     break
                 event = dict(event, session_id=call.get("session_id"), transcript_path=str(copy or ""), **({"agent_id": agent} if agent else {}))
                 lines += hints.hook_lines("PostToolUse", event, call.get("cwd") or director.parent, audit=log, pending=pending)
@@ -116,7 +118,7 @@ def look(call, director, log=None):
         lines += long_agent(agent, source, director, state, row)
 
     def commit():
-        keep(state, key, told=end)
+        keep(state, key, told=end, partly=partly)
         if pending:
             box = base_module("_runtime").state_home(call.get("cwd") or director.parent)
             hints.delivered(pending, box)

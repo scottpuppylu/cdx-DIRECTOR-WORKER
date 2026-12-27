@@ -547,7 +547,71 @@
       "added": "6.1.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "Python code on the line (-c with or without -I, a here-document, uv run) that reads .env, a key or a login file is stopped with G50 before and after the brief, for every file name of the base rule; code that only names such a file, writes it or leaves it out is not stopped by G50"
+      "expect": "a plain read of .env, a key or a login file, a command that prints a token, and Python code on the line that reads such a file are stopped with the base rules G50, G51, G52 before and after the brief, for every file name of the base rule; code that only names such a file, writes it or leaves it out, and .env.example, are not"
+    },
+    {
+      "name": "test_ki_556_the_time_counts_from_the_start_and_a_judged_call_goes_on",
+      "ki": "KI-556",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the limit counts from when the process was made; a call already judged fine goes on with one line, a denial keeps its reason, a call nothing has judged is stopped with 'run it again'; the real launcher answers in time when the reminders or the check hang, and when Python comes late"
+    },
+    {
+      "name": "test_ki_556_only_a_part_was_looked_at_is_said_once",
+      "ki": "KI-556",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "'only a part was looked at' is said once in a conversation"
+    },
+    {
+      "name": "test_ki_540_a_patch_brings_its_words_and_a_second_look_keeps_its_own",
+      "ki": "KI-540",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the base guard gets what a patch puts into each file; its look before the first try is handed on word for word, once for the same work"
+    },
+    {
+      "name": "test_ki_535_one_yes_for_a_repository_counts_and_needs_its_check",
+      "ki": "KI-535",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a standing yes for a repository recorded with cdx_consent.py is kept in the Codex home and lets a push go only after `checked` found the check passed for this very commit; force, delete, other branches, a new commit and 'wait' still stop"
+    },
+    {
+      "name": "test_ki_565_a_yes_for_a_second_repository_is_found",
+      "ki": "KI-565",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "one Codex conversation, two repositories: the yes of each is found from the other's folder, none counts for the other, one book for both is found out by a mutant"
+    },
+    {
+      "name": "test_ki_538_a_picture_and_the_start_of_a_run_are_read",
+      "ki": "KI-538",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a message with only pictures is a message; the start of a run is read from the rollout, and is unknown when the rollout has none"
+    },
+    {
+      "name": "test_a_patch_that_deletes_is_judged_as_a_delete",
+      "ki": "KI-544",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "*** Delete File in a patch, plain or in the JavaScript of exec, is judged as rm: a file git does not have goes to the trash or waits for a yes; a file git has, a rewrite and a move go on"
+    },
+    {
+      "name": "test_codex_tidies_its_own_memory_and_the_project_stays_guarded",
+      "ki": "KI-556",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the conversation in which Codex tidies its own memory (cwd <Codex home>/memories, hooks of the project loaded) reads and writes there before the brief too, writes nothing into the project's records and its words are not the user's; a push, a delete git cannot bring back, reset --hard, .env and anything in another folder still stop, and a hook in a really different project still says so"
     }
   ]
 }

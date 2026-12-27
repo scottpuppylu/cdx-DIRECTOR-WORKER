@@ -4,6 +4,7 @@ Codex lets a call through when a hook dies or takes longer than its limit, so th
 own library: when the checks cannot be loaded, end without an answer or do not end, it answers in their place (KI-419,
 KI-432). What it cannot answer for is damage to itself."""
 
+from functools import lru_cache
 import importlib.util
 import io
 import json
@@ -13,7 +14,9 @@ import sys
 import threading
 
 HERE = Path(__file__).resolve().parent
-LIMIT = 34  # seconds; Codex stops the hook at 40 (cdx_setup.HOOK_TIMEOUT) and would then run the call unchecked
+# Seconds from when the system made this process, half of what Codex waits (cdx_setup.HOOK_TIMEOUT). KI-556: it was 34 from the first line of Python on;
+# on a busy PC that line came late, and Codex had ended the hook before.
+LIMIT = 20
 
 
 def show(result):
@@ -29,12 +32,27 @@ def call_of(raw):
     return call if isinstance(call, dict) else {}
 
 
-def small_check(call):
-    """May it run while nothing can be checked? The base says (safe_hook_guard.py): reading, saving progress, repairing."""
+@lru_cache(maxsize=1)
+def base_starter():
+    """tools/safe_hook_guard.py of the base."""
     path = HERE.parents[1] / "tools" / "safe_hook_guard.py"
     spec = importlib.util.spec_from_file_location("dw_safe_hook_guard", path)
     base = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(base)
+    return base
+
+
+def started():
+    """Seconds since the system made this process, which was made for this one call; 0 when that is not known."""
+    try:
+        return base_starter().under_way()
+    except Exception:  # noqa: BLE001 - the tools of an older version, after a rollback, or a damaged file: counted from now
+        return 0
+
+
+def small_check(call):
+    """May it run while nothing can be checked? The base says (safe_hook_guard.py): reading, saving progress, repairing."""
+    base = base_starter()
     given = call.get("tool_input") if isinstance(call.get("tool_input"), dict) else {}
     if call.get("tool_name") in ("Bash", "exec_command", "shell_command"):
         command, kind = given.get("command", given.get("cmd")), "PowerShell" if os.name == "nt" else "Bash"
@@ -62,11 +80,21 @@ def broken(call, error):
 
 
 def late(call):
+    """The time is over. What was judged already stays judged (KI-556, as in the base): only the reminders were still being looked for, so the call goes
+    on with a line about it, or is stopped with its own reason. Nothing judged yet: it is not let through unseen."""
+    judged = getattr(sys.modules.get("cdx_checks"), "JUDGED", {}).get("result")
+    if judged is not None:
+        given = judged.get("hookSpecificOutput") or {}
+        if given.get("permissionDecision") == "deny" or call.get("hook_event_name", "PreToolUse") != "PreToolUse":
+            return judged
+        text = "\n".join(filter(None, (given.get("additionalContext"), "cdxdw：電腦忙，這個動作檢查過了、可以做；上一步之後的提醒沒來得及看")))
+        return dict(judged, hookSpecificOutput={"hookEventName": "PreToolUse", **given, "additionalContext": text})
     return unchecked(call, "CDX_CANNOT_CHECK", f"cdxdw 的檢查 {LIMIT} 秒沒有做完：電腦忙，再跑一次。這不是不准",
                      "照原樣再跑一次；一直這樣就請總監跑 cdxdw.py doctor")
 
 
-def main():
+def main(spent=0):
+    """SPENT: seconds of LIMIT that are over already."""
     raw = sys.stdin.buffer.read()
     call, once, said = call_of(raw), threading.Lock(), []
 
@@ -80,7 +108,7 @@ def main():
         answer(late(call))
         os._exit(0)  # the checks do not end by themselves
 
-    timer = threading.Timer(LIMIT, give_up)
+    timer = threading.Timer(max(1, LIMIT - spent), give_up)
     timer.daemon = True
     timer.start()
     try:
@@ -100,4 +128,4 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(started()))

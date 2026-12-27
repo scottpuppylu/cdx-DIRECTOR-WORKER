@@ -28,6 +28,7 @@ Subagent rollouts hold no UserMessage. The transcript format is not a stable int
 
 from functools import lru_cache
 from contextlib import redirect_stdout
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import io
@@ -48,7 +49,7 @@ ROLLOUT = re.compile(rf"rollout-.*-({THREAD.pattern})")
 # a line with none of these is no message: a tool result, a token count, a reasoning step. The last two: Claude Code's
 WORTH = (b'"UserMessage"', b'"message"', b'"queued_command"', b'"queue-operation"')
 # the commands a hook asks the agent to run: what was said, and the table of what was asked for. They write records only
-OWN_COMMANDS = {"cdx_consent.py": {"messages", "grant", "read", "done", "status", "show", "tool", "judged", "small", "ready"}, "request_ledger.py": {"check", "seen", "init"}}
+OWN_COMMANDS = {"cdx_consent.py": {"messages", "grant", "read", "done", "status", "show", "tool", "judged", "small", "ready", "checked"}, "request_ledger.py": {"check", "seen", "init"}}
 OWN_COMMANDS["consent.py"] = OWN_COMMANDS["cdx_consent.py"]
 OWN_COMMANDS["pause_ctl.py"] = {"on", "status"}  # KI-409: stopping needs no approved brief; `off` waits for it, as in 5.1.0
 
@@ -89,6 +90,9 @@ def main_thread(path):
     return (isinstance(meta.get("source"), str) and meta.get("thread_source", "user") == "user") if meta else None
 
 
+PICTURES = {"local_image", "image", "input_image"}  # the parts of a message that are pictures (local files: local_image)
+
+
 def part_text(content):
     return "\n".join(p["text"] for p in content or [] if isinstance(p, dict) and isinstance(p.get("text"), str))
 
@@ -110,13 +114,15 @@ def spoken(entry):
     if not isinstance(item, dict) or item.get("type") != "UserMessage" or not isinstance(item.get("content"), list):
         return None
     text = APP_BLOCK.sub("", part_text(item["content"]), count=1).strip()
-    if not text:
+    shown = [{"type": "image"} for part in item["content"] if isinstance(part, dict) and part.get("type") in PICTURES]
+    if not text and not shown:
         return None
     sure = bool(item.get("client_id"))
     if not sure:
         found = thread_file(payload.get("thread_id"))
         sure = bool(found) and meta_of(str(found)).get("source") == "cli"
-    return {"id": str(item.get("id") or ""), "text": text, "sure": sure, "at": entry.get("timestamp")}
+    # 6.1.0 (KI-538): a message of pictures alone is one too, and has to be looked at; the words about it are the base's
+    return host_reader().with_pictures({"id": str(item.get("id") or ""), "text": text, "sure": sure, "at": entry.get("timestamp")}, shown)
 
 
 def words_of(entry):
@@ -163,21 +169,33 @@ def calls_of(entry):
         command, code = ran.get("command"), ran.get("exit_code", ran.get("exitCode"))
         if ran.get("type") != "CommandExecution" or not command:
             return []
-        command = command if isinstance(command, str) else shlex.join(map(str, command))
-        return [{"id": ran.get("id"), "name": "Bash", "input": {"command": command}, "cwd": ran.get("cwd")},
+        head = re.split(r"[\\/]", str(command[0]))[-1].casefold() if isinstance(command, list) else ""
+        command = sys.modules["cdx_lifecycle"].shell_commands({"tool_name": "exec_command", "tool_input": {"command": command}})  # what `pwsh -Command` got
+        # 6.1.0: this line is written when it ended; when it began stands beside it, and an older Codex does not say
+        began = item.get("started_at_ms")
+        began = datetime.fromtimestamp(began / 1000, timezone.utc).isoformat() if type(began) is int else ""
+        return [{"id": ran.get("id"), "name": "PowerShell" if head.startswith(("pwsh", "powershell")) else "Bash", "input": {"command": command[0] if command else ""},
+                 "cwd": ran.get("cwd"), "at": began},
                 {"id": ran.get("id"), "failed": code != 0 if type(code) is int else None, "at": at,
                  "text": cdx_talk.text_of(ran.get("aggregated_output"))}]
     if entry.get("type") != "response_item":
         return []
     if kind in ("function_call", "custom_tool_call", "local_shell_call"):
         ident, name, given = item.get("call_id") or item.get("id"), cdx_talk.name_of(item), cdx_talk.given_of(item)
-        calls = [{"id": ident, "name": tool, "input": data, "cwd": folder} for tool, data, folder in cdx_talk.calls_in(name, given, None)]
+        calls = [{"id": ident, "name": tool, "input": data, "cwd": folder, "at": at or ""} for tool, data, folder in cdx_talk.calls_in(name, given, None)]
         known = name in cdx_talk.SHELLS or name == "apply_patch"  # the lines above hold all of these
-        return calls if known else [*calls, {"id": ident, "name": name, "input": {"given": given}, "cwd": None}]
+        return calls if known else [*calls, {"id": ident, "name": name, "input": {"given": given}, "cwd": None, "at": at or ""}]
     if kind in ("function_call_output", "custom_tool_call_output"):
         text, code, running, _ = cdx_talk.ending(item.get("output"))
         return [{"id": item.get("call_id"), "failed": None if running or code is None else code != 0, "text": text, "at": at}]
     return []
+
+
+def scope_home(source):
+    """6.1.0 (KI-535): where the pointers to a standing yes for several repositories stand, and what was checked: in the Codex home SOURCE is of (the
+    base would take the folder of the day). Where the sandbox lets nothing be written there, the base keeps it in the project and says so."""
+    top = next((p for p in host_reader().real(source).parents if p.name in ("sessions", "archived_sessions")), None)
+    return top.parent / "dw-scopes" if top else host_reader().scope_home(source)
 
 
 def transcript_of(session):
@@ -334,7 +352,7 @@ def action_of(words, cwd):
             return edit_action([Path(cwd, w) for w in words[1:]], cwd)
         if words[0] == "tool" and len(words) == 3:
             return tool_action(words[1], words[2], cwd)
-        if by_base(words) or re.fullmatch(r"mcp__\S+?__\S+", words[0]) or held_by_base(words, cwd):
+        if words[0] == "scope" or by_base(words) or re.fullmatch(r"mcp__\S+?__\S+", words[0]) or held_by_base(words, cwd):
             return book().git_action(words, cwd)
         return exact(words, cwd, delete_targets(words, cwd))
     except guard().GitSilent as error:  # KI-383: not known is never a yes, and never `there is none`
@@ -395,6 +413,13 @@ def transcript(call):
     return str(found) if found else None
 
 
+def as_base(call, line):
+    """CALL with the one command LINE as the base reads a shell call: what stands on it is looked at too (6.1.0, KI-535: nothing else beside a push)."""
+    from cdx_lifecycle import shell_view
+    shown = shell_view(dict(call, tool_name="exec_command", tool_input={**(call["tool_input"] if isinstance(call.get("tool_input"), dict) else {}), "command": line}))[0]
+    return dict(call, tool_name=shown["tool_name"], tool_input={"command": line})
+
+
 def refusal(call, words, cwd, note="", once=False):
     """None when the user's words on record cover this action, else why not and the commands to run. once: the grant is used up
     (a message or a payment is sent one time), but not when it is only asked whether it may run (call["look"])."""
@@ -419,7 +444,7 @@ def refusal(call, words, cwd, note="", once=False):
     where = f"{who} --cwd {shlex.quote(Path(cwd).as_posix())}"
     start = f"這個動作收不回來（{' '.join(words)}），要先對得到使用者說的話"
     # the base prints its command without the path and the conversation: here a line to copy has both
-    why = re.sub(rf"(?<![\w/\"]){re.escape(module.called())} (messages|show|read|grant|status|ready)(?! --(?:session|transcript))",
+    why = re.sub(rf"(?<![\w/\"]){re.escape(module.called())} (messages|show|read|grant|status|ready|checked)(?! --(?:session|transcript))",
                  lambda m: f"{tool} {m[1]} {where}", why)
     if why.startswith("使用者在核准之後又說了"):  # agreed before, and there is something to read
         return f"{start}：{why}\n由你執行，不用請使用者多做一步；記完再跑一次原本的動作。{note}"
@@ -503,7 +528,7 @@ def runs(given):
     stored = sorted((b["session"] for b in module.books(module.places(cwd)) if thread_of(b["session"]) == session),
                     key=lambda name: name != session)
     lines = []
-    for name in stored[:1] if command in ("grant", "messages") else stored:
+    for name in stored[:1] if command in ("grant", "messages", "checked") else stored:
         options[at("--session")] = name
         lines.append(options + words)
     return lines or [options + words]
