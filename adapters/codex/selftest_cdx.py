@@ -2676,6 +2676,50 @@ class AdapterTest(unittest.TestCase):
                     for kind, payload in self.call_rows("exec_command", {"cmd": "git log"}, "Process exited with code 0\nOutput:\nx", f"q{n}"):
                         more.write(json.dumps({"timestamp": minutes_ago(0), "type": kind, "payload": payload}) + "\n")
         self.assertEqual(told, [1, 0, 0])
+        # KI-578: calls made at the same time, each with a hook of its own that read the state before the first had saved it: one of them says it
+        def at_once(session):
+            path = self.rollout(session, self.said_row("做"), *planted)
+            call = dict(self.event("Bash", {"command": "git status"}), session_id=session, transcript_path=str(path))
+            with patch.object(cdx_after, "BUDGET", -1):
+                looks = [cdx_after.look(call, self.director) for _ in range(3)]
+            return [sum("只看了一部分" in line for line in lines) for lines, _ in looks], [commit for _, commit in looks], call
+        told, commits, call = at_once("part-2")
+        self.assertEqual(told, [1, 0, 0])
+        # the hook that was to say it was ended before its answer went out: said again a minute later, and only until it was said
+        mark = next(x for x in (self.director / ".dw_state" / "codex-busy").iterdir() if not x.stat().st_size)
+        os.utime(mark, (0, 0))
+        with patch.object(cdx_after, "BUDGET", -1):
+            lines, commit = cdx_after.look(call, self.director)
+        self.assertEqual(sum("只看了一部分" in line for line in lines), 1)
+        commit()
+        os.utime(mark, (0, 0))
+        self.assertFalse(cdx_after.first_to_say(mark))
+        with patch.object(cdx_after, "first_to_say", lambda path: True):  # mutation: without the claim all three say it
+            self.assertEqual(at_once("part-3")[0], [1, 1, 1])
+
+    def test_ki_577_a_delete_he_agreed_to_is_written_without_force(self):
+        # Codex refuses a forced delete by itself where nobody is asked, and the line that records the yes for one too
+        row = 'python -I -X utf8 "/x y/cdx_consent.py" grant --session s --message 編號 -- '
+        for given, plain in (("Remove-Item -LiteralPath a.txt -Force", "Remove-Item -LiteralPath a.txt"), ("Remove-Item -Force a.txt", "Remove-Item a.txt"),
+                             ("remove-item a.txt -fo -Recurse", "remove-item a.txt -Recurse"), ("Remove-Item a.txt -Force:$true", "Remove-Item a.txt"),
+                             ("rm -rf build", "rm -r build"), ("rm -f a.txt", "rm a.txt"), ("rm -fr build", "rm -r build")):
+            self.assertEqual(cdx_consent.plain_delete(f"x\n  {row}{given}\ny"), f"x\n  {row}{plain}\ny")
+        for kept in (row + 'Remove-Item "a -Force b.txt"', row + "git push --force origin topic", row + "Remove-Item a.txt -Filter x", row + "npm install --force", "Remove-Item a.txt -Force"):
+            self.assertEqual(cdx_consent.plain_delete(kept), kept)
+        self.install()
+        self.approve()
+        (self.repo / "left.txt").write_text("x\n", encoding="utf-8")
+        rollout = self.user_rollout("left.txt 用不到了，永久刪掉", name="rollout-force.jsonl")
+        forced, plain = "Remove-Item -LiteralPath left.txt -Force", "Remove-Item -LiteralPath left.txt"
+        for command in (forced, plain):  # both wait, as before
+            said = self.reason(self.act("Bash", {"command": command}, rollout))
+            self.assertRegex(said, r"^\[G10\] ASK_FIRST ")
+            self.assertIn(cdx_consent.NO_FORCE, said)
+            self.assertRegex(said, rf"(?m) grant .* -- {re.escape(plain)}$")
+            self.assertNotRegex(said, r"(?m) grant .*-Force")
+        self.assertNotIn(cdx_consent.NO_FORCE, self.reason(self.act("Bash", {"command": "git push origin topic"}, rollout)))
+        with patch.object(cdx_consent, "plain_delete", lambda text: text):  # mutation: the line to copy has the word Codex refuses
+            self.assertRegex(self.reason(self.main_hook(dict(self.event("Bash", {"command": forced}), session_id="sess-fixture", transcript_path=str(rollout)))), r"(?m) grant .*-Force")
 
     def test_ki_540_a_patch_brings_its_words_and_a_second_look_keeps_its_own(self):
         # the look at what is there already needs the words of a patch, not only the names of its files
@@ -4279,6 +4323,7 @@ def main(registered=(
         "test_ki_556_the_time_counts_from_the_start_and_a_judged_call_goes_on",
         "test_ki_556_only_a_part_was_looked_at_is_said_once",
         "test_ki_556_one_check_without_an_answer_stops_no_read",
+        "test_ki_577_a_delete_he_agreed_to_is_written_without_force",
         "test_ki_540_a_patch_brings_its_words_and_a_second_look_keeps_its_own",
         "test_ki_535_one_yes_for_a_repository_counts_and_needs_its_check",
         "test_ki_565_a_yes_for_a_second_repository_is_found",

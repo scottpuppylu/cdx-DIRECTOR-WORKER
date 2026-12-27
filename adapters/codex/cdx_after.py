@@ -18,7 +18,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from time import monotonic
+from time import monotonic, time
 
 import cdx_consent
 import cdx_talk
@@ -54,6 +54,22 @@ def keep(path, key, **values):
     base_common().write_json_atomic(path, dict([*list(data.items())[-59:], (key, row)]))
 
 
+def first_to_say(path):
+    """KI-578: is the note this small file stands for still to be said? Codex starts one hook for each call it makes at the same time, and all of
+    them read the state before the first had saved it. Making the file is the claim: one of them gets it, nobody waits. Empty: being said now, and
+    after a minute never said (that hook was ended); with a word in it: said."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.open("x").close()
+        return True
+    except OSError:
+        try:
+            seen = path.stat()
+            return not seen.st_size and time() - seen.st_mtime > 60
+        except OSError:
+            return True  # not known: twice is better than never
+
+
 def said_by(text):
     """The additionalContext of a base hook's answer, or its plain text."""
     try:
@@ -86,7 +102,7 @@ def look(call, director, log=None):
     if found is None:
         return [], lambda: None
     calls, end = found
-    lines, pending, until, partly = [], [], monotonic() + BUDGET, row.get("partly", False)
+    lines, pending, until, busy = [], [], monotonic() + BUDGET, None
     hints, box = base_module("rule_hints"), None
     if log and calls:
         audit = base_module("audit_log")
@@ -104,9 +120,10 @@ def look(call, director, log=None):
             copy = cdx_talk.write(source, scratch, least=1 << 20, most=16 << 20)
             for event in fresh[-MOST:]:
                 if monotonic() > until:
-                    if not partly:  # KI-556: once in a conversation, not at every call of a busy PC
+                    mark = state.parent / "codex-busy" / re.sub(r"[^\w.-]", "_", key)
+                    if first_to_say(mark):  # KI-556: once in a conversation, not at every call of a busy PC
+                        busy = mark
                         lines.append(f"~ NOT_CHECKED 電腦太忙，上一步之後的提醒只看了一部分（共 {len(fresh)} 個動作）；之後再發生不再說")
-                    partly = True
                     break
                 event = dict(event, session_id=call.get("session_id"), transcript_path=str(copy or ""), **({"agent_id": agent} if agent else {}))
                 lines += hints.hook_lines("PostToolUse", event, call.get("cwd") or director.parent, audit=log, pending=pending)
@@ -118,7 +135,9 @@ def look(call, director, log=None):
         lines += long_agent(agent, source, director, state, row)
 
     def commit():
-        keep(state, key, told=end, partly=partly)
+        keep(state, key, told=end)
+        if busy:
+            busy.write_text("said", encoding="utf-8")
         if pending:
             box = base_module("_runtime").state_home(call.get("cwd") or director.parent)
             hints.delivered(pending, box)

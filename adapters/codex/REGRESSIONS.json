@@ -563,7 +563,15 @@
       "added": "6.1.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "'only a part was looked at' is said once in a conversation"
+      "expect": "'only a part was looked at' is said once in a conversation, also when several calls are checked at the same time (KI-578); one that was never delivered is said again"
+    },
+    {
+      "name": "test_ki_577_a_delete_he_agreed_to_is_written_without_force",
+      "ki": "KI-577",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the stop for a delete, and the line it prints to record the yes, name the delete without force (Codex refuses a forced one by itself); a push, a file whose name has the word in it and another command are printed as they were; with and without force the delete waits as before"
     },
     {
       "name": "test_ki_540_a_patch_brings_its_words_and_a_second_look_keeps_its_own",

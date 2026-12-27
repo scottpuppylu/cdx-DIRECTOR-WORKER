@@ -333,6 +333,18 @@ def matching(name, cwd):
         return []
 
 
+NO_FORCE = "刪除用一般寫法，不要加 -Force 或 -f：Codex 自己會拒絕，登記那一行有這個字也一樣。刪不掉（例如唯讀檔）就照實說，不要改用強制"
+FORCED = re.compile(r"""("[^"]*"|'[^']*')|(?<=\s)(?:-fo(?:r(?:ce?)?)?(?::\$true)?|--force|-f)(?:\s+|$)|(?<=\s-)(?:([rvi]+)f|f([rvi]+))(?=\s|$)""", re.I)
+
+
+def plain_delete(text):
+    """KI-577: TEXT with the lines that record a yes for a delete naming the delete without force. Codex refuses a forced delete by itself where
+    nobody is asked, and any line that has one in it, so the user had said yes and nothing could be done. Only what is printed changes."""
+    def plain(match):
+        return f"{match[1]} -- {match[2]}{FORCED.sub(lambda m: m[1] or m[2] or m[3] or '', ' ' + match[3]).strip()}"
+    return re.sub(r"(?mi)^(.*\bcdx_consent\.py\b.*? grant .*?) -- ((?:\S*[\\/])?(?:rm|del|erase|ri|rd|rmdir|remove-item)(?:\.exe)?\s)(.*)$", plain, text)
+
+
 def exact(words, cwd, names=()):
     """An action that is these words, in this folder. names: what it deletes. Each has to stand in a message from before the
     user's answer: the list the agent showed him (`--context`) or his own words; he need not type a file name."""
@@ -452,13 +464,15 @@ def refusal(call, words, cwd, note="", once=False):
         return f"{start}：{why}。{note}"
     if why.startswith("沒有記錄使用者同意這個動作"):  # the steps below say how, with the program of this variant
         why = why.partition("：")[0]
-    return (f"{start}：{why}\n"
+    gone = delete_targets(words, cwd)
+    text = (f"{start}：{why}\n"
             "下面由你執行，不用請使用者多做一步：\n"
             f"  1. {tool} messages {where}\n"
             f"  2. 讀懂那則是不是同意這個動作；是，就記下來：{tool} grant {where} --message <編號> -- {shlex.join(words)}\n"
             "  3. 再跑一次原本的動作\n"
-            + (f"刪檔時，要刪的每一項都要列在你問使用者的那則訊息裡，用 --context <那則的編號> 帶上（編號沒帶會印出來）。\n" if delete_targets(words, cwd) else "") +
+            + (f"刪檔時，要刪的每一項都要列在你問使用者的那則訊息裡，用 --context <那則的編號> 帶上（編號沒帶會印出來）。\n{NO_FORCE}。\n" if gone else "") +
             f"他還沒說過，就先在對話裡說明要做什麼、影響哪裡，問他。{note}")
+    return plain_delete(text) if gone else text
 
 
 def end(grant, cwd):

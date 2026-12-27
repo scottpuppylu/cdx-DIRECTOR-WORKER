@@ -199,7 +199,8 @@ def base_denial(reason):
         return denial(text)
     rule = found.group(2) or found.group(1)
     if text.startswith("ASK_FIRST"):  # 6.0.0 (KI-418): the base says how the user's yes is recorded; no setting has to change
-        return denial(text.replace(" Allowed: ", "；"), rule, ASKED_WAY)
+        text = text.replace(" Allowed: ", "；")
+        return denial(f"{cdx_consent.plain_delete(text).rstrip('。')}。{cdx_consent.NO_FORCE}" if rule == "G10" else text, rule, ASKED_WAY)
     head, said, way = text.rpartition(" Allowed: ")
     return denial(head, rule, way.strip()) if said and way.strip() else denial(text, rule, BASE_WAY)
 
