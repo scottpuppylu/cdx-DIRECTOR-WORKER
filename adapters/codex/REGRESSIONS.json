@@ -524,6 +524,22 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "have_it.py told runs before the brief alone on its line and from DW's folder; a pipe, a redirect, another command, a variable, a bracket or a file of that name elsewhere waits; the actions let through write nothing"
+    },
+    {
+      "name": "test_ki_523_a_line_that_only_reads_runs_whole",
+      "ki": "KI-523",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the lines a real Codex was stopped with (Python that reads files, a PowerShell foreach that reads, a printed exit code, a --help of DW after a listing) run before the brief; more than a hundred lines that write, delete, start something or cannot be read still wait"
+    },
+    {
+      "name": "test_ki_523_the_python_lines_that_run_change_no_file",
+      "ki": "KI-523",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "every Python line of that list is run in a folder with a planted json.py: exit 0 and no file changed"
     }
   ]
 }

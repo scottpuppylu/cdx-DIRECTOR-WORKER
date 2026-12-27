@@ -467,7 +467,7 @@ class AdapterTest(unittest.TestCase):
         self.approve()
         for command in ("git push origin topic", "gh release create version",
                         "git reset --hard HEAD", "git clean -fd", "git stash",
-                        "python tools/spec_gate.py approve", "git status ; Write-Output second"):
+                        "python tools/spec_gate.py approve", "git status ; Out-File second"):
             with self.subTest(command=command):
                 self.assertDenied(self.hook("Bash", {"command": command}))
         self.assertDenied(self.hook("apply_patch", {"command": "*** Update File: DIRECTOR/brief-history/current.md"}))
@@ -1894,6 +1894,82 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.without_hints(self.act("Bash", {"command": chain})), {})
         self.assertIn("[PAUSE]", self.reason(self.act("Bash", {"command": bad})))
 
+    # KI-523: the lines a real Codex wrote on 12-27 and was stopped with, before the brief and after it; file names changed
+    PROOFS_THAT_READ = (
+        "git ls-remote origin; Write-Output \"exit=$LASTEXITCODE\"; git log main --format='%h %ad %s' --date=short",
+        "python -I -B -X utf8 -c \"from pathlib import Path; p=Path('docs/a.md'); s=p.read_text(encoding='utf-8'); print(s); print('U+FFFD:', s.count(chr(0xfffd)))\"",
+        "python -I -B -X utf8 -c \"from pathlib import Path; ps=['docs/a.md','docs/b.md']; [(print(p, 'UTF8_OK', 'U+FFFD='+str('\\ufffd' in Path(p).read_text(encoding='utf-8'))), "
+        "print(Path(p).read_text(encoding='utf-8') if 'a' in p else '')) for p in ps]\" ",
+        "python -I -B -X utf8 -c \"from pathlib import Path; files=['docs/a.md','docs/b.md']; [(print(p, 'U+FFFD=',Path(p).read_text(encoding='utf-8').count(chr(0xfffd)))) for p in files]; "
+        "print(Path(files[1]).read_text(encoding='utf-8'))\"",
+        "python -I -X utf8 -c \"from pathlib import Path; paths=['docs/a.md']; print('\\n'.join(p+' U+FFFD='+str(chr(65533) in Path(p).read_text(encoding='utf-8'))+'\\n'+Path(p).read_text(encoding='utf-8') for p in paths))\"",
+        "python -I -B -X utf8 -c \"from pathlib import Path; p=[Path('docs/a.md'),Path('docs/b.md')]; [(print(str(x), 'replacement=', '\\ufffd' in x.read_text(encoding='utf-8')), print(x.read_text(encoding='utf-8'))) for x in p]\"",
+        "$paths = @('docs/a.md','docs/b.md'); foreach ($p in $paths) { $content = Get-Content -Raw -Encoding utf8 $p; Write-Output \"$p U+FFFD=$($content.Contains([char]0xFFFD))\"; Write-Output $content }",
+        "$files = @('docs/a.md','docs/b.md'); foreach ($file in $files) { $content = Get-Content -LiteralPath $file -Encoding utf8 -Raw; Write-Output \"${file}: replacement_char=$($content.Contains([char]0xFFFD))\"; Write-Output $content }",
+        # and the same in other words
+        "Get-Content a.md; Write-Output '---'; Get-Content b.md", "git status; echo $?", "python -I -c 'print(1)'; git status", "python3 -I -c \"import json; print(json.load(open('a.json', encoding='utf-8'))['x'])\"",
+        "python -I -c \"with open('a.md', 'rb') as f: print(len(f.read()))\"", "$t = Get-Content a.md | Select-Object -First 5; $t", "foreach ($f in 'a.md', 'b.md') { Get-Content $f }; Get-ChildItem docs")
+    PY = "python -I -c \"from pathlib import Path; {}\""
+    PROOFS_THAT_WAIT = (
+        # Python: what changes something, starts something, or hides which of them it is
+        *(PY.format(code) for code in (
+            "Path('a').write_text('x')", "Path('a').unlink()", "Path('a').replace('b')", "Path('a').rename('b')", "Path('a').open('w')", "Path('a').touch()", "Path('a').mkdir()", "Path('a').chmod(0)",
+            "open('a','w')", "open('a', mode='a')", "open('a', 'r+')", "open(*['a','w'])", "open('a', 'r' if 0 else 'w')", "m='w'; open('a', m)", "open('a', opener=print)", "p=open; p('a','w')", "print=open; print('a','w')",
+            "[f('a','w') for f in [open]]", "w=Path('a').write_text; w('x')", "print(1, file=open('a','w'))", "exec('x')", "eval('x')", "__import__('os').remove('a')", "getattr(Path('a'),'unlink')()",
+            "print(Path('a').__class__)", "print(().__class__.__bases__)", "(lambda: open('a','w'))()", "Path('a').parent.joinpath('b').unlink()", "sorted(['a'], key=open)", "Path.unlink(Path('a'))", "del p", "x['a']=1",
+            "print(s:=1)", "import os; os.remove('a')", "import json as os; print(1)", "import json; json.loads('1', object_hook=print)", "import json; json.dump(1, open('a'))", "__builtins__", "print(")),
+        "python -I -c \"import os; os.remove('a')\"", "python -I -c \"import subprocess; subprocess.run(['git','push'])\"", "python -I -c \"from os import path as Path; print(Path)\"", "python -I -c \"from .pathlib import Path; print(1)\"",
+        "python -c \"import json; print(json.loads('1'))\"", "python -B -c \"from pathlib import Path; print(1)\"",  # no -I: a json.py of the project would run
+        "python -I -c 'print(\"a\")'", "python -I -c \"print('$x')\"", "python -I -c \"print('`rm x`')\"", "python -I -c \"print('a\\\\')\"", "python -I -c \"print('\u201d; rm x')\"",  # one code here, another one there
+        "python -I -c \"print(1)\" > product.txt", "python -I -c \"print(1)\"; rm product.txt", "python -I -c \"print(1)\" | Set-Content product.txt", "python -I -i -c \"print(1)\"", "python -I x.py -c \"print(1)\"", "python -I -W ignore -c \"print(1)\"",
+        ".\\python -I -c \"print(1)\"", "PYTHONPATH=src python -I -c \"print(1)\"", "python -I -c \"print(1)\"\nrm product.txt",
+        # the exit code is printed and nothing else
+        "git log $LASTEXITCODE", "Get-Content a; & $LASTEXITCODE", "git status; Write-Output $x", "git status; Write-Output \"$(rm product.txt)\"", "git status; Write-Output (rm product.txt)", "git status; Write-Output x > product.txt",
+        "git status; Write-Output x | Set-Content product.txt", "git status; Write-Output x; git push", "echo x >> product.txt", "echo $LASTEXITCODE.x(rm product.txt)",
+        # PowerShell with names
+        "$f = 'a'; Remove-Item $f", "$f = 'a'; git log $f", "$f = 'a'; rg x $f", "$f = 'rm'; & $f a", "$f = 'a'; . $f", "$f = 'a'; Get-Content $f > b", "$f = Get-Content a | Set-Content b", "$f = 'a' | Set-Content b", "$f = @(Remove-Item a)",
+        "$f = Get-Item a; $f.Delete()", "$f = Get-Item a; Write-Output \"$($f.Delete())\"", "$f = Get-Item a; Write-Output $f.Delete()", "$f = Get-Item a; $f.Attributes = 'Hidden'", "$f = Get-Item a; Write-Output \"$($f.Contains($(Remove-Item a)))\"",
+        "$f = [IO.File]::Delete('a')", "$f = {Remove-Item a}; Get-Content b", "foreach ($f in Get-ChildItem) { Remove-Item $f }", "foreach ($f in 'a') { Remove-Item $f }", "foreach ($f in 'a') { Get-Content $f; git push }", "foreach ($f in 'a') { Get-Content $f",
+        "foreach ($f in (Remove-Item a)) { Get-Content $f }", "foreach ($f in 'a') { Get-Content $f } Remove-Item a", "foreach ($f in 'a') { Get-Content $f }; Remove-Item a", "foreach ($f in 'a') { Get-Content $f } | Remove-Item", "Get-Content a }; Get-Content b",
+        "$env:PATH = 'x'; Get-Content a", "$PSDefaultParameterValues = 'x'; Get-Content a", "$path = 'x'; Get-Content a", "$f = \"a`nb\"; Get-Content $f", "$f = 'a\u2019; Remove-Item b; \u2018'; Get-Content $f", "$f = \"a\u201d; Remove-Item b; \u201c\"; Get-Content $f",
+        "$f = 'a'; Get-Content @f", "$f = 'a'; Get-Content $f & git push", "$f = 'a'\nRemove-Item a", "$f = 'a' # x", "$f = 'a'; Get-ChildItem | ForEach-Object { Remove-Item $_ }", "$f = 'a'; Tee-Object -FilePath b", "$f = 'a'; Out-File b")
+
+    def test_ki_523_a_line_that_only_reads_runs_whole(self):
+        # seven of ten runs were stopped while they checked a file they had written, as AGENTS.md asks: Python, PowerShell with a foreach, a --help
+        self.install()
+        decide = lambda line: cdx_checks.check_command(line, self.event("Bash", {"command": line}), self.director, self.repo)  # noqa: E731
+        helps = f'Get-ChildItem -LiteralPath DIRECTOR -Force | Select-Object Name; python -I -X utf8 "{(self.director / "tools" / "request_ledger.py").as_posix()}" --help'
+        with patch.object(cdx_checks, "TOOLS", self.director / "tools"):
+            for line in (*self.PROOFS_THAT_READ, helps):
+                with self.subTest(runs=line):
+                    self.assertEqual(decide(line), {})
+            for line in (*self.PROOFS_THAT_WAIT, helps.replace("--help", "mentions"), helps + " > product.txt", helps.replace("--help", "answer --help"), helps.replace("tools/request_ledger", "request_ledger"), "cd src; " + helps):
+                with self.subTest(waits=line):
+                    self.assertFalse(cdx_checks.reads(line))
+                    self.assertNotEqual(decide(line), {})
+        code = lambda line: ("exec", f"const r=await tools.exec_command({{cmd:{json.dumps(line)}}});text(r.output)")  # noqa: E731
+        for line in self.PROOFS_THAT_READ[:2] + self.PROOFS_THAT_READ[6:7]:  # through the hook, as Codex sends it
+            self.assertEqual(self.without_hints(self.act(*code(line))), {}, line)
+        for line in ("python -I -c \"open('product.txt','w')\"", "foreach ($f in 'a') { Remove-Item $f }"):
+            self.assertDenied(self.act(*code(line)))
+
+    def test_ki_523_the_python_lines_that_run_change_no_file(self):
+        # the proof by doing: every Python line of the list is really run in a folder, and the folder is the same afterwards
+        (self.repo / "docs").mkdir(exist_ok=True)
+        for name in ("a.md", "b.md", "docs/a.md", "docs/b.md"):
+            (self.repo / name).write_text("一\n二\ufffd\n", encoding="utf-8")
+        (self.repo / "a.json").write_text('{"x": 1}', encoding="utf-8")
+        (self.repo / "json.py").write_text("open('planted', 'w')\n", encoding="utf-8")
+        state = lambda: {p.relative_to(self.repo).as_posix(): p.read_bytes() for p in self.repo.rglob("*") if p.is_file()}  # noqa: E731
+        before, ran = state(), 0
+        for line in self.PROOFS_THAT_READ:
+            found = cdx_checks.PY_LINE.fullmatch(line)
+            if found:
+                p = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-c", found[2] or found[3]], capture_output=True, encoding="utf-8", cwd=self.repo, timeout=60)
+                self.assertEqual((p.returncode, state() == before), (0, True), line + p.stderr)
+                ran += 1
+        self.assertGreater(ran, 5)
+
     ONE_THAT_READS = ('git log --grep "fix (a)"', "rg 'def f\\(' src", 'rg -n "a|b;c" src', "Get-Content (Get-ChildItem docs)", "Get-Content (Join-Path docs 'a (1).txt')", "Get-Content ('a.txt', 'b.txt')",
                       "Get-Content (Get-ChildItem (Join-Path docs x))", "Get-Content -Path:(Join-Path docs a.txt)", "git show HEAD@{1}", "git log @{u}", "git diff stash@{0}", "cat docs/a.{txt,md}", 'cat "a (1).txt"',
                       "git status", 'rg "say \\"hi\\"" src', "rg \"it's (x)\" src", "Get-Content 'a b\\c.txt'", 'rg "\\$name" src', 'git log --format="%h (%an)"', 'rg "a\\"b|c" src')
@@ -2112,7 +2188,9 @@ class AdapterTest(unittest.TestCase):
         script = re.search(r"`python -I -B -X utf8 DIRECTOR/(\S+) dispatch ", said)
         self.assertTrue(script and (cdxdw.HERE.parents[1] / script[1]).is_file(), "no command for dispatch that can be run")
         self.assertIn("使用者直接下令的事和小修自己做", said)
-        self.assertLessEqual(len(block.replace(b"\r\n", b"\n")), 744, "the resident rules grew")
+        # 6.1.0: 744 before. Two rules are new (what is installed is asked first, KI-529; what was chosen is not asked again, KI-557: 211 bytes);
+        # what was there is said in 630
+        self.assertLessEqual(len(block.replace(b"\r\n", b"\n")), 841, "the resident rules grew")
 
     def test_ki_497_one_conversation_has_one_name_whatever_the_command_was_given(self):
         a, b, old = (f"01a2b13{n}-e475-7b33-8795-3d1f415bf207" for n in "456")
@@ -3752,6 +3830,8 @@ def part_of(names, part, jobs):
 def main(registered=(
         "test_ki_524_director_work_json_says_whether_hooks_are_on",
         "test_ki_536_told_runs_alone",
+        "test_ki_523_a_line_that_only_reads_runs_whole",
+        "test_ki_523_the_python_lines_that_run_change_no_file",
         "test_ki_021_unlisted_after_lock_policy",
         "test_ki_021_exec_js_as_shell",
         "test_ki_021_block_rules_have_purpose_and_counterexamples",

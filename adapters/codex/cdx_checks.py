@@ -30,6 +30,8 @@ READ_COMMANDS = {"ls", "pwd", "rg", "grep", "cat", "get-location", "get-content"
 # `tee` write, so they are not here), and a script block or a calculated property needs a sign reads() does not let through.
 READ_FILTERS = {"select-object", "measure-object", "sort-object", "format-table", "format-list", "format-hex", "out-string", "head", "tail", "wc"}
 PURE_WORDS = {"join-path", "split-path", "resolve-path", "get-date"}  # KI-473: they only build a value; a read inside a bracket
+PRINTS = {"write-output", "echo"}  # KI-523: they only print; the one place where the exit code of the command before may stand
+EXIT_CODE = re.compile(r"\$(?:LASTEXITCODE\b|\?)", re.I)
 # KI-473: quoted text as bash and as PowerShell read it (\" and typed curly quotes differ); what is left can be an operator there
 BASH_TEXT = re.compile(r"""\\.|"(?:[^"\\`$]|\\.)*"|'[^']*'""")
 PS_TEXT = re.compile("[\"\u201c-\u201e](?:[^\"\u201c-\u201e`]|`.)*[\"\u201c-\u201e]|['\u2018-\u201b][^'\u2018-\u201b]*['\u2018-\u201b]")
@@ -141,6 +143,8 @@ BLOCK_RULES = [
      "negatives": [{"tool_name": "Bash", "tool_input": {"command": 'rg -n "foo|bar" docs'}},
                {"tool_name": "Bash", "tool_input": {"command": "Select-String -Pattern 'a;b' notes.md"}},
                {"tool_name": "Bash", "tool_input": {"command": "Get-Content README.md; git status --short | Select-Object -First 5"}},
+               {"tool_name": "Bash", "tool_input": {"command": 'git status --short; Write-Output "exit=$LASTEXITCODE"'}},
+               {"tool_name": "Bash", "tool_input": {"command": "python -I -c \"from pathlib import Path; print(Path('a.md').read_text(encoding='utf-8'))\""}},
                {"tool_name": "Bash", "tool_input": {"command": 'git log --grep "fix (a)"'}},
                {"tool_name": "Bash", "tool_input": {"command": "Get-Content (Get-ChildItem docs)"}},
                {"tool_name": "Bash", "tool_input": {"command": "git log --oneline -3"}}]},
@@ -460,12 +464,132 @@ def command_words(command):
     return words
 
 
-def reads(command, inside=False):
+# KI-523: a Python line counts as a read when every part of it is on these lists. What is not here waits: `replace` and `open` of a Path change files.
+PY_LINE = re.compile(r"""\s*(?:python3?|py)(?:\.exe)?((?:\s+(?:-[IBEsu]+|-X\s+utf8))+)\s+-c\s+(?:"([^"]*)"|'([^']*)')\s*""")
+PY_PARTS = ("Module Expr Assign AugAssign For If With withitem Pass Import ImportFrom alias Name Constant JoinedStr FormattedValue Call keyword Attribute Subscript "
+            "Slice List Tuple Set Dict Starred ListComp SetComp DictComp GeneratorExp comprehension BoolOp BinOp UnaryOp Compare IfExp "
+            "expr_context boolop operator unaryop cmpop").split()
+PY_CALLS = set("print str repr ascii len chr ord int bool hex bytes list tuple set dict sorted reversed sum min max any all enumerate zip range Path open".split())
+PY_METHODS = set("read_text read_bytes read readline readlines exists is_file is_dir stat glob rglob iterdir resolve as_posix relative_to count find index splitlines "
+                 "split strip lstrip rstrip startswith endswith join lower upper encode decode items keys values get".split())
+PY_FIELDS = {"name", "stem", "suffix", "parent", "parts", "st_size", "st_mtime"}
+PY_KEYWORDS = {"encoding", "errors", "newline", "mode", "sep", "end", "flush", "reverse", "start", "ensure_ascii", "indent", "sort_keys"}
+
+
+def python_reads(line):
+    """KI-523: is this `python -I ... -c "..."` certainly only a read? Its code is parsed, never searched: a value can only be text, a number, a list, a
+    path or a file opened for reading, and only what those do without changing anything may be called. Without -I a json.py of the project would be
+    loaded; a sign one of the shells changes on the way (" ` $ \\\\, a typed curly quote) would make it other code than the code read here."""
+    import ast
+    import warnings
+    found = PY_LINE.fullmatch(line)
+    code = found and (found[2] or found[3])
+    if not code or not re.search(r"-\w*I", found[1]) or len(code) > 4000 or re.search("[\"`$\r\n\u2018-\u201f]|\\\\\\\\", code):
+        return False
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            nodes = list(ast.walk(ast.parse(code)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    called = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
+    of_json = {id(node.value) for node in nodes if isinstance(node, ast.Attribute) and id(node) in called and node.attr in ("load", "loads", "dumps")
+               and isinstance(node.value, ast.Name) and node.value.id == "json"}
+    own = {node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+    parts = tuple(getattr(ast, name) for name in PY_PARTS)
+
+    def known(node):
+        if isinstance(node, ast.Name):  # a function is only called, never handed on: `p = open` would hide what p does
+            return id(node) in of_json or node.id in (PY_CALLS if id(node) in called else own)
+        if isinstance(node, ast.Attribute):
+            return isinstance(node.ctx, ast.Load) and (id(node.value) in of_json or node.attr in (PY_METHODS if id(node) in called else PY_FIELDS))
+        if isinstance(node, ast.Subscript):
+            return isinstance(node.ctx, ast.Load)
+        if isinstance(node, ast.Import):
+            return all((name.name, name.asname) == ("json", None) for name in node.names)
+        if isinstance(node, ast.ImportFrom):
+            return (node.module, node.level) == ("pathlib", 0) and all((name.name, name.asname) == ("Path", None) for name in node.names)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "open":
+            modes = [*node.args[1:], *(word.value for word in node.keywords if word.arg == "mode")]
+            return len(node.args) < 3 and not any(isinstance(arg, ast.Starred) for arg in node.args) and all(
+                isinstance(mode, ast.Constant) and mode.value in ("r", "rb", "rt") for mode in modes)
+        return isinstance(node, parts) and (not isinstance(node, ast.keyword) or node.arg in PY_KEYWORDS)
+
+    return not own & (PY_CALLS | {"json"}) and not any(name.startswith("_") for name in own) and all(map(known, nodes))
+
+
+# KI-523: PowerShell lines with names of their own. Only cmdlets that read, so a value is never an option of another program; one name, `.Length`,
+# `.Count` or `.Contains(...)` of it is all a string may work out. No table can be made here, so $PSDefaultParameterValues stays as it is.
+PS_VALUE = r"\$(?!(?i:ps))[A-Za-z]\w*"
+PS_PLAIN = "'[^'\u2018-\u201b]*'"
+PS_SAID = (r'"(?:[^"`$\u201c-\u201e]|\$[A-Za-z]\w*(?![\w:])|\$\{[A-Za-z]\w*\}|\$\(\$[A-Za-z]\w*\.(?:Length|Count|Contains\((?:\[char\]0x[0-9A-Fa-f]{1,4}|' + PS_PLAIN + r')\))\))*"')
+PS_TEXTS = rf"(?:{PS_PLAIN}|{PS_SAID})(?:\s*,\s*(?:{PS_PLAIN}|{PS_SAID}))*"
+PS_WORD = rf"(?:{PS_PLAIN}|{PS_SAID}|{PS_VALUE}|[\w./\\*?][\w./\\:*?-]*)"
+PS_GIVEN = rf"(?:-[A-Za-z]+|{PS_WORD}(?:\s*,\s*{PS_WORD})*)(?=[\s;|}}]|\Z)"
+PS_END = r"(?=\s*(?:[;}]|\Z))"
+
+
+def powershell_reads(line):
+    """KI-523: is this PowerShell line (`$files = 'a', 'b'; foreach ($f in $files) { $text = Get-Content $f; Write-Output "$f $($text.Length)" }`)
+    certainly only a read? It is read from the left, and every step has to be one of: a name for text or for what a read gives, a foreach over such a
+    name or over text, a read, a name printed. A name the environment has too is refused: bash would put its value there, maybe as a command."""
+    if not isinstance(line, str) or len(line) > 4000 or re.search(r"[\r\n`#&<>]", re.sub(rf"{PS_PLAIN}|{PS_SAID}", "", line)) or re.search(r"[\r\n]", line):
+        return False
+    if {name.upper() for name in re.findall(r"\$\{?(\w+)", line)} & {name.upper() for name in os.environ}:
+        return False
+    starts, at = {name for name in READ_COMMANDS | PURE_WORDS | PRINTS if "-" in name}, 0
+
+    def take(pattern):
+        nonlocal at
+        found = re.compile(r"\s*" + pattern).match(line, at)
+        at = found.end() if found else at
+        return found
+
+    def pipeline():
+        allowed = starts
+        while True:
+            found = take(r"([A-Za-z]+-[A-Za-z]+)(?=[\s;|}]|\Z)")
+            if not found or found[1].casefold() not in allowed:
+                return False
+            while take(PS_GIVEN):
+                pass
+            if not take(r"\|"):
+                return True
+            allowed = READ_FILTERS | {"select-string"}
+
+    def steps(inner):
+        while True:
+            closed = take(rf"(?i:foreach)\s*\(\s*({PS_VALUE})\s+(?i:in)\s+(?:{PS_VALUE}|{PS_TEXTS}|@\(\s*{PS_TEXTS}\s*\))\s*\)\s*\{{")
+            named = closed or take(rf"({PS_VALUE})\s*=(?!=)")
+            if closed:
+                if not steps(True):
+                    return False
+            elif named:
+                if not (take(rf"(?:{PS_TEXTS}|@\(\s*{PS_TEXTS}\s*\)){PS_END}") or pipeline()):
+                    return False
+            elif not take(PS_VALUE + PS_END) and not pipeline():
+                return False
+            more = take(";") or closed
+            if take(r"\}"):
+                return inner
+            if take(r"\Z"):
+                return not inner
+            if not more:
+                return False
+
+    return steps(False)
+
+
+def reads(command, inside=False, helps=None):
     """6.0.0 KI-441, KI-473: how many commands (between ; && || |) this line has, when every one is certainly only a read; else 0. Each must be
     one that runs alone (readonly), or a filter behind a |. The line is looked at as bash and as PowerShell read its quotes, and they have to see
     the same commands: PowerShell knows no \" and runs what stands in a bracket, so `cat "a\"; rm x; cat \"b"` and `Get-Content (Remove-Item x)`
     are no reads. A bracket that holds a read itself is one, and quoted text is text. Anything not certain is a no: another program, a
-    redirect, a variable, `$(`, a script block, a single &, a line break."""
+    redirect, a variable, `$(`, a script block, a single &, a line break. 6.1.0 KI-523: a Python or PowerShell line of which every part is known to
+    read is one too, and `helps` says whether a part is the --help of a tool of DW."""
+    if not inside and powershell_reads(command):
+        return 1
+    asked, command = command, EXIT_CODE.sub(lambda m: "_" * len(m.group()), command) if isinstance(command, str) else command
     if not isinstance(command, str) or re.search(r"[\r\n]", command) or any("$(" in m.group() for m in PS_TEXT.finditer(command) if m.group()[0] not in SINGLE_QUOTES):
         return 0
     blank = lambda m: "_" * len(m.group())  # noqa: E731
@@ -485,7 +609,9 @@ def reads(command, inside=False):
         except ValueError:
             return 0
         head = words[0].casefold() if words else ""
-        if not words or words[0] != part.split()[0].strip("\"'") or not (readonly(words) or before == "|" and head in READ_FILTERS or inside and head in PURE_WORDS):
+        if not words or words[0] != part.split()[0].strip("\"'") or head not in PRINTS and EXIT_CODE.search(asked[at:start]):
+            return 0
+        if not (readonly(words) or head in PRINTS or before == "|" and head in READ_FILTERS or inside and head in PURE_WORDS or python_reads(part) or helps and helps(part)):
             return 0
         at, before = end, command[start:end]
     return len(cuts[0])
@@ -772,7 +898,8 @@ def check_command(command, call, director, work):
     if command == doctor_command(work, director):
         return {}
     words = command_words(command)
-    if reads(command):
+    if reads(command, helps=lambda part: cdx_consent.own_script(cdx_consent.words_in(part))[1] in (["--help"], ["-h"])
+             and told_to_run(call, director, work, part.strip())):
         return {}
     if not words:
         return denial(COMPOUND, "CDX_COMPOUND")
