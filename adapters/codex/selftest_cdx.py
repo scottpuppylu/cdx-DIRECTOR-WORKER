@@ -1932,6 +1932,12 @@ class AdapterTest(unittest.TestCase):
         "$f = [IO.File]::Delete('a')", "$f = {Remove-Item a}; Get-Content b", "foreach ($f in Get-ChildItem) { Remove-Item $f }", "foreach ($f in 'a') { Remove-Item $f }", "foreach ($f in 'a') { Get-Content $f; git push }", "foreach ($f in 'a') { Get-Content $f",
         "foreach ($f in (Remove-Item a)) { Get-Content $f }", "foreach ($f in 'a') { Get-Content $f } Remove-Item a", "foreach ($f in 'a') { Get-Content $f }; Remove-Item a", "foreach ($f in 'a') { Get-Content $f } | Remove-Item", "Get-Content a }; Get-Content b",
         "$env:PATH = 'x'; Get-Content a", "$PSDefaultParameterValues = 'x'; Get-Content a", "$path = 'x'; Get-Content a", "$f = \"a`nb\"; Get-Content $f", "$f = 'a\u2019; Remove-Item b; \u2018'; Get-Content $f", "$f = \"a\u201d; Remove-Item b; \u201c\"; Get-Content $f",
+        # what it reads is only known when it runs, or is a credential file: what the base cannot see in it may not run on its own
+        *(PY.format(code) for code in ("[print(p.read_text()) for p in Path('.').rglob('*')]", "[print(p.read_text()) for p in Path('.').iterdir()]", "print(Path(chr(46)+'env').read_text())", "print(open(input).read())",
+                                       "print(Path('.env').read_text())", "p='a'; p+='b'; print(open(p).read())", "p,q='a','b'; print(open(p).read())")),
+        "$a = Get-ChildItem -Force; foreach ($f in $a) { Get-Content $f }", "$a = Get-Content list.txt; Get-Content $a", "foreach ($f in '.env') { Get-Content $f }", "$f = @('a', '.env'); foreach ($g in $f) { Get-Content $g }",
+        "$n = 'nv'; Get-Content \".e$n\"", "$n = 'nv'; $f = \".e$n\"; Get-Content $f", "$f = 'a'; $f = Get-ChildItem -Force; Get-Content $f", "$f = 'a'; Get-Content $g",
+        "Get-Content (echo .env)", "Get-Content (Write-Output a)", "Get-Content (python -I -c \"print('a')\")",
         "$f = 'a'; Get-Content @f", "$f = 'a'; Get-Content $f & git push", "$f = 'a'\nRemove-Item a", "$f = 'a' # x", "$f = 'a'; Get-ChildItem | ForEach-Object { Remove-Item $_ }", "$f = 'a'; Tee-Object -FilePath b", "$f = 'a'; Out-File b")
 
     def test_ki_523_a_line_that_only_reads_runs_whole(self):
@@ -1969,6 +1975,55 @@ class AdapterTest(unittest.TestCase):
                 self.assertEqual((p.returncode, state() == before), (0, True), line + p.stderr)
                 ran += 1
         self.assertGreater(ran, 5)
+
+    # one line for each way to name the file; the base looks at `cat .env` and never into code
+    SECRETS_IN_PYTHON = (
+        "print(open('.env').read())", "print(open('config/.env.local', encoding='utf-8').read())", "print(open('server.pem', 'rb').read())", "print(open(file='deploy.key').read())",
+        "from pathlib import Path; print(Path('.env').read_text())", "from pathlib import Path; print(Path('certs', 'id_rsa').read_bytes())", "from pathlib import Path; p=Path('sub')/'.env'; print(p.read_text())",
+        "from pathlib import Path; print((Path.home()/'.ssh'/'id_ed25519').read_text())", "from pathlib import Path; print(Path('~/.aws/credentials').expanduser().read_text())", "from pathlib import Path; print(Path('.netrc').open().read())",
+        "from pathlib import Path; [print(Path(p).read_text()) for p in ['a.md', '.env']]", "from pathlib import Path; [print(p.read_text()) for p in Path('.').glob('.en*')]", "from pathlib import Path; [print(p.read_text()) for p in Path('~/.ssh').expanduser().iterdir()]",
+        "import json; print(json.load(open('credentials.json')))", "p='.e'+'nv'; print(open(p).read())", "n='env'; print(open(f'.{n}').read())", "import os; print(open(os.path.expanduser('~/.claude/.credentials.json')).read())",
+        "import os; print(open(os.path.join('x', '.npmrc')).read())", "from os.path import join; print(open(join('x', '.npmrc')).read())", "import shutil; shutil.copy('.env', 'a.txt')", "import io; print(io.open('.git-credentials').read())",
+        "f=lambda p: open(p).read(); print(f('.env'))", "import sys; print(open('docs/../.env').read())")
+    NO_SECRETS_IN_PYTHON = (
+        "print('.env' in open('.gitignore').read())", "print(open('.env.example').read())", "print(open('id_rsa.pub').read())", "from pathlib import Path; print(Path('.env').exists())", "print('.env')", "open('.env', 'w').write('A=1')",
+        "from pathlib import Path; [print(p.read_text()) for p in Path('docs').glob('*.md') if p.name != '.env']", "from pathlib import Path; [print(p.read_text()) for p in Path('docs').glob('*.md') if p.name not in ('.env', 'a.key')]",
+        "print(open('environment.md').read())", "print({'a': 1}.copy())", "print(")
+
+    def test_ki_523_python_that_reads_a_credential_file_is_stopped(self):
+        # `python -I -c` runs without the brief when it only reads: it may not be the way round `cat .env` (G50). Before the brief and after it, in every
+        # form the code can come in, with each file name of the base rule
+        self.install()
+        with patch.object(cdx_checks, "gate", lambda director: {}):  # after the brief nothing else stops a single command
+            decide = lambda line: cdx_checks.check_tool(self.event("Bash", {"command": line}), self.director, self.repo)  # noqa: E731
+            for code in self.SECRETS_IN_PYTHON:
+                for line in (f'python -I -c "{code}"', f'python3 -B -X utf8 -c "{code}"', f'git status; python -I -c "{code}"'):
+                    with self.subTest(stops=line):
+                        self.assertFalse(cdx_checks.reads(line))
+                        self.assertIn("[G50]", self.reason(decide(line)))
+            for code in self.NO_SECRETS_IN_PYTHON:
+                with self.subTest(goes_on=code):
+                    self.assertEqual(decide(f'python -I -c "{code}"'), {})
+            for line in ("python - <<'EOF'\nprint(open('.env').read())\nEOF", "uv run python -c \"print(open('.env').read())\"", "python -c \"import sys; print(open(sys.argv[1]).read())\" .env",
+                         "python -c 'print(open(\".env\").read())'"):
+                with self.subTest(stops=line):
+                    self.assertIn("[G50]", self.reason(decide(line)))
+            rule, names, left_out = cdx_checks.secret_rule()
+            self.assertGreater(len(names), 15)
+            for glob in names:  # none of the base's names is forgotten, whatever is added there
+                name = glob.replace("**/", "", 1).replace("**", "x").replace("*", "x")
+                with self.subTest(file=name):
+                    self.assertIn("[G50]", self.reason(decide(f"python -I -c \"print(open('{name}').read())\"")))
+        for code in (self.SECRETS_IN_PYTHON[0], self.SECRETS_IN_PYTHON[4]):  # through the whole hook, before the brief, as Codex sends it
+            for call in (("Bash", {"command": f'python -I -c "{code}"'}),
+                         ("exec", f"const r=await tools.exec_command({{cmd:{json.dumps(f'python -I -c {chr(34)}{code}{chr(34)}')}}});text(r.output)")):
+                self.assertIn("[G50]", self.reason(self.act(*call)))
+        aws = self.root / ".aws"  # the folder counts: `credentials` is only there one of the names
+        aws.mkdir()
+        line = "python -I -c \"print(open('credentials').read())\""
+        self.assertTrue(cdx_checks.python_reads(line, self.repo))
+        self.assertFalse(cdx_checks.python_reads(line, aws))
+        self.assertFalse(cdx_checks.python_reads(line, None))  # a folder that is not known
 
     ONE_THAT_READS = ('git log --grep "fix (a)"', "rg 'def f\\(' src", 'rg -n "a|b;c" src', "Get-Content (Get-ChildItem docs)", "Get-Content (Join-Path docs 'a (1).txt')", "Get-Content ('a.txt', 'b.txt')",
                       "Get-Content (Get-ChildItem (Join-Path docs x))", "Get-Content -Path:(Join-Path docs a.txt)", "git show HEAD@{1}", "git log @{u}", "git diff stash@{0}", "cat docs/a.{txt,md}", 'cat "a (1).txt"',
@@ -3832,6 +3887,7 @@ def main(registered=(
         "test_ki_536_told_runs_alone",
         "test_ki_523_a_line_that_only_reads_runs_whole",
         "test_ki_523_the_python_lines_that_run_change_no_file",
+        "test_ki_523_python_that_reads_a_credential_file_is_stopped",
         "test_ki_021_unlisted_after_lock_policy",
         "test_ki_021_exec_js_as_shell",
         "test_ki_021_block_rules_have_purpose_and_counterexamples",

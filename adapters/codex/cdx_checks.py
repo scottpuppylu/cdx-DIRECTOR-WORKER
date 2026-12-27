@@ -476,10 +476,173 @@ PY_FIELDS = {"name", "stem", "suffix", "parent", "parts", "st_size", "st_mtime"}
 PY_KEYWORDS = {"encoding", "errors", "newline", "mode", "sep", "end", "flush", "reverse", "start", "ensure_ascii", "indent", "sort_keys"}
 
 
-def python_reads(line):
+@lru_cache(maxsize=1)
+def secret_rule():
+    """(G50 of the base rules, its file names, the ones it leaves out): the one list of credential files, none of its own here."""
+    rules = base_guard().load_rules(str(TOOLS / "guard_rules.json"))["rules"]
+    rule = next((r for r in rules if r["id"] == "G50"), {"match": []})
+    names = lambda *keys: sorted({glob for match in base_guard().as_list(rule["match"]) for key in keys for glob in match.get(key, [])})  # noqa: E731
+    return rule, names("globs", "path_args"), names("except", "path_except")
+
+
+def secret_file(texts, folder):
+    """The first of these texts that is the name of a credential file, or None."""
+    guard, (_, globs, left_out) = base_guard(), secret_rule()
+    home = guard.rule_path(str(Path.home()), None)
+    return next((text for text in sorted(texts) if text and len(text) < 260 and not re.search(r"[\r\n\0]", text)
+                 and guard.path_word_hit(globs, left_out, text, str(folder), home)), None)
+
+
+COPIES = {"copy", "copy2", "copyfile", "copytree", "move"}  # of shutil: the first word is read
+
+
+def python_files(tree):
+    """(names, sure, texts) of parsed Python code: the files it reads as far as the code itself says (text, a name set to text, a list a loop goes
+    over, Path(...) / ..., text + text), whether that is every file it reads, and all texts in it, joined ones too. A text that is only compared with
+    != or `not in` names a file that is left out."""
+    import ast
+    nodes, bound, worth = list(ast.walk(tree)), {}, {}
+    apart = {id(part) for node in nodes if isinstance(node, ast.Compare) and all(isinstance(op, (ast.NotEq, ast.NotIn)) for op in node.ops) for part in ast.walk(node)}
+
+    def bind(target, how, value):
+        if isinstance(target, ast.Name):
+            bound.setdefault(target.id, []).append((how, value))
+            told.add(id(target))
+
+    told = set()
+    for node in nodes:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                bind(target, "is", node.value)
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            bind(node.target, "is", node.value)
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            bind(node.target, "in", node.iter)
+    for node in nodes:  # bound in any other way: not known
+        name = node.id if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load) and id(node) not in told else node.arg if isinstance(node, ast.arg) else None
+        if name:
+            bound.setdefault(name, []).append(("other", node))
+        if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            bound.setdefault(node.target.id, []).append(("other", node))
+
+    def every(parts, join):
+        found = {""} if parts else None
+        for n, part in enumerate(parts):
+            if part is None or found is None or len(found) * len(part) > 200:
+                return None
+            found = {join(a, b) if n else b for a in found for b in part}
+        return found
+
+    def union(parts):
+        parts = list(parts)
+        return None if not parts or None in parts else set().union(*parts)
+
+    def of(node, many=False):
+        key = (id(node), many)
+        if key not in worth:
+            worth[key] = None  # a name set from itself is not known
+            worth[key] = members(node) if many else text(node)
+        return worth[key]
+
+    def slash(a, b):
+        return b if re.match(r"[\\/]|[A-Za-z]:", b) else f"{a}/{b}"
+
+    def members(node):
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return union(of(part) for part in node.elts)
+        if isinstance(node, ast.Name):
+            return union(of(value, True) if how == "is" else None for how, value in bound.get(node.id, []))
+        return None
+
+    def text(node):
+        if isinstance(node, ast.Constant):
+            return {node.value} if isinstance(node.value, str) else {node.value.decode("utf-8", "replace")} if isinstance(node.value, bytes) else None
+        if isinstance(node, ast.Name):
+            return union(of(value, how == "in") if how != "other" else None for how, value in bound.get(node.id, []))
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
+            return every([of(node.left), of(node.right)], slash if isinstance(node.op, ast.Div) else str.__add__)
+        if isinstance(node, ast.JoinedStr):
+            return every([of(part) for part in node.values], str.__add__)
+        if isinstance(node, ast.FormattedValue):
+            return of(node.value) if node.conversion == -1 and node.format_spec is None else None
+        if isinstance(node, ast.IfExp):
+            return union([of(node.body), of(node.orelse)])
+        if isinstance(node, ast.Subscript):
+            return of(node.value, True)
+        if isinstance(node, ast.Call) and not node.keywords:
+            owner = getattr(node.func, "value", None)
+            name = getattr(node.func, "id", "") if owner is None else getattr(node.func, "attr", "")
+            if name in ("Path", "PurePath", "str", "join") and node.args and (name != "join" or isinstance(owner, ast.Attribute)):  # os.path.join
+                return every([of(part) for part in node.args], slash)
+            if name == "joinpath" and owner is not None:
+                return every([of(owner), *(of(part) for part in node.args)], slash)
+            if name in ("resolve", "absolute", "as_posix", "expanduser") and owner is not None and not node.args:
+                return of(owner)
+        return None
+
+    names, sure = set(), True
+    for node in nodes:
+        if not isinstance(node, ast.Call):
+            continue
+        owner = node.func.value if isinstance(node.func, ast.Attribute) else None
+        name = node.func.attr if owner is not None else getattr(node.func, "id", "")
+        first = node.args[0] if node.args else next((word.value for word in node.keywords if word.arg in ("file", "src")), None)
+        if name == "open":
+            at = 1 if owner is None or isinstance(owner, ast.Name) and owner.id in ("io", "codecs", "os") else 0
+            mode = next((word.value for word in node.keywords if word.arg == "mode"), node.args[at] if len(node.args) > at else None)
+            if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and re.fullmatch("[wax][bt]?", mode.value):
+                continue  # it only writes
+            looked = [first] if at else [owner]
+        elif name in ("read_text", "read_bytes") and owner is not None:
+            looked = [owner]
+        elif name in COPIES and first is not None:
+            looked = [first]
+        else:
+            continue
+        for part in looked:
+            found = of(part) if part is not None else None
+            names |= found or set()
+            sure = sure and found is not None
+    texts = set().union(*(of(node) or set() for node in nodes if id(node) not in apart and isinstance(node, (ast.Constant, ast.BinOp, ast.JoinedStr, ast.Call))), set())
+    return names, sure, texts
+
+
+def python_secret(command, folder):
+    """The credential file that Python code written on this line reads, or None. The base looks at the files `cat` and its like name (G50), at none
+    that code opens. Like the base with a write (KI-219): when the code works out which file it reads, each one the line names counts."""
+    import ast
+    import textwrap
+    import warnings
+    guard = base_guard()
+    if guard is None or not isinstance(command, str) or not re.search("py", command, re.I):
+        return None
+    for shell in ("bash", "powershell"):
+        codes, commands = [], list(guard.simple_commands(guard.FD_DUP.sub(" ", command), shell))
+        words = {str(word) for name, rest in commands if guard.interpreter(name, rest)[0] for word in rest}
+        try:
+            guard.read_inline(command, shell, commands, str(folder), None, codes)
+        except (RecursionError, ValueError, IndexError, KeyError, TypeError, AttributeError, re.error):  # as inline_writes: each word may be the file
+            found = secret_file(words, folder)
+            if found:
+                return found
+        for code in dict.fromkeys(codes):
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    names, sure, texts = python_files(ast.parse(textwrap.dedent(code).strip()))
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
+                continue  # Python runs nothing of it either
+            found = secret_file(names if sure else names | texts | {word for word in words if word not in codes}, folder)
+            if found:
+                return found
+    return None
+
+
+def python_reads(line, folder="."):
     """KI-523: is this `python -I ... -c "..."` certainly only a read? Its code is parsed, never searched: a value can only be text, a number, a list, a
     path or a file opened for reading, and only what those do without changing anything may be called. Without -I a json.py of the project would be
-    loaded; a sign one of the shells changes on the way (" ` $ \\\\, a typed curly quote) would make it other code than the code read here."""
+    loaded; a sign one of the shells changes on the way (" ` $ \\\\, a typed curly quote) would make it other code than the code read here. Every
+    file it reads has to be known from the code, and none of its texts may be the name of a credential file."""
     import ast
     import warnings
     found = PY_LINE.fullmatch(line)
@@ -489,7 +652,8 @@ def python_reads(line):
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            nodes = list(ast.walk(ast.parse(code)))
+            tree = ast.parse(code)
+            nodes = list(ast.walk(tree))
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return False
     called = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
@@ -515,7 +679,13 @@ def python_reads(line):
                 isinstance(mode, ast.Constant) and mode.value in ("r", "rb", "rt") for mode in modes)
         return isinstance(node, parts) and (not isinstance(node, ast.keyword) or node.arg in PY_KEYWORDS)
 
-    return not own & (PY_CALLS | {"json"}) and not any(name.startswith("_") for name in own) and all(map(known, nodes))
+    if own & (PY_CALLS | {"json"}) or any(name.startswith("_") for name in own) or not all(map(known, nodes)):
+        return False
+    try:
+        names, sure, texts = python_files(tree)
+    except RecursionError:
+        return False
+    return sure and folder is not None and secret_file(names | texts, folder) is None
 
 
 # KI-523: PowerShell lines with names of their own. Only cmdlets that read, so a value is never an option of another program; one name, `.Length`,
@@ -529,15 +699,27 @@ PS_GIVEN = rf"(?:-[A-Za-z]+|{PS_WORD}(?:\s*,\s*{PS_WORD})*)(?=[\s;|}}]|\Z)"
 PS_END = r"(?=\s*(?:[;}]|\Z))"
 
 
-def powershell_reads(line):
+def powershell_reads(line, folder="."):
     """KI-523: is this PowerShell line (`$files = 'a', 'b'; foreach ($f in $files) { $text = Get-Content $f; Write-Output "$f $($text.Length)" }`)
     certainly only a read? It is read from the left, and every step has to be one of: a name for text or for what a read gives, a foreach over such a
-    name or over text, a read, a name printed. A name the environment has too is refused: bash would put its value there, maybe as a command."""
+    name or over text, a read, a name printed. A name the environment has too is refused: bash would put its value there, maybe as a command. A name
+    a read gets has to stand for text of this line (not for what a listing gave), and none of that text may be the name of a credential file."""
     if not isinstance(line, str) or len(line) > 4000 or re.search(r"[\r\n`#&<>]", re.sub(rf"{PS_PLAIN}|{PS_SAID}", "", line)) or re.search(r"[\r\n]", line):
         return False
     if {name.upper() for name in re.findall(r"\$\{?(\w+)", line)} & {name.upper() for name in os.environ}:
         return False
     starts, at = {name for name in READ_COMMANDS | PURE_WORDS | PRINTS if "-" in name}, 0
+    bound, asked, texts = {}, set(), set()  # name -> what it was set to (True: text of this line, a name: that one, False: anything else)
+
+    def said(text):
+        """Is this text as it stands, with no name in it? Its pieces are kept."""
+        pieces = re.findall(rf"{PS_PLAIN}|{PS_SAID}|[^\s,'\"@()]+", text)
+        texts.update(piece.strip("'\"") for piece in pieces)
+        return not any("$" in piece for piece in pieces if piece[0] != "'")
+
+    def text_of_this_line(name, seen=()):
+        return name not in seen and bool(bound.get(name)) and all(
+            each if isinstance(each, bool) else text_of_this_line(each, (*seen, name)) for each in bound[name])
 
     def take(pattern):
         nonlocal at
@@ -551,21 +733,34 @@ def powershell_reads(line):
             found = take(r"([A-Za-z]+-[A-Za-z]+)(?=[\s;|}]|\Z)")
             if not found or found[1].casefold() not in allowed:
                 return False
-            while take(PS_GIVEN):
-                pass
+            while True:
+                given = take(PS_GIVEN)
+                if not given:
+                    break
+                if found[1].casefold() in PRINTS:
+                    continue
+                word = given.group().strip()
+                if re.fullmatch(PS_VALUE, word):
+                    asked.add(word[1:].casefold())
+                elif not said(word):
+                    return False
             if not take(r"\|"):
                 return True
             allowed = READ_FILTERS | {"select-string"}
 
     def steps(inner):
         while True:
-            closed = take(rf"(?i:foreach)\s*\(\s*({PS_VALUE})\s+(?i:in)\s+(?:{PS_VALUE}|{PS_TEXTS}|@\(\s*{PS_TEXTS}\s*\))\s*\)\s*\{{")
+            closed = take(rf"(?i:foreach)\s*\(\s*({PS_VALUE})\s+(?i:in)\s+({PS_VALUE}|{PS_TEXTS}|@\(\s*{PS_TEXTS}\s*\))\s*\)\s*\{{")
             named = closed or take(rf"({PS_VALUE})\s*=(?!=)")
+            name = bound.setdefault((closed or named)[1][1:].casefold(), []) if closed or named else None
             if closed:
+                name.append(closed[2][1:].casefold() if closed[2].startswith("$") else said(closed[2]))
                 if not steps(True):
                     return False
             elif named:
-                if not (take(rf"(?:{PS_TEXTS}|@\(\s*{PS_TEXTS}\s*\)){PS_END}") or pipeline()):
+                text = take(rf"(?:{PS_TEXTS}|@\(\s*{PS_TEXTS}\s*\)){PS_END}")
+                name.append(bool(text) and said(text.group()))
+                if not text and not pipeline():
                     return False
             elif not take(PS_VALUE + PS_END) and not pipeline():
                 return False
@@ -577,17 +772,18 @@ def powershell_reads(line):
             if not more:
                 return False
 
-    return steps(False)
+    return steps(False) and all(map(text_of_this_line, asked)) and (not texts or folder is not None and secret_file(texts, folder) is None)
 
 
-def reads(command, inside=False, helps=None):
+def reads(command, inside=False, helps=None, folder="."):
     """6.0.0 KI-441, KI-473: how many commands (between ; && || |) this line has, when every one is certainly only a read; else 0. Each must be
     one that runs alone (readonly), or a filter behind a |. The line is looked at as bash and as PowerShell read its quotes, and they have to see
     the same commands: PowerShell knows no \" and runs what stands in a bracket, so `cat "a\"; rm x; cat \"b"` and `Get-Content (Remove-Item x)`
     are no reads. A bracket that holds a read itself is one, and quoted text is text. Anything not certain is a no: another program, a
     redirect, a variable, `$(`, a script block, a single &, a line break. 6.1.0 KI-523: a Python or PowerShell line of which every part is known to
-    read is one too, and `helps` says whether a part is the --help of a tool of DW."""
-    if not inside and powershell_reads(command):
+    read is one too, and `helps` says whether a part is the --help of a tool of DW; not inside a bracket, where what they print would name the file that
+    is read. `folder`: where the line runs, None when that is not known."""
+    if not inside and powershell_reads(command, folder):
         return 1
     asked, command = command, EXIT_CODE.sub(lambda m: "_" * len(m.group()), command) if isinstance(command, str) else command
     if not isinstance(command, str) or re.search(r"[\r\n]", command) or any("$(" in m.group() for m in PS_TEXT.finditer(command) if m.group()[0] not in SINGLE_QUOTES):
@@ -611,7 +807,8 @@ def reads(command, inside=False, helps=None):
         head = words[0].casefold() if words else ""
         if not words or words[0] != part.split()[0].strip("\"'") or head not in PRINTS and EXIT_CODE.search(asked[at:start]):
             return 0
-        if not (readonly(words) or head in PRINTS or before == "|" and head in READ_FILTERS or inside and head in PURE_WORDS or python_reads(part) or helps and helps(part)):
+        if not (readonly(words) or before == "|" and head in READ_FILTERS or inside and head in PURE_WORDS
+                or not inside and (head in PRINTS or python_reads(part, folder) or helps and helps(part))):
             return 0
         at, before = end, command[start:end]
     return len(cuts[0])
@@ -897,8 +1094,14 @@ def check_command(command, call, director, work):
     """{} (runs), a denial, or None (the spec gate decides) for one shell command."""
     if command == doctor_command(work, director):
         return {}
+    folder = run_folder(call, work)
+    secret = python_secret(command, folder or work)
+    if secret:
+        rule = secret_rule()[0]
+        return denial(f"{rule['reason']} (the Python code on this line reads {secret!r}, or works out what it reads and names that)", rule["id"],
+                      f"{rule['allowed']}; code that reads other files names them as quoted text")
     words = command_words(command)
-    if reads(command, helps=lambda part: cdx_consent.own_script(cdx_consent.words_in(part))[1] in (["--help"], ["-h"])
+    if reads(command, folder=folder, helps=lambda part: cdx_consent.own_script(cdx_consent.words_in(part))[1] in (["--help"], ["-h"])
              and told_to_run(call, director, work, part.strip())):
         return {}
     if not words:

@@ -540,6 +540,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "every Python line of that list is run in a folder with a planted json.py: exit 0 and no file changed"
+    },
+    {
+      "name": "test_ki_523_python_that_reads_a_credential_file_is_stopped",
+      "ki": "KI-523",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "Python code on the line (-c with or without -I, a here-document, uv run) that reads .env, a key or a login file is stopped with G50 before and after the brief, for every file name of the base rule; code that only names such a file, writes it or leaves it out goes on"
     }
   ]
 }
