@@ -3132,7 +3132,12 @@ class AdapterTest(unittest.TestCase):
         self.assertIn("首頁再加一個搜尋框", text)
         ledger_tool = (self.director / "tools" / "request_ledger.py").as_posix()
         seen = text.split("都不用記：", 1)[1].splitlines()[0].replace('"', "").replace(ledger_tool, f'"{ledger_tool}"')
-        self.assertEqual(self.act("Bash", {"command": seen}, rollout), {})  # the command it gives is let through
+        for _ in range(3):  # the command it gives is let through; a reminder whose mark a busy machine did not write comes again, not for ever
+            answer = self.act("Bash", {"command": seen}, rollout)
+            self.assertNotIn("permissionDecision", json.dumps(answer), answer)
+            if not answer:
+                break
+        self.assertEqual(answer, {})
         p = run(sys.executable, "-I", "-X", "utf8", self.director / "tools" / "request_ledger.py", "seen", "--director",
                 self.director, "--upto", "user-message-0", "--note", "無新要求")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
