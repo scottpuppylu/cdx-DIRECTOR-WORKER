@@ -1770,6 +1770,23 @@ class AdapterTest(unittest.TestCase):
         start = self.call_hook({"hook_event_name": "SessionStart", "cwd": str(self.repo), "session_id": "sess-new", "source": "startup"})
         self.assertIn("第二件", self.context(start))
         self.assertIn("sess-new", notices.read_box(state)["fixture"]["given"])
+        # the box is held by another program for a moment, when it is written or when it is read: tried once more, so it is not said again
+        box_module = cdx_lifecycle.Delivery(call, self.director).box[0]
+        for name, first in (("write_box", PermissionError(13, "held")), ("read_box", {})):
+            for tries, marked in ((1, True), (9, False)):
+                notices.post(state, "fixture", f"提醒：{name} {tries}")
+                delivery, real, left = cdx_lifecycle.Delivery(call, self.director), getattr(box_module, name), [first] * tries
+
+                def held(*args):
+                    if left:
+                        left.pop()
+                        if isinstance(first, Exception):
+                            raise first
+                        return first
+                    return real(*args)
+                with patch.object(box_module, name, held):
+                    delivery.sent({"hookSpecificOutput": {"additionalContext": f"提醒：{name} {tries}"}})
+                self.assertEqual(given(), marked, (name, tries))
         # mutation: with the marks of the base steps left in place a lost answer counts as given
         careless = self.mutant("cdx_lifecycle", [("        if not fresh:\n", "        if True:\n")])
         notices.post(state, "fixture", "提醒：第三件")

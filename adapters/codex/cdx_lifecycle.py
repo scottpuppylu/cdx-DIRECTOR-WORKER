@@ -7,7 +7,7 @@ import re
 import shlex
 import subprocess
 import tempfile
-from time import localtime, monotonic, strftime
+from time import localtime, monotonic, sleep, strftime
 
 import cdx_talk
 from cdx_setup import director_config, language_settings
@@ -289,11 +289,18 @@ class Delivery:
             return
         notices, state, session = self.box
         try:
-            done = [source for source, row in notices.read_box(state).items()
-                    if session not in (row.get("given") or []) and row.get("session") in (None, session)
-                    and row.get("text") and row["text"] in text]
-            if done:
-                notices.given(state, session, done)
+            for pause in (0, 0.2):  # a file another program holds for a moment (Windows) is tried once more: else the same words come again
+                sleep(pause)
+                rows = notices.read_box(state)
+                done = [source for source, row in rows.items() if session not in (row.get("given") or [])
+                        and row.get("session") in (None, session) and row.get("text") and row["text"] in text]
+                if done:
+                    notices.given(state, session, done)
+                    now = notices.read_box(state)
+                    done = [source for source in done if session not in ((now.get(source) or {}).get("given") or [])]
+                box = state / notices.BOX
+                if not done and (rows or not box.is_file() or box.stat().st_size < 5):  # written, or there was nothing to write
+                    break
         except Exception as error:  # noqa: BLE001 - the answer is out already; the reminder is not marked, so it comes again
             box_failed("寫不進去", error)
 
