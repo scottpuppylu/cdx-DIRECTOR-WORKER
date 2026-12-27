@@ -1,7 +1,7 @@
 {
   "schema": "dw-base-sync/1",
   "adapter": "adapters/codex/",
-  "base_commit": "50ad96ef76a6f2a9a6beb2c64db4a3c268400aa0",
+  "base_commit": "581215b8b79e9eecc80c7cd00f333815a4a62c5e",
   "overrides": {
     "START.md": {
       "why": "the page an AI reads: section 1 (which version) is templates/readme/choose.md word for word, section 2 says how to read and set up on Codex, the file map has one more row (6.1.0, KI-527). README.md, README.en.md and assets/readme are made from the shared template and README_REPO.json, so they need no entry",
@@ -9,7 +9,7 @@
     },
     "CHANGELOG.md": {
       "why": "Variant release history and upstream handling table",
-      "base_sha256": "ea21cd378c184a852bcd67016ec438d53c6cfe593741f25b7e456ce362708416"
+      "base_sha256": "041d624ad11aaf0d1013dd288f15e421b95959e5e69b4b93846f3f8c4cb3939c"
     },
     "VERSION": {
       "why": "Codex variant version 6.1.0+cdx.21; the serial continues from 4.0.0+cdx.15 and never resets",

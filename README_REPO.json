@@ -1,38 +1,32 @@
 {
  "_about": "what the Codex pages say in their own words; everything else comes from templates/readme/ (tools/readme_build.py)",
  "address": "https://github.com/scottpuppylu/cdx-DIRECTOR-WORKER",
- "title": ["DIRECTOR-WORK · Codex 版",
-   "DIRECTOR-WORK · Codex"],
- "lede": ["DIRECTOR-WORK 的 Codex 版。讓一個 AI 當總監，替你派工、檢查、交付。你只要說想做什麼，最後看成品。",
-   "DIRECTOR-WORK for Codex. One AI acts as your director: it hands out the work, checks it and delivers it. You say what you want and look at the result."],
- "tool": [" Codex ",
-   "Codex"],
- "real_note": ["這段用五版共用的工具錄的，AI 的對話是模擬的，不是在 Codex 裡錄下來的。",
-   " It was recorded with the tools all five versions share and a simulated chat, not inside Codex."],
- "guide": ["這一版的安裝細節、已知限制和還沒測過的清單在[平台說明](adapters/codex/README.md)，通用的防護表在[使用說明](docs/14_user_guide.md)。",
-   "Setup details, known limits and what is still untested are in the [platform guide](adapters/codex/README.md); the general table of guards is in the [user guide](docs/14_user_guide.md) (both in Traditional Chinese)."],
- "decisions": ["3. 我同意你先在 DIRECTOR/ 寫最少的狀態檔，要我決定的事記在 DIRECTOR/PO_PENDING.md。\n   我同意代理信任本套件自己安裝的 Hook（只限這些，寫前先備份設定），不再另外問。",
-   "3. You may write the minimum state files in DIRECTOR/; note what I must decide in DIRECTOR/PO_PENDING.md.\n   You may trust the hooks this pack installs itself (only those; back up the settings first)."],
- "install": ["安裝由總監自己做：工具放進 `DIRECTOR/`，Hook 寫進專案的 `.codex/hooks.json`，並照你貼的那句同意只信任本套件的 Hook。看到 `CDX_ONBOARD: READY` 才算裝好；後面寫 `gate=tools` 表示 Hook 沒開成，改由總監自己跑檢查，不會自動攔。",
-   "The director does the setup: the tools go into `DIRECTOR/`, the hooks into the project's `.codex/hooks.json`, and it trusts only this pack's hooks, as the prompt you pasted allows. It counts as done when `CDX_ONBOARD: READY` is printed. With `gate=tools` behind it the hooks are not on: the director then runs the checks itself and nothing is stopped automatically."],
- "limits": ["| 情況 | 這一版會怎樣 | 試到哪裡 |\n|---|---|---|\n| 沒有你的同意就推送、刪檔 | 停下來 | 真的 Codex 試過（2026-12-27，6.0.1 版，Windows、Codex 0.180.0；你的話由測試程式代送） |\n| 公開、付費、讀密碼檔；規格沒談好就寫程式；改完沒驗證就說做好 | 停下來 | 只用模擬的輸入測過 |\n| 其他提醒：可疑的網頁文字、一直重看同一份紀錄 | 提醒一行，照跑 | 真的 Codex 裡看過三種提醒，其餘只用模擬的輸入測過 |\n| 跳出視窗問你、遮掉已經印出來的密碼、檢查的啟動檔自己壞掉、故意繞過的寫法 | 做不到 | 平台或已知限制 |\n| Windows 以外、桌面 App 的畫面、終端機介面、子代理 | 不知道 | 6.0 起沒在真的 Codex 裡測 |\n",
-   "| When | What this version does | How far it was tried |\n|---|---|---|\n| A push, or deleting a file, without your yes | Stops | Tried in a real Codex (2026-12-27, version 6.0.1, Windows, Codex 0.180.0; a test program sent the user's messages) |\n| Publishing, paying, reading password files; coding before the brief is agreed; saying done with no check | Stops | Only tried with simulated input |\n| Other reminders: suspicious text in a page, reading the same log again | One line, goes on | Three kinds were seen in a real Codex, the others only with simulated input |\n| Opening a window to ask you, hiding a password already printed, a broken start file of the check, commands built to get around it | Cannot | Limit of the platform, or known limit |\n| Other systems than Windows, the desktop app's screens, the terminal interface, subagents | Not known | Not tried in a real Codex since 6.0 |\n"],
- "files": ["它會在專案裡建一個 `DIRECTOR/` 資料夾，在 `AGENTS.md` 加一段（原內容不動），並加上 `.codex/hooks.json`。信任 Hook 要改你的 Codex 設定檔 `config.toml`，改之前會先備份。",
-   "It makes a `DIRECTOR/` folder in the project, adds a section to `AGENTS.md` (the rest stays as it is) and adds `.codex/hooks.json`. Trusting the hooks changes your Codex settings file `config.toml`, which is backed up first."],
- "words": {
-  "hero": {
-   "tag": ["一張工單走完全程 · Codex 版",
-   "ONE ORDER, START TO FINISH · CODEX"]
-  },
-  "guard": {
-   "b2": ["一直重看同一份紀錄",
-   "Reading the same log again"]
-  }
+ "title": ["DIRECTOR-WORK · Codex 版", "DIRECTOR-WORK · Codex"],
+ "lede": ["DIRECTOR-WORK 的 Codex 版。讓一個 AI 當總監，替你派工、檢查、交付。你只要說想做什麼，最後看成品。", "DIRECTOR-WORK for Codex. One AI acts as your director: it hands out the work, checks it and delivers it. You say what you want and look at the result."],
+ "decisions": ["3. 我同意你先在 DIRECTOR/ 寫最少的狀態檔，要我決定的事記在 DIRECTOR/PO_PENDING.md。\n   我同意代理信任本套件自己安裝的 Hook（只限這些，寫前先備份設定），不再另外問。", "3. You may write the minimum state files in DIRECTOR/; note what I must decide in DIRECTOR/PO_PENDING.md.\n   You may trust the hooks this pack installs itself (only those; back up the settings first)."],
+ "install": ["安裝由總監自己做：工具放進 `DIRECTOR/`，Hook 寫進專案的 `.codex/hooks.json`，並照你貼的那句同意只信任本套件的 Hook。看到 `CDX_ONBOARD: READY` 才算裝好；後面寫 `gate=tools` 表示 Hook 沒開成，改由總監自己跑檢查，不會自動攔。", "The director does the setup: the tools go into `DIRECTOR/`, the hooks into the project's `.codex/hooks.json`, and it trusts only this pack's hooks, as the prompt you pasted allows. It counts as done when `CDX_ONBOARD: READY` is printed. With `gate=tools` behind it the hooks are not on: the director then runs the checks itself and nothing is stopped automatically."],
+ "files": ["它會在專案裡建一個 `DIRECTOR/` 資料夾，在 `AGENTS.md` 加一段（原內容不動），並加上 `.codex/hooks.json`。信任 Hook 要改你的 Codex 設定檔 `config.toml`，改之前會先備份。", "It makes a `DIRECTOR/` folder in the project, adds a section to `AGENTS.md` (the rest stays as it is) and adds `.codex/hooks.json`. Trusting the hooks changes your Codex settings file `config.toml`, which is backed up first."],
+ "more": ["[使用說明](docs/14_user_guide.md#防護哪些真的擋哪些只提醒)、[Codex 版說明](adapters/codex/README.md)", "[user guide](docs/14_user_guide.md#防護哪些真的擋哪些只提醒), [Codex guide](adapters/codex/README.md) (both in Chinese)"],
+ "p25_row": ["\n| Codex 怎麼接上 | [`adapters/codex/`](adapters/codex/README.md) |", "\n| How it connects to Codex | [`adapters/codex/`](adapters/codex/README.md) |"],
+ "p22_note": ["量的是五個版本共用的守門程式；接上 Codex 之後，每次還會多一點時間。", " This is the guard all five versions share; connected to Codex, each check takes a little longer."],
+ "faq_third": ["你同意它在資料夾裡開一個 `DIRECTOR` 放紀錄，要你決定的題目也記在裡面，在聊天裡問你。另外同意它讓這套流程自己的檢查可以執行；要改到的那個 Codex 設定檔，會先備份。", "you agree that it makes a folder called `DIRECTOR` for its records. Questions waiting for you are noted there too, and it asks you in the chat. You also allow the checks of this process to run; the Codex settings file this changes is backed up first."],
+ "p27_page": ["| **待決清單**<br>pending list | 等你決定的題目記在 `DIRECTOR/PO_PENDING.md`，在聊天裡問你 |", "| **Pending list**<br>待決清單 | The questions waiting for you, noted in `DIRECTOR/PO_PENDING.md` and asked in the chat |"],
+ "p14_conf": ["| 改語言、工單強度 | `DIRECTOR/director_work.json` 的 `language`、`strength`；[範例](director_work.example.json) |", "| Language, how strict orders are | `language` and `strength` in `DIRECTOR/director_work.json`; [example](director_work.example.json) |"],
+ "p4_setup": ["這些時機接在 Codex 的掛鉤上，寫在專案的 `.codex/hooks.json`，由 [`cdxdw.py`](adapters/codex/cdxdw.py) 裝好。動作做完之後的提醒，會在下一個動作之前送到。", "These are hooks of Codex, kept in the project's `.codex/hooks.json` and set up by [`cdxdw.py`](adapters/codex/cdxdw.py). A reminder about a finished action arrives before the next one."],
+ "p5_modes": ["| 指令 | 在 Codex 上 |\n|---|---|\n| 花錢、公開、刪除、放寬安全、讀金鑰 | 停；前四種查到你的同意才放行 |\n| 其他有風險的指令 | 照跑，附一行提醒 |\n| 需求卡還沒確認就動手寫程式 | 停 |", "| Command | On Codex |\n|---|---|\n| Paying, publishing, deleting, loosening safety, reading keys | stops; the first four go through once your yes is found |\n| Other risky commands | run, with a one-line reminder |\n| Writing the program before the brief is agreed | stops |"],
+ "p14_mode": ["| 看掛鉤有沒有開著 | `cdxdw.py --repo 專案 doctor --live` |", "| See whether the hooks are on | `cdxdw.py --repo PROJECT doctor --live` |"],
+ "p14_back": ["升級重跑新版的 `cdxdw.py --repo 專案 install --execute`；退回那一行，升級時會印出來。", "To upgrade, run `cdxdw.py --repo PROJECT install --execute` of the new version; the line that goes back is printed then."],
+ "p14_gone": ["從 `.codex/hooks.json` 拿掉 DW 的掛鉤、從 `AGENTS.md` 拿掉 DW 那一段、刪掉 `DIRECTOR/`。", "it takes DW's hooks out of `.codex/hooks.json`, takes the DW section out of `AGENTS.md`, and deletes `DIRECTOR/`."],
+ "p26_alone": ["救不回來的事會停，其他不吵你", "What cannot be undone stops; the rest leaves you in peace"],
+ "p26_look": ["「先跑一週，把提醒過的、停過的列給我看。」", "“After a week, list what it reminded you of and what it stopped.”"],
+ "p26_hard": ["「工單強度用 strict，有風險的指令先列給我看再跑。」<br>重要的事，跑之前先看過", "“Make orders strict, and show me risky commands before you run them.”<br>You see what matters before it runs"],
+ "measured": {
+  "read_bytes": "17,289",
+  "read_tokens": "8,600"
  },
- "choices_title": ["需求卡和選擇題",
-   "The brief and the choices"],
- "choices": ["- 要看圖才選得出來的事，選項和成品截圖記在 `DIRECTOR/PO_PENDING.md`，在聊天裡問你，每題附總監的建議。這一版沒有網頁可以點。",
-   "- When you need to see something to choose, the options and real screenshots are noted in `DIRECTOR/PO_PENDING.md` and it asks you in the chat, each with the director's advice. This version has no web page for that."],
- "row_ask": ["動手那一刻停下來，先問過你",
-   "It stops at that moment, and asks you first"]
+ "words": {
+  "numbers": {"w5": ["共用的檢查跑一次", "per shared check"]},
+  "budget": {"w5": ["共用的守門程式檢查一次，要多久", "How long the shared guard takes"]},
+  "moments": {"alt": ["在 Codex 上，一輪對話有六個時機。開場：讀進度，把前四行和未結的事交給模型，不會停。你說話：看上一則有沒有走樣，最多一行提醒，不會停。動手前：比規則和同意紀錄，沒有同意的危險動作會停。動手後：看規則檔有沒有被改、讀回來的文字像不像命令，提醒在下一步之前送到，不會停。壓縮後：重新給一次進度，不會停。收工：看說做好了有沒有證據，會停，補了就放行。", "Six moments of one round on Codex. Start: it reads the progress file and gives the model the first four lines and what is still open; it never stops. You speak: it looks at whether the last reply went wrong; it never stops. Before an action: rules and recorded consent; a risky action without a yes stops. After an action: whether a rule file was changed and whether text sounds like an order; the reminder comes before the next step; it never stops. After compaction: it gives the progress again; it never stops. End of turn: it checks whether “done” has proof; it stops, and goes on once that is supplied."], "w24": ["規則檔動過沒、", "a rule file edit,"], "w25": ["讀到的像不像命令", "text giving orders"], "w26": ["提醒在下一步", "a reminder, before"], "w27": ["之前送到", "the next step"], "w28": ["壓縮後", "Compacted"], "w29": ["SessionStart", "SessionStart"], "w30": ["進度檔和", "the progress file,"], "w31": ["還沒結的事", "what is still open"], "w32": ["進度前四行，", "the first four lines,"], "w33": ["重新給一次", "once more"], "w45": ["規則檔動過沒、讀到的像不像命令", "a rule file edit, text giving orders"], "w46": ["提醒在下一步之前送到", "a reminder, before the next step"], "w47": ["進度檔和還沒結的事", "the progress file, what is still open"], "w48": ["進度前四行，重新給一次", "the first four lines, once more"]}
+ }
 }
