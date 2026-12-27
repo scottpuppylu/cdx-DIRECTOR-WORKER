@@ -18,3 +18,19 @@ d82be8d4338704670acd2734b48486e5bcae616e:tools/selftest.py:generic-api-key:42787
 d82be8d4338704670acd2734b48486e5bcae616e:tools/selftest.py:generic-api-key:42788
 # curl-auth-header: selftest transcript fixture (synthetic value, host x.test), commit 02e3946
 02e394671f95747aa7129ef4b8f3efeab1bfb052:tools/selftest.py:curl-auth-header:28144
+# curl-auth-header: selftest transcript fixture (synthetic value, host x.test), commit 4658260 (cdx)
+46582606eb213f1e0d3b850bbb092f03a167281d:tools/selftest.py:curl-auth-header:28175
+# generic-api-key: RUNTIME-MANIFEST.json: the SHA-256 of tools/secret_mask.py, no key, commit a4bc45f (cdx)
+a4bc45f6677971713c3e04548a660705c015af82:RUNTIME-MANIFEST.json:generic-api-key:127
+# generic-api-key: selftest masking fixture: the public first bytes of every OpenSSH key file, no key behind them, commit 23cc5c3 (cdx)
+23cc5c315248455271e23cfe681caa9fcf39c985:tools/selftest.py:generic-api-key:1765
+# generic-api-key: selftest inbox test: source_key is the name of a file, no key, commit 23cc5c3 (cdx)
+23cc5c315248455271e23cfe681caa9fcf39c985:tools/selftest.py:generic-api-key:7360
+# generic-api-key: selftest masking fixture (synthetic value), commit 23cc5c3 (cdx)
+23cc5c315248455271e23cfe681caa9fcf39c985:tools/selftest.py:generic-api-key:8411
+# curl-auth-user: selftest masking fixture (synthetic value), commit 23cc5c3 (cdx)
+23cc5c315248455271e23cfe681caa9fcf39c985:tools/selftest.py:curl-auth-user:8250
+# curl-auth-user: selftest masking fixture (synthetic value), commit 23cc5c3 (cdx)
+23cc5c315248455271e23cfe681caa9fcf39c985:tools/selftest.py:curl-auth-user:8251
+# curl-auth-header: selftest masking fixture (synthetic value), commit 23cc5c3 (cdx)
+23cc5c315248455271e23cfe681caa9fcf39c985:tools/selftest.py:curl-auth-header:8175

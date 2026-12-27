@@ -14,6 +14,10 @@
     "VERSION": {
       "why": "Codex variant version 6.1.0+cdx.21; the serial continues from 4.0.0+cdx.15 and never resets",
       "base_sha256": "0fd114b03452dc32b26bcb9f1094cb19bf4e3a477cd04cfe91f4a87e19fac5c1"
+    },
+    ".gitleaksignore": {
+      "why": "8 lines more for the cdx commits 4658260, a4bc45f, 23cc5c3 (test fixtures, a file's checksum or a field name; no real value), seen when a scan reads the whole history; a line names a commit, and these are only in cdx",
+      "base_sha256": "e50da19369b4fe6b6668b3aacb1f9ed92e98fddf040355ecc126aa2a72f0af0f"
     }
   },
   "not_ported": {},
