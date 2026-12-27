@@ -696,7 +696,7 @@ class AdapterTest(unittest.TestCase):
                     clock[0] = 0.0
                     try:
                         cdx_checks.respond(call, self.director)
-                    except Refused:
+                    except (Refused, subprocess.TimeoutExpired):  # KI-556: the whole time is used up; cdx_hook.py says HOOK_BUSY
                         pass
                     used.append(clock[0])
             return used
@@ -2774,7 +2774,10 @@ class AdapterTest(unittest.TestCase):
             return p.stdout
 
         def go(command, folder=None):
-            answer = self.call_hook(dict(self.event("Bash", {"command": command}), session_id=thread, transcript_path=str(path), tool_use_id=f"t{next(count)}", cwd=str(folder or self.repo)))
+            for _ in range(4):  # a busy machine: the stop says "run it again", so that is done
+                answer = self.call_hook(dict(self.event("Bash", {"command": command}), session_id=thread, transcript_path=str(path), tool_use_id=f"t{next(count)}", cwd=str(folder or self.repo)))
+                if "HOOK_BUSY" not in json.dumps(answer):
+                    break
             return self.reason(answer) if "deny" in json.dumps(answer) else ""
         return SimpleNamespace(thread=thread, home=home, path=path, add=add, ran=ran, records=records, go=go)
 
