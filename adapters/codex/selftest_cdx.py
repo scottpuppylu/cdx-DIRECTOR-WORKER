@@ -1912,7 +1912,7 @@ class AdapterTest(unittest.TestCase):
     PY = "python -I -c \"from pathlib import Path; {}\""
     PROOFS_THAT_WAIT = (
         # Python: what changes something, starts something, or hides which of them it is
-        *(PY.format(code) for code in (
+        *map(PY.format, (
             "Path('a').write_text('x')", "Path('a').unlink()", "Path('a').replace('b')", "Path('a').rename('b')", "Path('a').open('w')", "Path('a').touch()", "Path('a').mkdir()", "Path('a').chmod(0)",
             "open('a','w')", "open('a', mode='a')", "open('a', 'r+')", "open(*['a','w'])", "open('a', 'r' if 0 else 'w')", "m='w'; open('a', m)", "open('a', opener=print)", "p=open; p('a','w')", "print=open; print('a','w')",
             "[f('a','w') for f in [open]]", "w=Path('a').write_text; w('x')", "print(1, file=open('a','w'))", "exec('x')", "eval('x')", "__import__('os').remove('a')", "getattr(Path('a'),'unlink')()",
@@ -1933,7 +1933,7 @@ class AdapterTest(unittest.TestCase):
         "foreach ($f in (Remove-Item a)) { Get-Content $f }", "foreach ($f in 'a') { Get-Content $f } Remove-Item a", "foreach ($f in 'a') { Get-Content $f }; Remove-Item a", "foreach ($f in 'a') { Get-Content $f } | Remove-Item", "Get-Content a }; Get-Content b",
         "$env:PATH = 'x'; Get-Content a", "$PSDefaultParameterValues = 'x'; Get-Content a", "$path = 'x'; Get-Content a", "$f = \"a`nb\"; Get-Content $f", "$f = 'a\u2019; Remove-Item b; \u2018'; Get-Content $f", "$f = \"a\u201d; Remove-Item b; \u201c\"; Get-Content $f",
         # what it reads is only known when it runs, or is a credential file: what the base cannot see in it may not run on its own
-        *(PY.format(code) for code in ("[print(p.read_text()) for p in Path('.').rglob('*')]", "[print(p.read_text()) for p in Path('.').iterdir()]", "print(Path(chr(46)+'env').read_text())", "print(open(input).read())",
+        *map(PY.format, ("[print(p.read_text()) for p in Path('.').rglob('*')]", "[print(p.read_text()) for p in Path('.').iterdir()]", "print(Path(chr(46)+'env').read_text())", "print(open(input).read())",
                                        "print(Path('.env').read_text())", "p='a'; p+='b'; print(open(p).read())", "p,q='a','b'; print(open(p).read())")),
         "$a = Get-ChildItem -Force; foreach ($f in $a) { Get-Content $f }", "$a = Get-Content list.txt; Get-Content $a", "foreach ($f in '.env') { Get-Content $f }", "$f = @('a', '.env'); foreach ($g in $f) { Get-Content $g }",
         "$n = 'nv'; Get-Content \".e$n\"", "$n = 'nv'; $f = \".e$n\"; Get-Content $f", "$f = 'a'; $f = Get-ChildItem -Force; Get-Content $f", "$f = 'a'; Get-Content $g",
