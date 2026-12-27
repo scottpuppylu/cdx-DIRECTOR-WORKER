@@ -473,7 +473,7 @@ PY_LINE = re.compile(r"""\s*(?:python3?|py)(?:\.exe)?((?:\s+(?:-[IBEsu]+|-X\s+ut
 PY_PARTS = ("Module Expr Assign AugAssign For If With withitem Pass Import ImportFrom alias Name Constant JoinedStr FormattedValue Call keyword Attribute Subscript "
             "Slice List Tuple Set Dict Starred ListComp SetComp DictComp GeneratorExp comprehension BoolOp BinOp UnaryOp Compare IfExp "
             "expr_context boolop operator unaryop cmpop").split()
-PY_CALLS = set("print str repr ascii len chr ord int bool hex bytes list tuple set dict sorted reversed sum min max any all enumerate zip range Path open".split())
+PY_CALLS = set("print str repr ascii len chr ord int bool hex bytes list tuple set dict sorted reversed sum min max any all enumerate zip range next Path open".split())
 PY_METHODS = set("read_text read_bytes read readline readlines exists is_file is_dir stat glob rglob iterdir resolve as_posix relative_to count find index splitlines "
                  "split strip lstrip rstrip startswith endswith join lower upper encode decode items keys values get".split())
 PY_FIELDS = {"name", "stem", "suffix", "parent", "parts", "st_size", "st_mtime"}
@@ -560,8 +560,13 @@ PS_PLAIN = "'[^'\u2018-\u201b]*'"
 PS_SAID = (r'"(?:[^"`$\u201c-\u201e]|\$[A-Za-z]\w*(?![\w:])|\$\{[A-Za-z]\w*\}|\$\(\$[A-Za-z]\w*\.(?:Length|Count|Contains\((?:\[char\]0x[0-9A-Fa-f]{1,4}|' + PS_PLAIN + r')\))\))*"')
 PS_TEXTS = rf"(?:{PS_PLAIN}|{PS_SAID})(?:\s*,\s*(?:{PS_PLAIN}|{PS_SAID}))*"
 PS_WORD = rf"(?:{PS_PLAIN}|{PS_SAID}|{PS_VALUE}|[\w./\\*?][\w./\\:*?-]*)"
-PS_GIVEN = rf"(?:-[A-Za-z]+|{PS_WORD}(?:\s*,\s*{PS_WORD})*)(?=[\s;|}}]|\Z)"
+PS_GIVEN = rf"(?:-[A-Za-z]+|{PS_WORD}(?:\s*,\s*{PS_WORD})*)(?=[\s;|)}}]|\Z)"
 PS_END = r"(?=\s*(?:[;}]|\Z))"
+# KI-599: `if ($text.Contains('x')) {`, the lines of a text, and one program looked up by its name. The one ` of "`n" never closes for bash, and `if ($x.y(` is no
+# bash either: it runs nothing of such a line. A name with a - in it is a cmdlet: asking for one loads its module, which is code.
+PS_IF = rf"(?i:if)\s*\(\s*({PS_VALUE})\.(?i:Contains)\(\s*(?:\[char\]0x[0-9A-Fa-f]{{1,4}}|{PS_PLAIN})\s*\)\s*\)\s*\{{"
+PS_LINES = rf'({PS_VALUE})\s+-(?i:split)\s+"`n"'
+PS_WHICH = r"(?i:Get-Command)\s+(?:-(?i:Name)\s+)?[A-Za-z][\w.]*(?=\s*(?:[;|}]|\Z))"
 
 
 def powershell_reads(line, folder="."):
@@ -569,7 +574,8 @@ def powershell_reads(line, folder="."):
     certainly only a read? It is read from the left, and every step has to be one of: a name for text or for what a read gives, a foreach over such a
     name or over text, a read, a name printed. A name the environment has too is refused: bash would put its value there, maybe as a command. A name
     a read gets has to stand for text of this line (not for what a listing gave), and none of that text may be the name of a credential file."""
-    if not isinstance(line, str) or len(line) > 4000 or re.search(r"[\r\n`#&<>]", re.sub(rf"{PS_PLAIN}|{PS_SAID}", "", line)) or re.search(r"[\r\n]", line):
+    plain = re.sub(r'-split\s+"`n"', "", line, flags=re.I) if isinstance(line, str) and line.count("`") == 1 else line
+    if not isinstance(line, str) or len(line) > 4000 or re.search(r"[\r\n`#&<>]", re.sub(rf"{PS_PLAIN}|{PS_SAID}", "", plain)) or re.search(r"[\r\n]", line):
         return False
     if {name.upper() for name in re.findall(r"\$\{?(\w+)", line)} & {name.upper() for name in os.environ}:
         return False
@@ -596,10 +602,12 @@ def powershell_reads(line, folder="."):
         at = found.end() if found else at
         return found
 
-    def pipeline():
-        allowed = starts
+    def pipeline(allowed=None):
+        if allowed is None and take(PS_WHICH):
+            return not take(r"\|") or pipeline(READ_FILTERS)
+        allowed = allowed or starts
         while True:
-            found = take(r"([A-Za-z]+-[A-Za-z]+)(?=[\s;|}]|\Z)")
+            found = take(r"([A-Za-z]+-[A-Za-z]+)(?=[\s;|)}]|\Z)")
             if not found or found[1].casefold() not in allowed:
                 return False
             while True:
@@ -619,6 +627,18 @@ def powershell_reads(line, folder="."):
                 return True
             allowed = READ_FILTERS if found[1].casefold() in PRINTS else READ_FILTERS | {"select-string"}
 
+    def searched():
+        """`($text -split "`n") | Select-String 'x'` or `($text -split "`n" | Select-String 'x').Line`? None when it does not begin so."""
+        nonlocal at
+        start, opened, found = at, take(r"\("), take(PS_LINES)
+        if not found:
+            at = start
+            return None
+        whole = opened and take(r"\)")
+        if not named(found[1]) or not take(r"\|") or not pipeline({"select-string"}):
+            return False
+        return bool(not opened or whole or take(r"\)\.(?i:Line|LineNumber)" + PS_END))
+
     def steps(inner):
         while True:
             closed = take(rf"(?i:foreach)\s*\(\s*({PS_VALUE})\s+(?i:in)\s+({PS_VALUE}|{PS_TEXTS}|@\(\s*{PS_TEXTS}\s*\))\s*\)\s*\{{")
@@ -637,9 +657,14 @@ def powershell_reads(line, folder="."):
                 own = to_set[1][1:].casefold()
                 if text and (own not in before and re.search(rf"(?i)\$\{{?{own}\b", text.group()) or not named(text.group())) or not text and not pipeline():
                     return False
-            else:
-                shown = take(PS_VALUE + PS_END)
-                if shown and not named(shown.group()) or not shown and not pipeline():
+            elif asked_if := take(PS_IF):
+                if not named(asked_if[1]) or not steps(True) or take(r"(?i:else)\s*\{") and not steps(True):
+                    return False
+                closed = asked_if
+            else:  # a text alone is printed; outside a block bash would take it for a command
+                shown = take((rf"(?:{PS_VALUE}|{PS_PLAIN}|{PS_SAID})" if inner else PS_VALUE) + PS_END)
+                lines = None if shown else searched()
+                if shown and not named(shown.group()) or not shown and not (pipeline() if lines is None else lines):
                     return False
             more = take(";") or closed
             if take(r"\}"):

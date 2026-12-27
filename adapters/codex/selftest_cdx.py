@@ -1993,6 +1993,64 @@ class AdapterTest(unittest.TestCase):
         for line in ("python -I -c \"open('product.txt','w')\"", "foreach ($f in 'a') { Remove-Item $f }"):
             self.assertDenied(self.act(*code(line)))
 
+    # KI-599: the four lines a real Codex was still stopped with in 6.1.0; and what looks like them and is no read
+    READS_599 = (
+        "Get-Command git | Format-List CommandType,Source,Definition",
+        "$s = Get-Content -LiteralPath 'docs/a.md' -Encoding utf8 -Raw; if ($s.Contains([char]0xFFFD)) { 'U+FFFD found' } else { ($s -split \"`n\" | Select-String 'PO-02').Line; 'U+FFFD absent' }",
+        "$content = Get-Content -LiteralPath 'docs/a.md' -Encoding utf8 -Raw; if ($content.Contains([char]0xFFFD)) { 'U+FFFD FOUND' } else { 'UTF8 OK' }; ($content -split \"`n\") | Select-String -SimpleMatch 'PO-02'",
+        "python -I -B -X utf8 -c \"from pathlib import Path; s=Path('docs/a.md').read_text(encoding='utf-8'); print(next(x for x in s.splitlines() if x.startswith('| PO-02 |'))); print('U+FFFD:', '\\ufffd' in s)\"")
+    WAITS_599 = (
+        # Format-List runs a block, a calculated property and what stands in a bracket; Get-Command loads the module of a cmdlet it is asked for
+        "Get-Command git | Format-List { Remove-Item product.txt }", "Get-Command git | Format-List @{Name='x';Expression={Remove-Item product.txt}}", "Get-Command git | Format-List -Property { Remove-Item product.txt }",
+        "Get-Command git | Format-List (Remove-Item product.txt)", "Get-Command git | Format-List $(Remove-Item product.txt)", "Get-Command git | Format-List Name > product.txt", "Get-Command git | Format-List Name | Set-Content product.txt",
+        "Get-Command git | ForEach-Object { & $_ push }", "Get-Command git; git push", "Get-Command Remove-Item | Format-List Name", "Get-Command *", "Get-Command ./x.ps1", "Get-Command $f", "Get-Command git -ArgumentList push", "Get-Command -Module x",
+        "Get-Command git | Invoke-Item", "& (Get-Command git) push", "(Get-Command git).ScriptBlock.Invoke()",
+        # a method that writes, or one nobody knows
+        *(f"$s = Get-Content a; {rest}" for rest in (
+            "if ($s.Delete()) { 'x' }", "if ($s.Contains($(Remove-Item product.txt))) { 'x' }", "if ($s.Contains((Remove-Item product.txt))) { 'x' }", "if ($s.Contains('x')) { Remove-Item product.txt }", "if ($s.Contains('x')) { 'x' } else { Remove-Item product.txt }",
+            "if ($s.Contains('x')) { 'x' }; Remove-Item product.txt", "if ($s.Contains('x')) { 'x' } Remove-Item product.txt", "if ($s.Contains('x')) { 'x' } elseif (Remove-Item product.txt) { 'y' }", "if ($s.Contains('x')) { $s.Replace('a','b') }",
+            "if ([IO.File]::Exists('a')) { 'x' }", "if (Remove-Item product.txt) { 'x' }", "if ($s = Remove-Item product.txt) { 'x' }", "if ($s.Contains('x') -or (Remove-Item product.txt)) { 'x' }", "if ($t.Contains('x')) { 'x' }", "if ($s.Contains('x')) { & 'reboot' }",
+            "if ($s.Contains('x')) { 'x' > product.txt }", "if ($s.Contains('x')) { 'x' | Set-Content product.txt }", "if ($s.Contains('x')) { 'x'", "else { 'x' }", "[IO.File]::WriteAllText('product.txt','x')", "if ($s.Contains('x')) { [IO.File]::WriteAllText('product.txt','x') }",
+            "($s -split \"`n\" | Select-String 'x').Delete()", "($s -split \"`n\" | Select-String 'x').Line.Replace('a','b')", "($s -split \"`n\" | Select-String 'x').Path", "($s -split { Remove-Item product.txt }) | Select-String 'x'", "($s -split \"`n\") | Set-Content product.txt",
+            "($s -split \"`n\") | ForEach-Object { Remove-Item $_ }", "($s -split \"`n\" | Set-Content product.txt).Line", "($s -split \"`n\"); git push", "($s -split \"$(Remove-Item product.txt)\") | Select-String 'x'", "(Remove-Item product.txt).Line", "($s -split \"`n\") | Select-String 'x' .env",
+            "($s -split \"`n\") | Select-String 'x'; ($s -split \"`n\") | Select-String 'y'",  # two of that sign are a command for bash
+            "($t -split \"`n\") | Select-String 'x'")),
+        "'reboot'; git status", "'reboot'", "$s = Get-Content .env; if ($s.Contains('x')) { 'x' }", "$s = Get-Content a; if ($s.Contains('x')) { Get-Content .env }", "$s = 'a'; if ($s.Contains('x')) { $s = Get-ChildItem }; Get-Content $s",
+        # Python: a name that is made to mean something else
+        *map(PY.format, ("next=open; next('product.txt','w')", "n=next; n(iter([1]))", "next=Path('product.txt').unlink; next()", "print(next(p.unlink() for p in [Path('product.txt')]))", "print(next(open(p,'w') for p in ['product.txt']))",
+                         "print(next(f('product.txt','w') for f in [open]))", "print(next(map(open, ['a'])))", "print(next(iter(open, 1)))", "print(next(x for x in __import__('os').listdir()))", "[next(x) for next in [open]]")))
+
+    def test_ki_599_four_lines_of_a_real_codex_only_read(self):
+        self.install()
+        decide = lambda line: cdx_checks.check_command(line, self.event("Bash", {"command": line}), self.director, self.repo)  # noqa: E731
+        for line in self.READS_599:
+            with self.subTest(runs=line):
+                self.assertEqual(decide(line), {})
+                self.assertEqual(self.without_hints(self.act("Bash", {"command": line})), {})  # through the hook, before the brief
+        for line in self.WAITS_599:
+            with self.subTest(waits=line):
+                self.assertFalse(cdx_checks.reads(line))
+                self.assertNotEqual(decide(line), {})
+        for line in ("Get-Command git | Format-List { Remove-Item product.txt }", "$s = Get-Content a; if ($s.Contains('x')) { [IO.File]::WriteAllText('product.txt','x') }"):
+            self.assertDenied(self.act("Bash", {"command": line}))
+
+    def test_ki_599_the_lines_that_run_change_no_file(self):
+        # the proof by doing, in PowerShell and in bash: what bash makes of a PowerShell line may change nothing either
+        (self.repo / "docs").mkdir(exist_ok=True)
+        (self.repo / "docs/a.md").write_text("一\n| PO-02 | x |\n", encoding="utf-8")
+        state = lambda: {p.relative_to(self.repo).as_posix(): p.read_bytes() for p in self.repo.rglob("*") if p.is_file()}  # noqa: E731
+        before, ran = state(), 0
+        shells = [[path, *more] for name, more in (("powershell", ("-NoProfile", "-NonInteractive", "-Command")), ("pwsh", ("-NoProfile", "-NonInteractive", "-Command")), ("bash", ("-c",))) if (path := shutil.which(name))
+                  and not (os.name == "nt" and "system32\\bash" in path.lower())]
+        for shell in shells:
+            for line in self.READS_599:
+                p = subprocess.run([*shell, line], capture_output=True, encoding="utf-8", errors="replace", cwd=self.repo, timeout=120)
+                self.assertEqual(state(), before, (shell[0], line, p.stdout, p.stderr))
+                if "PO-02" in line and shell[-1] == "-Command" and line.startswith("$"):
+                    self.assertIn("PO-02", p.stdout, p.stderr)
+                ran += 1
+        self.assertGreater(ran, 3)
+
     def test_ki_523_the_python_lines_that_run_change_no_file(self):
         # the proof by doing: every Python line of the list is really run in a folder, and the folder is the same afterwards
         (self.repo / "docs").mkdir(exist_ok=True)
@@ -4526,6 +4584,8 @@ def part_of(names, part, jobs):
 def main(registered=(
         "test_ki_524_director_work_json_says_whether_hooks_are_on",
         "test_ki_536_told_runs_alone",
+        "test_ki_599_four_lines_of_a_real_codex_only_read",
+        "test_ki_599_the_lines_that_run_change_no_file",
         "test_ki_523_a_line_that_only_reads_runs_whole",
         "test_ki_523_the_python_lines_that_run_change_no_file",
         "test_ki_523_python_that_reads_a_credential_file_is_stopped",

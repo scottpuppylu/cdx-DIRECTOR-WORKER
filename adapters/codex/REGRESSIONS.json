@@ -526,6 +526,22 @@
       "expect": "have_it.py told runs before the brief alone on its line and from DW's folder; a pipe, a redirect, another command, a variable, a bracket or a file of that name elsewhere waits; the actions let through write nothing in the project; have_it.py again and rule_hints.py approve with action and message only note it; dw.py pretest and done, which run the project's own checks, wait"
     },
     {
+      "name": "test_ki_599_four_lines_of_a_real_codex_only_read",
+      "ki": "KI-599",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the four read-only lines a real Codex was stopped with in 6.1.0 run; a script block or a bracket behind Format-List, a method that writes or that nobody knows, a cmdlet asked for by name and a Python name made to mean something else wait as before"
+    },
+    {
+      "name": "test_ki_599_the_lines_that_run_change_no_file",
+      "ki": "KI-599",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "by doing: the four lines run in PowerShell and in bash and no file of the folder changes"
+    },
+    {
       "name": "test_ki_523_a_line_that_only_reads_runs_whole",
       "ki": "KI-523",
       "added": "6.1.0",
