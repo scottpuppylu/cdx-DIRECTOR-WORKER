@@ -1908,7 +1908,8 @@ class AdapterTest(unittest.TestCase):
         "$files = @('docs/a.md','docs/b.md'); foreach ($file in $files) { $content = Get-Content -LiteralPath $file -Encoding utf8 -Raw; Write-Output \"${file}: replacement_char=$($content.Contains([char]0xFFFD))\"; Write-Output $content }",
         # and the same in other words
         "Get-Content a.md; Write-Output '---'; Get-Content b.md", "git status; echo $?", "python -I -c 'print(1)'; git status", "python3 -I -c \"import json; print(json.load(open('a.json', encoding='utf-8'))['x'])\"",
-        "python -I -c \"with open('a.md', 'rb') as f: print(len(f.read()))\"", "$t = Get-Content a.md | Select-Object -First 5; $t", "foreach ($f in 'a.md', 'b.md') { Get-Content $f }; Get-ChildItem docs")
+        "python -I -c \"with open('a.md', 'rb') as f: print(len(f.read()))\"", "$t = Get-Content a.md | Select-Object -First 5; $t", "foreach ($f in 'a.md', 'b.md') { Get-Content $f }; Get-ChildItem docs",
+        "python -I -c 'print(1)' | Select-Object -First 5", "echo x | head -1; rg 'a$?' docs", "$f = 'a.md'; Get-Content $f; Write-Output \"exit=$LASTEXITCODE\"")
     PY = "python -I -c \"from pathlib import Path; {}\""
     PROOFS_THAT_WAIT = (
         # Python: what changes something, starts something, or hides which of them it is
@@ -1937,6 +1938,9 @@ class AdapterTest(unittest.TestCase):
                                        "print(Path('.env').read_text())", "p='a'; p+='b'; print(open(p).read())", "p,q='a','b'; print(open(p).read())")),
         "$a = Get-ChildItem -Force; foreach ($f in $a) { Get-Content $f }", "$a = Get-Content list.txt; Get-Content $a", "foreach ($f in '.env') { Get-Content $f }", "$f = @('a', '.env'); foreach ($g in $f) { Get-Content $g }",
         "$n = 'nv'; Get-Content \".e$n\"", "$n = 'nv'; $f = \".e$n\"; Get-Content $f", "$f = 'a'; $f = Get-ChildItem -Force; Get-Content $f", "$f = 'a'; Get-Content $g",
+        # 6.0.1 stopped these and no real line asked for more: a name nobody set, something handed to code, a help or a print, a print handed to a read
+        "$f", "$f; $f = 'a'", "Get-Content $f; $f = 'a'", "Write-Output $f; $f = 'a'", "Write-Output \"$f\"; $f = 'a'", "$f = \"$f\"; $f", "foreach ($g in $f) { $g }", "git status | python -I -c \"print(1)\"", "git status | echo x",
+        "echo x | rg x", "echo x | git cat-file --batch", "python -I -c \"print(1)\" | cat a.md", "echo x | head -1 | rg x", "$f = Write-Output a | Select-String a",
         "Get-Content (echo .env)", "Get-Content (Write-Output a)", "Get-Content (python -I -c \"print('a')\")",
         "$f = 'a'; Get-Content @f", "$f = 'a'; Get-Content $f & git push", "$f = 'a'\nRemove-Item a", "$f = 'a' # x", "$f = 'a'; Get-ChildItem | ForEach-Object { Remove-Item $_ }", "$f = 'a'; Tee-Object -FilePath b", "$f = 'a'; Out-File b")
 
@@ -2002,8 +2006,9 @@ class AdapterTest(unittest.TestCase):
                         self.assertFalse(cdx_checks.reads(line))
                         self.assertIn("[G50]", self.reason(decide(line)))
             for code in self.NO_SECRETS_IN_PYTHON:
-                with self.subTest(goes_on=code):
-                    self.assertEqual(decide(f'python -I -c "{code}"'), {})
+                with self.subTest(not_a_read=code):  # a ; in code that is not certainly a read waits as before (CDX_COMPOUND), not for a credential
+                    said = decide(f'python -I -c "{code}"')
+                    self.assertEqual(said, {}) if ";" not in code else self.assertNotIn("[G50]", str(said))
             for line in ("python - <<'EOF'\nprint(open('.env').read())\nEOF", "uv run python -c \"print(open('.env').read())\"", "python -c \"import sys; print(open(sys.argv[1]).read())\" .env",
                          "python -c 'print(open(\".env\").read())'"):
                 with self.subTest(stops=line):

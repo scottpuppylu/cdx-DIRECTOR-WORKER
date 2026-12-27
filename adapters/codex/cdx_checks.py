@@ -717,6 +717,10 @@ def powershell_reads(line, folder="."):
         texts.update(piece.strip("'\"") for piece in pieces)
         return not any("$" in piece for piece in pieces if piece[0] != "'")
 
+    def named(text):
+        """Was every name in this text set earlier on the line? $LASTEXITCODE is there without."""
+        return all(name.casefold() in bound or name.upper() == "LASTEXITCODE" for name in re.findall(r"\$\{?([A-Za-z]\w*)", re.sub(PS_PLAIN, "", text)))
+
     def text_of_this_line(name, seen=()):
         return name not in seen and bool(bound.get(name)) and all(
             each if isinstance(each, bool) else text_of_this_line(each, (*seen, name)) for each in bound[name])
@@ -737,6 +741,8 @@ def powershell_reads(line, folder="."):
                 given = take(PS_GIVEN)
                 if not given:
                     break
+                if not named(given.group()):
+                    return False
                 if found[1].casefold() in PRINTS:
                     continue
                 word = given.group().strip()
@@ -746,24 +752,30 @@ def powershell_reads(line, folder="."):
                     return False
             if not take(r"\|"):
                 return True
-            allowed = READ_FILTERS | {"select-string"}
+            allowed = READ_FILTERS if found[1].casefold() in PRINTS else READ_FILTERS | {"select-string"}
 
     def steps(inner):
         while True:
             closed = take(rf"(?i:foreach)\s*\(\s*({PS_VALUE})\s+(?i:in)\s+({PS_VALUE}|{PS_TEXTS}|@\(\s*{PS_TEXTS}\s*\))\s*\)\s*\{{")
-            named = closed or take(rf"({PS_VALUE})\s*=(?!=)")
-            name = bound.setdefault((closed or named)[1][1:].casefold(), []) if closed or named else None
+            to_set = closed or take(rf"({PS_VALUE})\s*=(?!=)")
+            if closed and not named(closed[2]):
+                return False
+            before = set(bound)
+            name = bound.setdefault(to_set[1][1:].casefold(), []) if to_set else None
             if closed:
                 name.append(closed[2][1:].casefold() if closed[2].startswith("$") else said(closed[2]))
                 if not steps(True):
                     return False
-            elif named:
+            elif to_set:
                 text = take(rf"(?:{PS_TEXTS}|@\(\s*{PS_TEXTS}\s*\)){PS_END}")
                 name.append(bool(text) and said(text.group()))
-                if not text and not pipeline():
+                own = to_set[1][1:].casefold()
+                if text and (own not in before and re.search(rf"(?i)\$\{{?{own}\b", text.group()) or not named(text.group())) or not text and not pipeline():
                     return False
-            elif not take(PS_VALUE + PS_END) and not pipeline():
-                return False
+            else:
+                shown = take(PS_VALUE + PS_END)
+                if shown and not named(shown.group()) or not shown and not pipeline():
+                    return False
             more = take(";") or closed
             if take(r"\}"):
                 return inner
@@ -781,36 +793,36 @@ def reads(command, inside=False, helps=None, folder="."):
     the same commands: PowerShell knows no \" and runs what stands in a bracket, so `cat "a\"; rm x; cat \"b"` and `Get-Content (Remove-Item x)`
     are no reads. A bracket that holds a read itself is one, and quoted text is text. Anything not certain is a no: another program, a
     redirect, a variable, `$(`, a script block, a single &, a line break. 6.1.0 KI-523: a Python or PowerShell line of which every part is known to
-    read is one too, and `helps` says whether a part is the --help of a tool of DW; not inside a bracket, where what they print would name the file that
+    read is one too, alone or in front of a filter, and `helps` says whether a part is the --help of a tool of DW; not inside a bracket, where what they print would name the file that
     is read. `folder`: where the line runs, None when that is not known."""
     if not inside and powershell_reads(command, folder):
         return 1
-    asked, command = command, EXIT_CODE.sub(lambda m: "_" * len(m.group()), command) if isinstance(command, str) else command
     if not isinstance(command, str) or re.search(r"[\r\n]", command) or any("$(" in m.group() for m in PS_TEXT.finditer(command) if m.group()[0] not in SINGLE_QUOTES):
         return 0
     blank = lambda m: "_" * len(m.group())  # noqa: E731
-    views = [GIT_BRACES.sub(blank, text.sub(blank, command)) for text in (BASH_TEXT, PS_TEXT)]
+    asked, command = command, EXIT_CODE.sub(blank, command)
+    views, as_asked = ([GIT_BRACES.sub(blank, text.sub(blank, line)) for text in (BASH_TEXT, PS_TEXT)] for line in (command, asked))
     if re.search("[\"'\u2018-\u201e]", views[1]) and "#" not in views[1]:
         views.pop()  # a quote that never closes: PowerShell runs nothing of such a line
     cuts = [[m.span() for m in re.finditer(r"\|\||&&|[;|]|\Z", bare)] for bare in views]
     if cuts[0] != cuts[-1]:
         return 0
-    at, before = 0, ""
+    at, before, printed = 0, "", False
     for start, end in cuts[0]:
-        part = command[at:start]
-        if any(re.search(r"[<>`$%&{}]", bare[at:start]) or not brackets_read(bare[at:start], part) for bare in views):
-            return 0
+        part = asked[at:start]
         try:
             words = shlex.split(part)
         except ValueError:
             return 0
         head = words[0].casefold() if words else ""
-        if not words or words[0] != part.split()[0].strip("\"'") or head not in PRINTS and EXIT_CODE.search(asked[at:start]):
+        if any(re.search(r"[<>`$%&{}]", bare[at:start]) or not brackets_read(bare[at:start], part) for bare in (views if head in PRINTS else (as_asked if len(views) > 1 else as_asked[:1]))):
+            return 0  # the exit code may stand where it is printed and nowhere else
+        if not words or words[0] != part.split()[0].strip("\"'"):
             return 0
-        if not (readonly(words) or before == "|" and head in READ_FILTERS or inside and head in PURE_WORDS
-                or not inside and (head in PRINTS or python_reads(part, folder) or helps and helps(part))):
+        new = not inside and before != "|" and (head in PRINTS or python_reads(part, folder) or helps and helps(part))
+        if not (new or before == "|" and head in READ_FILTERS or readonly(words) and not (printed and before == "|") or inside and head in PURE_WORDS):
             return 0
-        at, before = end, command[start:end]
+        at, before, printed = end, command[start:end], new or printed and before == "|"
     return len(cuts[0])
 
 
