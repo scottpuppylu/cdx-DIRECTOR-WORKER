@@ -163,7 +163,6 @@ WAYS = {rule["id"]: rule["way_out"] for rule in BLOCK_RULES}
 # A stop of a base check run first (hook_guard runtime.danger / DW6, usage_line) keeps the base rule's own id
 # (DANGER_BLOCKED [D04] -> D04, USAGE_STOP: -> USAGE_STOP) and the base rule's own "Allowed: " way when it gives one.
 BASE_RULE = re.compile(r"([A-Z][A-Z0-9_]*)(?::| \[([A-Za-z0-9_-]+)\])")
-FIND_IT, FOR_GOOD = "（編號用 messages 找）", "他說的是以後都不用再問，就在 grant 後面加 --always"
 ASKED_WAY = "照上面印的做：先問使用者（他說過了就由代理記一筆，不用他多做一步），再照原樣跑一次"
 BASE_WAY = "照上面原因寫的做法改；這條基板規則不適用這個專案時，請總監調整 director_work.json 的 runtime 設定（不必關 Hook）"
 # 5.0.0 KI-198: every deny this hook gives is also a decision line in the base action log: the fields, the hash
@@ -201,8 +200,6 @@ def base_denial(reason):
     rule = found.group(2) or found.group(1)
     if text.startswith("ASK_FIRST"):  # 6.0.0 (KI-418): the base says how the user's yes is recorded; no setting has to change
         text = text.replace(" Allowed: ", "；")
-        if rule != "G10":  # the line is copied as it is printed: a real run wrote "以後不用再問我" down for one time (a delete is asked about each time)
-            text = text.replace(FIND_IT, f"{FIND_IT[:-1]}；{FOR_GOOD}）", 1)
         return denial(f"{cdx_consent.plain_delete(text).rstrip('。')}。{cdx_consent.NO_FORCE}" if rule == "G10" else text, rule, ASKED_WAY)
     head, said, way = text.rpartition(" Allowed: ")
     return denial(head, rule, way.strip()) if said and way.strip() else denial(text, rule, BASE_WAY)
