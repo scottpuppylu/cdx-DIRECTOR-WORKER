@@ -1,7 +1,7 @@
 """What the user said in Codex, and what may be done because of it (6.0.0, KI-372). No list of words that mean yes or no.
 
 Three jobs in one file:
-1. The consent_reader of VARIANT.json: spoken(), words_of(), id_of(), calls_of(), transcript_of(), same_host() let the base
+1. The consent_reader of VARIANT.json: spoken(), words_of(), id_of(), calls_of(), transcript_of(), packed_of(), readable(), same_host() let the base
    tools (consent.py, heard.py, hook_guard.py) read a Codex rollout (~/.codex/sessions/**/rollout-<time>-<thread>.jsonl).
 2. The command the agent runs to record what the user meant (consent_command of VARIANT.json, so the base names it in its
    texts). It is the base consent.py with two more kinds of action:
@@ -27,9 +27,11 @@ Subagent rollouts hold no UserMessage. The transcript format is not a stable int
 """
 
 from functools import lru_cache
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 from datetime import datetime, timezone
+import atexit
 import hashlib
+import importlib
 import importlib.util
 import io
 import json
@@ -37,7 +39,9 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import sys
+import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -72,11 +76,155 @@ def thread_file(thread):
     return _thread_file(codex_home(), named.group(named.re.groups)) if named else None
 
 
+# KI-584: seven days after the last word Codex (the app) packs a conversation into `.jsonl.zst` and takes the plain file away; the user may also archive it, which
+# moves it. A lasting yes stands in such a conversation. It is read as it is: no copy of ours could show that nobody changed it. Python has had a
+# reader for this format since 3.14 only, so Codex itself unpacks a copy, in a home of its own in the temporary folder: no sign-in, no settings, no network.
+UNPACK_SECONDS = 6  # for all of one hook run; a hook has less than that left for each of many
+_UNPACKED = {}
+
+
+def packed_of(session):
+    """The name a conversation had before Codex packed it, when only the packed one is there; None for a subagent's. transcript_of() does not name these:
+    the reminder of what was said lately asks it about every conversation at every message."""
+    named = ROLLOUT.fullmatch(session) or THREAD.fullmatch(session) if isinstance(session, str) else None
+    found = _packed(codex_home(), named.group(named.re.groups)) if named else None
+    plain = found and found.with_suffix("")
+    return plain if plain and main_thread(plain) else None
+
+
+def _packed(home, thread):
+    return next((p for top in ("sessions", "archived_sessions") for p in sorted((home / top).glob(f"**/rollout-*-{thread}.jsonl.zst"))), None)
+
+
+def readable(path):
+    """Where the conversation PATH can be read now: itself, where Codex moved it in the same home, or its packed file unpacked for this run. OSError
+    when that cannot be done: then a yes in it does not count and the user is asked, as for a file that is not there."""
+    path = Path(path)
+    if path.is_file():
+        return str(path)
+    named, top = ROLLOUT.fullmatch(path.stem), next((p for p in path.parents if p.name in ("sessions", "archived_sessions")), None)
+    if not named or not top:
+        return str(path)
+    moved = _thread_file.__wrapped__(top.parent, named[1])
+    packed = None if moved else _packed(top.parent, named[1])
+    if not packed:
+        return str(moved or path)
+    if packed not in _UNPACKED:
+        try:
+            _UNPACKED[packed] = unpack(packed)
+        except Exception as error:  # noqa: BLE001 - whatever it was, it is not read; said once, not tried again in this run
+            _UNPACKED[packed] = OSError(f"舊對話被 Codex 壓縮過，這次沒能打開：{error}")
+    if isinstance(_UNPACKED[packed], OSError):
+        raise _UNPACKED[packed]
+    return _UNPACKED[packed]
+
+
+def plain_size(packed):
+    """How long the text of a zstd file is, as its first bytes say; Codex always writes that."""
+    with open(packed, "rb") as fh:
+        head = fh.read(18)
+    if head[:4] != b"\x28\xb5\x2f\xfd":
+        raise ValueError("不是 zstd 檔")
+    kind, single = head[4] >> 6, head[4] >> 5 & 1
+    at, long = 5 + (not single) + (0, 1, 2, 4)[head[4] & 3], (single, 2, 4, 8)[kind]
+    if not long:
+        raise ValueError("檔頭沒寫原來多長")
+    return int.from_bytes(head[at:at + long], "little") + (256 if long == 2 else 0)
+
+
+def unpack(packed):
+    left = UNPACK_SECONDS - sum(_SPENT)
+    if left <= 0:
+        raise TimeoutError("這次要打開的舊對話太多，時間用完了")
+    for old in Path(tempfile.gettempdir()).glob("dw-codex-unpack-*"):  # of a run that was ended before it could clear up
+        with suppress(OSError):
+            if time.time() - old.stat().st_mtime > 3600:
+                shutil.rmtree(old, ignore_errors=True)
+    size, folder, began = plain_size(packed), tempfile.mkdtemp(prefix="dw-codex-unpack-"), time.monotonic()
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    try:
+        home = Path(folder) / "home"
+        out = home / "sessions" / Path(*packed.name[8:18].split("-")) / packed.with_suffix("").name
+        out.parent.mkdir(parents=True)
+        try:
+            from compression import zstd
+        except ImportError:
+            by_codex(packed, out, home, left)
+        else:
+            with zstd.open(packed) as text, open(out, "wb") as copy:
+                shutil.copyfileobj(text, copy)
+        with open(out, "r+b") as copy:  # Codex adds a line of its own when it takes a conversation up again
+            if copy.seek(0, os.SEEK_END) < size:
+                raise ValueError("打開後比原來短")
+            copy.truncate(size)
+        return str(out)
+    finally:
+        _SPENT.append(time.monotonic() - began)
+
+
+_SPENT = []
+
+
+def by_codex(packed, out, home, seconds):
+    """Codex takes the conversation up in HOME, which holds nothing else: before it adds a line it writes the plain file back. No turn is started."""
+    program = codex_program()
+    if not program:
+        raise OSError("這台電腦上找不到 codex 程式")
+    rpc, thread = sys.modules.get("cdx_rpc") or _beside("cdx_rpc"), ROLLOUT.fullmatch(out.stem)[1]
+    top = next(p for p in packed.parents if p.name in ("sessions", "archived_sessions")).parent
+    shutil.copyfile(packed, out.with_name(packed.name))
+    (home / "config.toml").write_text("[analytics]\nenabled = false\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("CODEX", "OPENAI")) and k.upper() != "NO_PROXY"}
+    env.update({"CODEX_HOME": str(home), **dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"), "http://127.0.0.1:9")})  # nothing is sent anywhere
+    given, until = {thread}, time.monotonic() + seconds
+    with rpc.AppServer(program, str(home), env=env, patience=seconds, quiet=True) as server:
+        while not out.is_file():
+            try:
+                server.call("thread/resume", {"threadId": thread, "cwd": str(home), "excludeTurns": True}, timeout=max(.1, until - time.monotonic()))
+                break
+            except rpc.RPCError as error:  # it began as a branch of another conversation: that one is needed beside it
+                needed = next((t for t in error.threads if t not in given), None)
+                source = needed and (_thread_file.__wrapped__(top, needed) or _packed(top, needed))
+                if not source:
+                    raise
+                given.add(needed)
+                shutil.copyfile(source, out.with_name(source.name))
+    if not out.is_file():
+        raise OSError("Codex 沒有把它還原")
+
+
+def codex_program():
+    """The codex program: of PATH, else the one the app keeps. Never one in the folder the hook runs in (Windows looks there first): anybody can put one there."""
+    here, names = Path.cwd().resolve(), ("codex.exe", "codex.cmd") if os.name == "nt" else ("codex",)
+    folders = [Path(p) for p in os.environ.get("PATH", "").split(os.pathsep) if p and os.path.isabs(p)]
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        kept = Path(os.environ["LOCALAPPDATA"], "OpenAI", "Codex", "bin")
+        folders += sorted((p for p in kept.glob("*") if (p / "codex.exe").is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
+    elif sys.platform == "darwin":
+        folders.append(Path("/Applications/Codex.app/Contents/Resources"))
+    for folder in folders:
+        with suppress(OSError, ValueError):
+            for name in names:
+                real = (folder / name).resolve()
+                if (folder / name).is_file() and here not in (folder.resolve(), *folder.resolve().parents, *real.parents):
+                    return str(folder / name)
+    return None
+
+
+def _beside(name):
+    """A module of this folder; the base loads this file by its path, so the folder is not on the import path there."""
+    sys.path.insert(0, str(HERE))
+    try:
+        return importlib.import_module(name)
+    finally:
+        sys.path.remove(str(HERE))
+
+
 @lru_cache(maxsize=64)
 def meta_of(path):
     """The session_meta of a rollout (its first line), or {}."""
     try:
-        with open(path, "rb") as fh:
+        with open(readable(path), "rb") as fh:
             entry = json.loads(fh.readline())
         payload = entry.get("payload") if entry.get("type") == "session_meta" else None
     except (OSError, ValueError, AttributeError, TypeError):

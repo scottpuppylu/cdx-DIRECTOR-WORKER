@@ -628,6 +628,22 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "a check that runs out of its time is HOOK_BUSY: reading and saving progress go on, a push, a delete and other work are run again; an error that is no matter of time stays CDX_CANNOT_CHECK"
+    },
+    {
+      "name": "test_ki_584_a_lasting_yes_in_a_packed_conversation_counts",
+      "ki": "KI-584",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a lasting yes counts after Codex packed (.jsonl.zst) or archived its conversation; changed words, a later word nobody read, a changed record and a broken file do not; the user's files stay as they were"
+    },
+    {
+      "name": "test_ki_584_only_words_with_a_record_count_and_no_program_of_the_project_runs",
+      "ki": "KI-584",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "words nobody recorded are no yes; a branched conversation is opened with the one it came from; a program named codex in the project is never run"
     }
   ]
 }

@@ -3,6 +3,7 @@
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import threading
@@ -103,6 +104,8 @@ class RPCError(RuntimeError):
         # Keep provider details out of user-facing errors. Only recognize the exact missing-rollout case.
         self.missing_rollout = (method in ("thread/read", "thread/resume") and self.code == -32600 and
                                 str(error.get("message", "")).lower().startswith("no rollout found for thread id"))
+        # KI-584: the conversations it names: one that began as a branch cannot be taken up without the one it came from
+        self.threads = re.findall(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", str(error.get("message", "")))
         super().__init__(f"App Server rejected {method} (code {self.code})")
 
 
@@ -159,12 +162,13 @@ class WindowsJob:
 
 
 class AppServer:
-    def __init__(self, executable, cwd, on_event=None, *, env=None, overrides=()):
+    def __init__(self, executable, cwd, on_event=None, *, env=None, overrides=(), patience=35, quiet=False):
         self.executable = executable
         self.cwd = cwd
         self.on_event = on_event
         self.env = env
         self.overrides = overrides
+        self.patience, self.quiet = patience, quiet  # quiet: what it says about its own start is not for the user
         self.inbox = queue.Queue()
         self.id = 0
 
@@ -176,6 +180,7 @@ class AppServer:
                  else {"start_new_session": True})
         self.process = subprocess.Popen([*command, "app-server", "--listen", "stdio://"], cwd=self.cwd,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", env=self.env,
+                                        stderr=subprocess.DEVNULL if self.quiet else None,
                                         **group)
         self.job, self.tree, self.windows = None, {}, None
         self.born = None if os.name == "nt" else start_time(self.process.pid)  # KI-104: the group leader's start
@@ -184,7 +189,7 @@ class AppServer:
             self.start_windows()
         threading.Thread(target=self.read, daemon=True).start()
         try:
-            self.call("initialize", {"clientInfo": {"name": "cdx_director_work", "version": "1"}})
+            self.call("initialize", {"clientInfo": {"name": "cdx_director_work", "version": "1"}}, timeout=self.patience)
             self.send({"method": "initialized"})
         except BaseException:
             self.__exit__()

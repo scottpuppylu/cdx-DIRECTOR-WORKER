@@ -2819,7 +2819,8 @@ class AdapterTest(unittest.TestCase):
                 for kind, payload in more:
                     out.write(json.dumps({"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"), "type": kind, "payload": payload}, ensure_ascii=False) + "\n")
         count = itertools.count()
-        add(("session_meta", {"id": thread, "source": "vscode", "thread_source": "user", "cwd": str(self.repo)}), *rows)
+        add(("session_meta", {"id": thread, "timestamp": "2026-12-27T00:00:00Z", "originator": "Codex Desktop", "cli_version": "0.180.0", "source": "vscode", "thread_source": "user",
+                              "model_provider": "openai", "cwd": str(self.repo)}), *rows)
         environment = patch.dict(os.environ, {"CODEX_HOME": str(home), "GIT_ALLOW_PROTOCOL": "file"})  # nothing here asks a real server
         environment.start()
         self.addCleanup(environment.stop)
@@ -2834,7 +2835,7 @@ class AdapterTest(unittest.TestCase):
             ran(shlex.join(["python", *map(str, line[1:])]), p.stdout, p.returncode)
             return p.stdout
 
-        def go(command, folder=None):
+        def go(command, folder=None, thread=thread, path=path):
             for _ in range(4):  # a busy machine: the stop says "run it again", so that is done
                 answer = self.call_hook(dict(self.event("Bash", {"command": command}), session_id=thread, transcript_path=str(path), tool_use_id=f"t{next(count)}", cwd=str(folder or self.repo)))
                 if "HOOK_BUSY" not in json.dumps(answer):
@@ -2902,6 +2903,184 @@ class AdapterTest(unittest.TestCase):
         found = [run(sys.executable, "-I", "-B", "-X", "utf8", "-c", count, path, self.director / "tools", self.repo, second).stdout.strip()
                  for path in (self.director / "tools" / "consent.py", changed)]
         self.assertEqual(found, ["2", "1"])
+
+    @staticmethod
+    def pack(path):
+        """PATH as Codex leaves a conversation nobody wrote in for 7 days: `.jsonl.zst` in its place (the blocks as they are: no packer is needed for a test)."""
+        text = path.read_bytes()
+        parts = [text[i:i + 100_000] for i in range(0, len(text), 100_000)]
+        body = b"".join(((i == len(parts) - 1) | len(part) << 3).to_bytes(3, "little") + part for i, part in enumerate(parts))
+        path.with_name(path.name + ".zst").write_bytes(b"\x28\xb5\x2f\xfd\xa0" + len(text).to_bytes(4, "little") + body)
+        path.unlink()
+
+    def later(self, room):
+        """Another conversation of his in the same Codex home, days later -> go(command) there."""
+        thread = "00000000-0000-4000-8000-0000000000bb"
+        path = room.home / "sessions" / "2027" / "01" / "09" / f"rollout-2027-01-09T00-00-00-{thread}.jsonl"
+        path.parent.mkdir(parents=True)
+        rows = [("session_meta", {"id": thread, "source": "vscode", "thread_source": "user", "cwd": str(self.repo)}), self.said("user-message-9", "推上去")]
+        path.write_text("".join(json.dumps({"timestamp": "2027-01-09T00:00:00Z", "type": kind, "payload": payload}, ensure_ascii=False) + "\n" for kind, payload in rows), encoding="utf-8")
+        records = lambda *args: run(sys.executable, "-I", "-B", "-X", "utf8", self.director / "adapters" / "codex" / "cdx_consent.py", args[0], "--session", thread, "--cwd", self.repo, *args[1:]).stdout  # noqa: E731
+        return SimpleNamespace(records=records, go=lambda command: room.go(command, thread=thread, path=path))
+
+    STAND_IN = """import json, pathlib, os, sys
+home = pathlib.Path(os.environ["CODEX_HOME"])
+assert not [k for k in os.environ if k.startswith("OPENAI")] and not (home / "auth.json").exists()
+for line in sys.stdin:
+    asked = json.loads(line)
+    if "id" not in asked:
+        continue
+    answer = {"result": {}}
+    if asked["method"] == "thread/resume":
+        packed = next(home.glob("sessions/*/*/*/rollout-*-" + asked["params"]["threadId"] + ".jsonl.zst"))
+        data, at, text, last = packed.read_bytes(), 9, b"", False
+        while not last:
+            head = int.from_bytes(data[at:at + 3], "little")
+            last, long = head & 1, head >> 3
+            text, at = text + data[at + 3:at + 3 + long], at + 3 + long
+        began = json.loads(text.split(b"\\n", 1)[0])["payload"].get("forked_from_id")
+        if began and not list(home.glob("sessions/*/*/*/rollout-*-" + began + ".*")):
+            answer = {"error": {"code": -32600, "message": "invalid paginated history lineage for " + began + ": missing source rollout"}}
+        else:
+            packed.with_suffix("").write_bytes(text + b'{"type": "a line of its own"}\\n')
+            packed.unlink()
+    print(json.dumps(dict(answer, id=asked["id"])), flush=True)
+"""
+
+    def stand_in(self):
+        """A folder with a `codex` that unpacks a conversation as the real one does: GitHub has none."""
+        folder = self.root / "codex-bin"
+        folder.mkdir()
+        (folder / "stand_in.py").write_text(self.STAND_IN, encoding="utf-8")
+        if os.name == "nt":
+            (folder / "codex.cmd").write_text(f'@"{sys.executable}" -I -B -X utf8 "%~dp0stand_in.py" %*\r\n', encoding="utf-8")
+        else:
+            program = folder / "codex"
+            program.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I -B -X utf8 "{folder / "stand_in.py"}" "$@"\n', encoding="utf-8")
+            program.chmod(0o755)
+        return folder
+
+    def test_ki_584_a_lasting_yes_in_a_packed_conversation_counts(self):
+        """Seven days after its last word Codex packs a conversation into .jsonl.zst. A lasting yes in it was not found any more, and the user was asked again."""
+        self.install()
+        self.approve()
+        git(self.repo, "remote", "add", "origin", "https://example.invalid/a.git")
+        room = self.codex_room(self.said("user-message-1", "以後 topic 都直接推，不用再問我"))
+        self.assertIn("GRANTED", room.records("grant", "--always", "--message", "user-message-1", "--", "git", "push", "origin", "topic"))
+        later, push, plain = self.later(room), "git push origin topic", room.path.read_bytes()
+        packed = room.path.with_name(room.path.name + ".zst")
+        real = cdx_consent.codex_program()
+        with patch.dict(os.environ, {"PATH": str(self.stand_in()) + os.pathsep + os.environ["PATH"]}):
+            self.pack(room.path)
+            self.assertIn("推上去", later.go(push))  # what he said here since is read first, as for a conversation that is not packed
+            self.assertNotIn("REFUSED", later.records("read", "--session", room.thread, "--upto", "user-message-9", "--verdict", "沒收回"))
+            for _ in range(2):
+                self.assertEqual(later.go(push), "")
+            self.assertEqual((packed.is_file(), room.path.exists()), (True, False))  # his files stay as they were
+            for other in ("git push origin main", "git push --force origin topic", "git push origin --delete topic"):
+                self.assertTrue(later.go(other), other)
+            # both files are there while Codex packs it or takes it up again: the plain one is read, as Codex does (what he says next goes there)
+            room.path.write_bytes(plain + json.dumps({"timestamp": "2027-01-09T01:00:00Z", "type": "event_msg", "payload": self.said("user-message-4", "topic 先停一下")[1]}, ensure_ascii=False).encode() + b"\n")
+            before = self.books()
+            self.assertIn("先停一下", later.go(push))
+            self.books(before)
+            room.path.unlink()
+            self.assertEqual(later.go(push), "")
+            # archived as well: it lies in another folder then
+            kept = room.home / "archived_sessions"
+            kept.mkdir()
+            for moved in (packed, room.path):
+                if moved == room.path:
+                    (kept / packed.name).rename(packed)
+                    packed.unlink()
+                    room.path.write_bytes(plain)
+                moved.rename(kept / moved.name)
+                self.assertEqual(later.go(push), "", moved.name)
+                if moved == room.path:
+                    (kept / moved.name).rename(room.path)
+            # what may not count: another text in the conversation, one taken out, a word of his nobody has read, a record that was changed, a broken file
+            for what, text in (("another text", plain.replace("不用再問我".encode(), "要先問我啊".encode())), ("not there", plain.replace(b"user-message-1", b"user-message-X")),
+                               ("his later word", plain + json.dumps({"timestamp": "2026-12-28T00:00:00Z", "type": "event_msg", "payload": self.said("user-message-3", "等等，先不要推")[1]}, ensure_ascii=False).encode() + b"\n")):
+                with self.subTest(what):
+                    self.assertNotEqual(text, plain)
+                    room.path.write_bytes(text)
+                    self.pack(room.path)
+                    before = self.books()
+                    said = later.go(push)
+                    self.assertTrue(said, what)
+                    self.assertTrue(what != "his later word" or "先不要推" in said, said)
+                    self.books(before)
+            room.path.write_bytes(plain)
+            self.pack(room.path)
+            self.assertEqual(later.go(push), "")
+            before = self.books()
+            for key, value in (("sha", "0" * 64), ("id", "user-message-9")):
+                with self.subTest(record=key):
+                    changed = {path: json.loads(text) for path, text in before.items()}
+                    for book in changed.values():
+                        for grant in book.get("grants", ()):
+                            grant["message"][key] = value
+                        book["looked"] = 0
+                    self.books({path: json.dumps(book, ensure_ascii=False) for path, book in changed.items()})
+                    self.assertTrue(later.go(push))
+                    self.books(before)
+            self.assertEqual(later.go(push), "")
+            packed.write_bytes(packed.read_bytes()[:60])
+            self.assertIn("沒能打開", later.go(push))
+        # nothing here can unpack it: it says so and asks
+        room.path.write_bytes(plain)
+        self.pack(room.path)
+        with patch.object(cdx_consent, "codex_program", lambda: None), patch.dict(cdx_consent._UNPACKED, clear=True), self.assertRaisesRegex(OSError, "找不到 codex"):
+            cdx_consent.readable(room.path)
+        if real:  # the real one, where there is one
+            began = time.monotonic()
+            self.assertEqual(later.go(push), "")
+            print(f"with the real codex: {time.monotonic() - began:.1f} s", file=sys.stderr)
+
+    def books(self, back=None):
+        """{file: text} of the records of the project; BACK: they are written so."""
+        for path, text in (back or {}).items():
+            path.write_text(text, encoding="utf-8")
+        return {path: path.read_text(encoding="utf-8") for path in (self.repo / ".git" / "dw-consents").glob("*.json")}
+
+    def test_ki_584_only_words_with_a_record_count_and_no_program_of_the_project_runs(self):
+        self.install()
+        self.approve()
+        git(self.repo, "remote", "add", "origin", "https://example.invalid/a.git")
+        room = self.codex_room(self.said("user-message-1", "以後 topic 都直接推，不用再問我"))
+        later, bin_ = self.later(room), self.stand_in()
+        with patch.dict(os.environ, {"PATH": str(bin_) + os.pathsep + os.environ["PATH"]}):
+            self.pack(room.path)
+            self.assertTrue(later.go("git push origin topic"))  # he said it, and nobody recorded it: asked
+            # a conversation that began as a branch needs the one it came from beside it
+            thread, first = "00000000-0000-4000-8000-0000000000cc", room.path.with_name(room.path.name)
+            branch = first.with_name(f"rollout-2026-12-27T01-00-00-{thread}.jsonl")
+            branch.write_text(json.dumps({"type": "session_meta", "payload": {"id": thread, "source": "vscode", "forked_from_id": room.thread}}) + "\n", encoding="utf-8")
+            text = branch.read_bytes()
+            self.pack(branch)
+            self.assertEqual(Path(cdx_consent.readable(branch)).read_bytes(), text)
+            self.assertEqual(cdx_consent.packed_of(thread), branch)
+            self.assertIsNone(cdx_consent.transcript_of(thread))  # the reminders ask this one for every conversation at every message
+        # a program named codex in the folder the hook runs in, or below it, is never the one
+        for folder in (self.repo, self.repo / "tools"):
+            folder.mkdir(exist_ok=True)
+            for name in ("codex", "codex.exe", "codex.cmd"):
+                (folder / name).write_text("x", encoding="utf-8")
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.repo)
+        with patch.dict(os.environ, {"PATH": os.pathsep.join([".", str(self.repo), str(self.repo / "tools"), str(bin_)])}):
+            self.assertEqual(Path(cdx_consent.codex_program()).parent, bin_)
+        os.chdir(here)
+        head = lambda *data: cdx_consent.plain_size(self.write_bytes(self.root / "head.zst", b"\x28\xb5\x2f\xfd" + bytes(data)))  # noqa: E731
+        self.assertEqual((head(0x80, 0x58, 0xF9, 0x2B, 0x31, 0), head(0xA0, 5, 0, 0, 0), head(0x20, 7), head(0x60, 1, 0), head(0xC0, 0x58, 1, 0, 0, 0, 1, 0, 0, 0)), (3222521, 5, 7, 257, 2 ** 32 + 1))
+        with self.assertRaises(ValueError):
+            head(0x00, 0x58, 0)
+
+    @staticmethod
+    def write_bytes(path, data):
+        path.write_bytes(data)
+        return path
 
     def test_ki_538_a_picture_and_the_start_of_a_run_are_read(self):
         shot = {"type": "local_image", "path": "x.png"}
@@ -4327,6 +4506,8 @@ def main(registered=(
         "test_ki_540_a_patch_brings_its_words_and_a_second_look_keeps_its_own",
         "test_ki_535_one_yes_for_a_repository_counts_and_needs_its_check",
         "test_ki_565_a_yes_for_a_second_repository_is_found",
+        "test_ki_584_a_lasting_yes_in_a_packed_conversation_counts",
+        "test_ki_584_only_words_with_a_record_count_and_no_program_of_the_project_runs",
         "test_ki_538_a_picture_and_the_start_of_a_run_are_read",
         "test_a_patch_that_deletes_is_judged_as_a_delete",
         "test_ki_568_codex_tidies_its_own_memory_and_the_project_stays_guarded",
