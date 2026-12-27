@@ -78,6 +78,8 @@ Codex 整理自己的記憶（6.1.0，KI-568）：它另開一段對話在 `<Cod
 | MCP 的寄送、刪除、付款 | `tool 工具名 input:雜湊`（Hook 印） | 那一次的內容，用過一次就結束 |
 | 改 `AGENTS.md` 等規則檔 | `edit 檔案` | 那個檔案，只限總監的對話 |
 
+**同意記在被壓縮或封存的舊對話裡（6.1.0 KI-584）**：Codex 會把七天沒動的對話壓成 `.jsonl.zst`。查同意時由使用者自己裝的 `codex` 在暫存資料夾解開一份副本來核對，用完就刪，`~/.codex` 的檔不動。找不到 `codex`、超過 6 秒或打不開，就當作沒有同意、照舊問使用者。Python 3.14 以上改用內建的解壓縮，這條路**還沒有實際跑過**（測試用的是 3.11）。
+
 由程式送進對話的訊息（`codex exec`、別的代理轉述）沒有 `client_id`，會列出來要代理讀，但不能拿來當同意。工作線和子代理不能記，回報總監記，記了之後它們也適用。核准之後使用者又說話，動作前停一次列出全文，讀完用 `read` 記「仍有效／改了／取消」。強制推送、`git reset --hard`、`git clean` 有同意也不放行。整個資料夾刪除照舊會擋；基板 6.0.0 起，使用者看過內容清單、點名同意、總監也記了那一次，才放行那一個指令。`cdx_consent.py status` 看目前有哪些核准。
 
 `git stash`、`git tag`、`git config`、`git clean` 改照基板 `hook_guard` 的判斷（`git_change`）：基板判定不改動倉庫的寫法放行，例如 `git stash list`、`git tag -l`、`git config --get user.name`、`git clean -n`。寫入的寫法（`git stash push`／`pop`／`drop`、`git tag v1`、`git config KEY VALUE`、`git clean -f`）照樣擋下。`git push --dry-run` 也照樣擋下，因為它還是會用使用者的憑證連到遠端。這些寫入的寫法也照上一段，要有使用者的話可以對。
