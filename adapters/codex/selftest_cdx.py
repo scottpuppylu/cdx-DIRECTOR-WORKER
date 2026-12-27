@@ -3075,6 +3075,20 @@ for line in sys.stdin:
             path.write_text(text, encoding="utf-8")
         return {path: path.read_text(encoding="utf-8") for path in (self.repo / ".git" / "dw-consents").glob("*.json")}
 
+    def test_ki_535_the_line_to_copy_says_how_a_lasting_yes_is_written(self):
+        """A real run copied the printed line and wrote "以後不用再問我" down for one time; the next conversation was stopped again."""
+        self.install()
+        self.approve()
+        git(self.repo, "remote", "add", "origin", "https://example.invalid/a.git")
+        said = self.user_rollout("以後 topic 都直接推，不用再問我")
+        push = self.reason(self.act("Bash", {"command": "git push origin topic"}, said))
+        self.assertIn("grant 後面加 --always", push)
+        self.assertLess(push.index("--always"), push.index("--message 編號"))  # before the line, not after it
+        (self.repo / "only-here.txt").write_text("x", encoding="utf-8")
+        gone = self.reason(self.act("Bash", {"command": "rm only-here.txt"}, said))
+        self.assertIn("grant", gone)
+        self.assertNotIn("--always", gone)
+
     def test_ki_586_a_record_somebody_changed_counts_nowhere(self):
         """The record of a yes lies in .git, where every command can write. It counts as the run that made it wrote it: that run stands in the conversation, packed or not."""
         self.install()
@@ -4587,6 +4601,7 @@ def main(registered=(
         "test_ki_565_a_yes_for_a_second_repository_is_found",
         "test_ki_584_a_lasting_yes_in_a_packed_conversation_counts",
         "test_ki_584_only_words_with_a_record_count_and_no_program_of_the_project_runs",
+        "test_ki_535_the_line_to_copy_says_how_a_lasting_yes_is_written",
         "test_ki_586_a_record_somebody_changed_counts_nowhere",
         "test_ki_538_a_picture_and_the_start_of_a_run_are_read",
         "test_ki_545_a_question_the_guard_asked_for_goes_to_him_at_once",
