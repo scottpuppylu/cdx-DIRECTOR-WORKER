@@ -1057,6 +1057,7 @@ def test_f610_538_a_message_of_pictures_alone(tmp):
             check(f"f610 538 {name}: read, it goes", *k.push())
         module = mutant(TOOLS / "consent.py", [("    if not text and not pictures(content):\n", "    if not text:\n")], "f610_538")
         if module is not None:
+            module._READER[:] = [None]  # what is taken out is this file's own reading, which a variant's consent_reader goes round
             killed("f610 538: left out", module.spoken(k.user([image])) is None)
 
 

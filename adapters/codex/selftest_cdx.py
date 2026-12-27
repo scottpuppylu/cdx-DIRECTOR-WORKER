@@ -415,7 +415,7 @@ class AdapterTest(unittest.TestCase):
     def test_v4_stop_checks_unfinished_work_and_missing_output(self):
         self.install()
         resume = self.director / "RESUME_STATE.md"
-        resume.write_text("## TODO\n- [ ] 尚有一項可做的工作\n", encoding="utf-8")
+        resume.write_text("## TODO\n- [ ] 尚有一項可做的工作 owner=Director due=2099-01-01\n", encoding="utf-8")  # base 6.1.0: only an item with an owner and a date holds the stop
         call = dict(self.event(None, {}, "Stop"), last_assistant_message="先暫停這個工作。", session_id="stop-test")
         self.assertIn("N16", cdx_checks.respond(call, self.director)["reason"])
         cdx_checks.respond(dict(call, stop_hook_active=True), self.director)
@@ -659,7 +659,7 @@ class AdapterTest(unittest.TestCase):
         worker = dict(mixed, session_id="worker-test")
         self.assertEqual(cdx_checks.respond(worker, self.director), {})
         whole = self.mutant("cdx_lifecycle", [(
-            '    return [dict(call, tool_input={"path": path}) for path in targets] or [call]', "    return [call]")])
+            '    return [dict(call, tool_input={"path": path, **holds.get(place(path), {})}) for path in targets] + taken or [call]', "    return [call]")])
         first = self.mutant("cdx_lifecycle", [("for part in guard_calls(view, director)):",
                                                "for part in guard_calls(view, director)[:1]):")])
         with patch.object(cdx_checks, "pre_tool", whole.pre_tool):
@@ -1298,9 +1298,9 @@ class AdapterTest(unittest.TestCase):
                      "mcp__shop__buy_item"):
             with self.subTest(name=name):
                 asked = self.reason(self.act(name, {}, rollout))  # 6.0.0 (KI-410): the base asks first what this tool does
-                self.assertIn("這一步還沒執行", asked)
+                self.assertIn("還沒執行", asked)
                 self.assertIn("cdx_consent.py", asked)
-                self.assertRegex(self.reason(self.act(name, {}, rollout)), "這一步還沒執行|收不回來")  # and again: still not without his words
+                self.assertRegex(self.reason(self.act(name, {}, rollout)), "還沒執行|收不回來")  # and again: still not without his words
 
     def test_ki_021_exec_js_as_shell(self):
         # KI-021: Codex's exec / js tools carry JavaScript that calls nested tools; each literal command inside is
@@ -1492,7 +1492,7 @@ class AdapterTest(unittest.TestCase):
                           ("mcp__mail__send_message", {"to": "x"}), ("mcp__shop__purchase_item", {})):
             with self.subTest(stops=name, arg=arg):
                 text = self.reason(self.act(name, arg, rollout))
-                self.assertRegex(text, "收不回來|這一步還沒執行")  # 6.0.0 (KI-418): the base guard asks by itself, before this hook does
+                self.assertRegex(text, "收不回來|還沒執行")  # 6.0.0 (KI-418): the base guard asks by itself, before this hook does
                 self.assertIn("cdx_consent.py", text)
                 self.assertRegex(text, "不用(請使用者|他)多做一步")
         self.assertIn("DANGER_BLOCKED [D01]", self.reason(self.act(
@@ -1832,11 +1832,12 @@ class AdapterTest(unittest.TestCase):
         tools = self.director / "tools"
         tool = f'"{(tools / "have_it.py").as_posix()}"'
         told, find = f"python {tool} told", f"python {tool} find release"
+        keep = f'python "{(tools / "rule_hints.py").as_posix()}" approve --action "npm publish" --message user-message-0'  # base 6.1.0 tells these two to run: a record in DIRECTOR, no more
         (self.repo / "src").mkdir(exist_ok=True)
         (self.repo / "src" / "have_it.py").write_text("print(1)\n", encoding="utf-8")
         decide = lambda command: cdx_checks.check_command(command, self.event("Bash", {"command": command}), self.director, self.repo)  # noqa: E731
         with patch.object(cdx_checks, "TOOLS", tools):
-            for command in (told, f"python -B -I -X utf8 {tool} told", f"{told} --director DIRECTOR", find, f'python {tool} find "a (b) c"', f'python {tool} lessons --about "顏色（藍）"'):
+            for command in (told, f"python -B -I -X utf8 {tool} told", f"{told} --director DIRECTOR", find, f"python {tool} again DD-1", keep, f'python {tool} find "a (b) c"', f'python {tool} lessons --about "顏色（藍）"'):
                 with self.subTest(runs=command):
                     self.assertEqual(decide(command), {})
             for command in (f"{told} > product.txt", f"{told} >> product.txt", f"{told} 2>&1", f"{told} | tee product.txt", f"{told} | head -5", f"{told}; git status", f"{told} && git status", f"{told} || git status",
@@ -1844,6 +1845,7 @@ class AdapterTest(unittest.TestCase):
                             f"export PYTHONPATH=src; {told}", f"cd src; {told}", f"{told} (Remove-Item README.md)", f"{find} (Remove-Item README.md)", f"{find} @(Remove-Item README.md)", f"{find} {{Remove-Item README.md}}",
                             f"{told} $(rm README.md)", f'{told} "$(rm README.md)"', f"{told} `rm README.md`", f'{told} "a\\" (Remove-Item README.md) "b"', f"bash -c '{told}'", f"for i in 1 2; do {told}; done",
                             "python src/have_it.py told", "python have_it.py told", f'python "{(self.director / "have_it.py").as_posix()}" told', f"python -i {tool} told", f"python -Wignore::x.Y {tool} told",
+                            f'python "{(tools / "dw.py").as_posix()}" pretest', f'python "{(tools / "dw.py").as_posix()}" done a.md b.md', f"{keep} --words yes --scope all --source chat", f"{keep} --state-dir src",
                             f"{told} --director src", f"{told} --repo src", f"python {tool} order DIRECTOR/orders/WO-1.md", f"python {tool} forget"):
                 with self.subTest(waits=command):
                     self.assertNotEqual(decide(command), {})
@@ -2605,13 +2607,39 @@ class AdapterTest(unittest.TestCase):
         after.write_text(kept, encoding="utf-8")
         with life.open("a", encoding="utf-8") as more:
             more.write("\n\ndef pre_tool(*_):\n    __import__('time').sleep(60)\n")
-        self.assertIn("電腦忙，再跑一次", self.reason(self.call_hook(dict(call, session_id="busy-1"))))
+        waits = self.reason(self.call_hook(dict(call, session_id="busy-1")))
+        self.assertIn("[HOOK_BUSY]", waits)
+        self.assertIn("電腦忙，再跑一次", waits)
+        self.assertNotIn("deny", json.dumps(self.call_hook(dict(self.event("Bash", {"command": "git status"}), session_id="busy-1"))))  # reading goes on
+        # counted where the base counts them, under the same name
+        rows = [row for row in self.logged("busy-1") if row.get("rule") == "HOOK_BUSY"]
+        self.assertEqual(len(rows), 1, rows)
         # Python that comes late: 6 s are over when the launcher begins, and it still answers when 9 are over, not 15
         slow = "import runpy, sys, time; time.sleep(6); sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
         began = time.monotonic()
         p = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-c", slow, str(launcher), "--director", str(self.director)], input=json.dumps(call), capture_output=True, encoding="utf-8")
         self.assertIn("電腦忙，再跑一次", self.reason(json.loads(p.stdout)))
         self.assertLess(time.monotonic() - began, 14)
+
+    def logged(self, session):
+        """The rows of the action log of this conversation."""
+        rows = [json.loads(line) for line in cdx_checks.audit_path(str(self.repo), self.director).read_text(encoding="utf-8").splitlines()]
+        return [row for row in rows if row.get("session_id") == session and row.get("kind") == "decision"]
+
+    def test_ki_556_one_check_without_an_answer_stops_no_read(self):
+        # a step of the checks that runs out of its own time: 6.0.1 stopped `git status` for it too, under the name of a call that cannot be read
+        self.install()
+        self.approve()
+        for error in (subprocess.TimeoutExpired("usage_line", 5), type("GitSilent", (Exception,), {})("git")):
+            with patch.object(cdx_checks, "pre_tool", side_effect=error):
+                read = self.main_hook(self.event("Bash", {"command": "git status"}))
+                self.assertNotIn("deny", json.dumps(read))
+                self.assertIn("沒回應", self.context(read))
+                self.assertNotIn("deny", json.dumps(self.main_hook(self.event("Write", {"file_path": str(self.director / "RESUME_STATE.md"), "content": "x"}))))
+                for command in ("git push origin topic", "pytest -q", "rm product.md"):
+                    self.assertIn("[HOOK_BUSY]", self.reason(self.main_hook(self.event("Bash", {"command": command}))))
+        with patch.object(cdx_checks, "pre_tool", side_effect=Refused("x")):  # not a matter of time
+            self.assertIn("[CDX_CANNOT_CHECK]", self.reason(self.main_hook(self.event("Bash", {"command": "git status"}))))
 
     def with_judged(self, result, call):
         with patch.dict(sys.modules, {"cdx_checks": cdx_checks}), patch.dict(cdx_checks.JUDGED, {} if result is None else {"result": result}, clear=True):
@@ -2652,6 +2680,12 @@ class AdapterTest(unittest.TestCase):
         held = [self.reason(answer) for answer in answers if "deny" in json.dumps(answer)]
         self.assertEqual([len(held), "deny" in json.dumps(answers[-1])], [1, False], answers)
         self.assertTrue(held[0].startswith("HINT H-"), held)
+        book, other = self.director / ".dw_state" / "dw_told_once.json", {"elsewhere/": {"rule:G10": 1}}  # KI-517: what was said once is said again after a compaction
+        for event in ({"hook_event_name": "PostCompact", "trigger": "auto"}, {"hook_event_name": "SessionStart", "source": "compact"}):
+            with self.subTest(event=event):
+                book.write_text(json.dumps({"twice/": {"rule:G10": 1}, "twice/agent-1": {"rule:G10": 1}, **other}), encoding="utf-8")
+                self.call_hook({"cwd": str(self.repo), "session_id": "twice", "transcript_path": str(path), **event})
+                self.assertEqual(json.loads(book.read_text(encoding="utf-8")), other)
 
     def test_a_patch_that_deletes_is_judged_as_a_delete(self):
         # 6.0.1 stopped `rm notes.txt` and let the same delete through when it came as a patch
@@ -2678,7 +2712,7 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("deny", json.dumps(self.act(*patched("*** Delete File: notes.txt"), said)))
         self.assertDenied(self.act(*patched("*** Delete File: with space.txt"), said))
 
-    def test_codex_tidies_its_own_memory_and_the_project_stays_guarded(self):
+    def test_ki_568_codex_tidies_its_own_memory_and_the_project_stays_guarded(self):
         # Codex starts a conversation of its own in <Codex home>/memories with the hooks of the project (seen in a real run). All of it was stopped as
         # "a hook of another project", and the project was told of a check that did not end
         self.install()  # the brief is not approved: that is about the project, not about this
@@ -2966,7 +3000,7 @@ class AdapterTest(unittest.TestCase):
     def test_ki_405_the_stops_that_became_reminders_reach_the_model(self):
         # 5.1.0 blocked these stops. An early 6.0.0 base only reminded; the final one stops again where it can point at what is
         # missing (stops=True: the model reads the reason at once) and reminds in the rest: there, and after the one stop, the
-        # next step of the same thread has to carry it in additionalContext.
+        # next step of the same thread has to carry it in additionalContext. 6.1.0 (KI-515): relayed words are looked at only with po_source_strict.
         self.install()
         (self.director / "RESUME_STATE.md").write_text("## TODO\n- [x] 完成\n", encoding="utf-8")
         old = self.repo / "README.md"
@@ -2977,15 +3011,15 @@ class AdapterTest(unittest.TestCase):
         relayed = "轉述使用者的指示，沒有寫出處"
         for n, (row, gate, text, wanted, kind, stops) in enumerate((
                 ("b8c po_source_strict", {"done_needs_output": False, "po_source_strict": True}, "PO 說今天先停。", relayed, "PreToolUse", True),
-                ("b8c closing check", {"done_needs_output": False}, "PO 說今天先停。", relayed, "PreToolUse", False),
+                ("a table of the plan", {"done_needs_output": False, "plan": True}, "今天先停。", "PLAN (KI-152", "PreToolUse", False),
                 ("b9a P2-4 old file", {}, "全部完成，見 README.md。", "N13", "PreToolUse", True),
                 ("ki 289 no output", {}, "全部完成了。", "N13", "PreToolUse", True),
-                ("ki 293 new instruction", {"done_needs_output": False}, "依 PO 指示暫停；PO 說改做 B。", relayed, "PreToolUse", False),
                 ("n13 no output", {}, "all done", "N13", "PreToolUse", True),
                 ("n13 again", {"again": True}, "all done", "N13", "SessionStart", True))):
             with self.subTest(row=row):
-                again, session = gate.pop("again", False), f"sess-kept-{n}"
+                again, plan, session = gate.pop("again", False), gate.pop("plan", False), f"sess-kept-{n}"
                 data = json.loads(json.dumps(plain))
+                data.update({"plan_table": "NO_PLAN.md"} if plan else {})
                 data.setdefault("runtime", {}).setdefault("stop_gate", {}).update(gate)
                 path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
                 stop = {"hook_event_name": "Stop", "cwd": str(self.repo), "session_id": session, "last_assistant_message": text}
@@ -4219,12 +4253,13 @@ def main(registered=(
         "test_ki_506_cdx_shown_files_are_not_shown_again",
         "test_ki_556_the_time_counts_from_the_start_and_a_judged_call_goes_on",
         "test_ki_556_only_a_part_was_looked_at_is_said_once",
+        "test_ki_556_one_check_without_an_answer_stops_no_read",
         "test_ki_540_a_patch_brings_its_words_and_a_second_look_keeps_its_own",
         "test_ki_535_one_yes_for_a_repository_counts_and_needs_its_check",
         "test_ki_565_a_yes_for_a_second_repository_is_found",
         "test_ki_538_a_picture_and_the_start_of_a_run_are_read",
         "test_a_patch_that_deletes_is_judged_as_a_delete",
-        "test_codex_tidies_its_own_memory_and_the_project_stays_guarded",
+        "test_ki_568_codex_tidies_its_own_memory_and_the_project_stays_guarded",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

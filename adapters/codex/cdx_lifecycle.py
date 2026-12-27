@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import tempfile
 from time import localtime, monotonic, strftime
 
@@ -172,7 +173,7 @@ def pre_tool(call, director, usage=True):
     for each in (part for view in views for part in guard_calls(view, director)):
         left = deadline - monotonic()
         if left <= 0:
-            raise Refused("呼叫前檢查逾時，先停下這個動作")
+            raise subprocess.TimeoutExpired(guard, GUARD_BUDGET)
         blocked, note = common_check(guard, ("--hook", "pre-tool", *options), each, director,
                                      timeout=min(GUARD_STEP, left))
         if blocked:

@@ -523,7 +523,7 @@
       "added": "6.1.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "have_it.py told runs before the brief alone on its line and from DW's folder; a pipe, a redirect, another command, a variable, a bracket or a file of that name elsewhere waits; the actions let through write nothing"
+      "expect": "have_it.py told runs before the brief alone on its line and from DW's folder; a pipe, a redirect, another command, a variable, a bracket or a file of that name elsewhere waits; the actions let through write nothing in the project; have_it.py again and rule_hints.py approve with action and message only note it; dw.py pretest and done, which run the project's own checks, wait"
     },
     {
       "name": "test_ki_523_a_line_that_only_reads_runs_whole",
@@ -571,7 +571,7 @@
       "added": "6.1.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
-      "expect": "the base guard gets what a patch puts into each file; its look before the first try is handed on word for word, once for the same work"
+      "expect": "the base guard gets what a patch puts into each file; its look before the first try is handed on word for word, once for the same work; what was said once is said again after the conversation was compacted"
     },
     {
       "name": "test_ki_535_one_yes_for_a_repository_counts_and_needs_its_check",
@@ -606,12 +606,20 @@
       "expect": "*** Delete File in a patch, plain or in the JavaScript of exec, is judged as rm: a file git does not have goes to the trash or waits for a yes; a file git has, a rewrite and a move go on"
     },
     {
-      "name": "test_codex_tidies_its_own_memory_and_the_project_stays_guarded",
-      "ki": "KI-556",
+      "name": "test_ki_568_codex_tidies_its_own_memory_and_the_project_stays_guarded",
+      "ki": "KI-568",
       "added": "6.1.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "the conversation in which Codex tidies its own memory (cwd <Codex home>/memories, hooks of the project loaded) reads and writes there before the brief too, writes nothing into the project's records and its words are not the user's; a push, a delete git cannot bring back, reset --hard, .env and anything in another folder still stop, and a hook in a really different project still says so"
+    },
+    {
+      "name": "test_ki_556_one_check_without_an_answer_stops_no_read",
+      "ki": "KI-556",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a check that runs out of its time is HOOK_BUSY: reading and saving progress go on, a push, a delete and other work are run again; an error that is no matter of time stays CDX_CANNOT_CHECK"
     }
   ]
 }

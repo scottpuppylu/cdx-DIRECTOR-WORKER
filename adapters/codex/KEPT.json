@@ -50,6 +50,12 @@
    "name": "VARIANT_SYNC.md#從別的變體借的做法",
    "now": "VARIANT_SYNC.md#跨變體借用",
    "because": "KI-527：〈跨變體借用〉改寫在 VARIANT_SYNC.md 自己，不再指到 README"
+  },
+  {
+   "kind": "report",
+   "name": "adapters/codex/cdx_hook.py CDX_CANNOT_CHECK",
+   "now": "adapters/codex/cdx_hook.py HOOK_BUSY",
+   "because": "KI-556：到時間還沒查完改叫 HOOK_BUSY（和基板同名，才算得出次數）；不是時間問題的錯誤仍是 cdx_checks.py 的 CDX_CANNOT_CHECK"
   }
  ]
 }

@@ -152,7 +152,7 @@ def test_610_560_every_moment_is_named(tmp):
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     hook = lambda name: [{"matcher": "*", "hooks": [{"type": "command", "command": f'python -I "/x/tools/{name}.py" hook'}]}]
     settings = f502_write(repo, {".claude/settings.json": json.dumps({"hooks": {"PreToolUse": hook("msg_gate"), "PostToolUse": hook("inject_scan"), "Stop": hook("stop_gate")}})}) / ".claude/settings.json"
-    out = run("doctor.py", "--repo", repo, "--director", repo / "DIRECTOR")[1].splitlines()
+    out = run("doctor.py", "--repo", repo, "--director", repo / "DIRECTOR", *AS_CLAUDE_CODE)[1].splitlines()  # the settings below are Claude Code's
     first = next((n for n, line in enumerate(out) if line.startswith("NOTE") and " hooks: " in line), len(out))
     got = out[first:first + 7]
     check("560: how many of the moments are connected", bool(got) and "6 個時機接了 2 個" in got[0], got)

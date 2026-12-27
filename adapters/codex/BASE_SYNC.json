@@ -14,6 +14,18 @@
     "VERSION": {
       "why": "Codex variant version 6.1.0+cdx.21; the serial continues from 4.0.0+cdx.15 and never resets",
       "base_sha256": "0fd114b03452dc32b26bcb9f1094cb19bf4e3a477cd04cfe91f4a87e19fac5c1"
+    },
+    "tools/selftests/test_b20_consent.py": {
+      "why": "6.1.0: the test of KI-538 takes out what the base file reads itself; with a consent_reader of the platform that part is gone round, so the reader is taken out too. Offered to the base",
+      "base_sha256": "481e7d33212f189fbbe84d62a9b9bc64a93f151c27182e3a7b67a9be18364dc4"
+    },
+    "tools/selftests/test_b20_doctor.py": {
+      "why": "6.1.0: the test of KI-560 writes Claude Code settings, so doctor.py is asked as Claude Code. Offered to the base",
+      "base_sha256": "e0599fe5b4766c80199984e0c08b216a9b28aca9ed29328d2e5ccf2cacc3911c"
+    },
+    "tools/selftests/test_b20_suggested.py": {
+      "why": "6.1.0: dw.py done and dw.py pretest run the project's own checks, so on Codex they wait for the approved brief like any other work; the list of what may wait says so. Offered to the base",
+      "base_sha256": "ddbee536b4f4c7503a767b5fb620a51549626faf9cb64779d91a32d57b065499"
     }
   },
   "not_ported": {},

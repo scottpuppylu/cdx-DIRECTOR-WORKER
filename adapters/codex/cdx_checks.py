@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cdx_after
 import cdx_approval
 import cdx_consent
+import cdx_hook
 from cdx_setup import director_config, doctor_command, hooks_enabled
 from cdx_lifecycle import (UNSENT, Delivery, hear, keep, resume_failure, resume_told, tell, waiting_notices,
                            CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
@@ -74,11 +75,12 @@ MCP_CONSENT = {"send": "send", "post": "send", "share": "send", "forward": "send
 # They read, or keep a record in DIRECTOR; `pause_ctl.py stop` ends only processes of this project. An option not named here, or a
 # short form of one, waits for the brief as before. `name=` takes a value, `name+` the words after it. test_b20_suggested.py asks for each.
 # The one list of them: a new reading action (KI-536: `have_it.py told`; one of dw.py too) gets its word here and nowhere else, after somebody
-# read in its code that it writes nothing. A line of this table runs only alone: told_to_run and command_words see to that.
+# read in its code that it writes nothing, or only a record in DIRECTOR (6.1.0: `have_it.py again` counts what he had to say twice; `rule_hints.py approve`
+# keeps an approval only with --message, which it looks up in the conversation). A line of this table runs only alone: told_to_run and command_words see to that.
 TOLD_TO_RUN = {
     "stop_gate.py": ("check wake leftovers timers timer-add timer-done", "config= window= reset= from-usage write no-os-wake margin= id= at= what= by= message= strict"),
     "wake_os.py": ("wakes list", "config="), "pause_ctl.py": ("procs stop", "director= root= pause settle="), "_runtime.py": ("", "config= check"),
-    "dw.py": ("have list", "repo="), "have_it.py": ("find stopped siblings lessons decisions told", "director= max= files+ about= foundation"), "notices.py": ("report answer", "text="),
+    "dw.py": ("have list", "repo="), "have_it.py": ("find stopped siblings lessons decisions told again", "director= max= files+ about= foundation"), "notices.py": ("report answer", "text="), "rule_hints.py": ("approve", "action= message="),
     "loop_guard.py": ("scan", "audit= transcript= no-subagents session= json out="), "poll_hint.py": ("report", "log= since= days= window= times= json"),
     "worktree.py": ("status cwd same merged", ""), "audit_log.py": ("verify head cite", "log="), "handoff.py": ("export verify", "director="),
     "request_ledger.py": ("later waits mentions handover", "director= on= key= answer="), "spec_gate.py": ("check", "brief="),
@@ -149,7 +151,7 @@ BLOCK_RULES = [
                {"tool_name": "Bash", "tool_input": {"command": "Get-Content (Get-ChildItem docs)"}},
                {"tool_name": "Bash", "tool_input": {"command": "git log --oneline -3"}}]},
     {"id": "CDX_CANNOT_CHECK",
-     "purpose": "Hook 讀不出這個呼叫（內容讀不到、看不出命令或檔案）或檢查本身出錯、逾時時，先停下這一步",
+     "purpose": "Hook 讀不出這個呼叫（內容讀不到、看不出命令或檔案）或檢查本身出錯時，先停下這一步（逾時記成基板的 HOOK_BUSY）",
      "why_not_remind": "讀不出來就等於沒檢查，push 或刪除可能夾在裡面溜過去；提醒時動作已經跑完",
      "way_out": "改用一般寫法重送：一次一個命令、寫明檔名；檢查出錯就照訊息修好或跑 cdxdw doctor，不必關 Hook",
      "negatives": [{"tool_name": "Bash", "tool_input": {"command": "git diff --stat"}},
@@ -787,6 +789,18 @@ def base_guard():
         return None
 
 
+def say_again(call):
+    """6.1.0 (KI-517): what the base guard says once in a conversation is said again after a compaction. It finds one by a mark Codex does not write into
+    its rollout, so the note of what was said is taken away here, for this conversation and its agents."""
+    try:
+        guard = base_guard()
+        book, key, _ = guard.talk_of(dict(call, transcript_path=cdx_consent.transcript(call)))
+        data = json.loads(book.read_text(encoding="utf-8"))
+        guard.load_common().write_json_atomic(book, {k: v for k, v in data.items() if k.partition("/")[0] != key.partition("/")[0]})
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass  # nothing was said yet, or it cannot be kept: said less often than it could be, nothing is let through by it
+
+
 def git_reads(words):
     """True when the base hook_guard reads git WORDS as not changing the repository (B9a git_change)."""
     guard = base_guard()
@@ -1266,6 +1280,8 @@ def answer(call, director):
             record_rules(director, call["session_id"], call.get("agent_id"))
     again = "" if call.get("source") == "startup" else f"{director.parent / 'AGENTS.md'} 和 "  # Codex has loaded it by then; ten of ten runs read it twice
     message = f"{language_line(director)}\n讀 {again}{director / 'INDEX.md'}。照專案語言續接。不要重問已確認的需求。"
+    if event == "PostCompact" or call.get("source") == "compact":
+        say_again(call)
     if event == "PostCompact":  # KI-405: SessionStart (source compact) gives the model this text; here only the UI showed it
         return {}
     if event == "SessionStart":  # KI-359: a new conversation gets the reminders that wait for it (main() marks them given)
@@ -1356,9 +1372,11 @@ def main(answer=show):
         JUDGED["result"] = result
     except Exception as error:  # noqa: BLE001 - a hook that dies lets the call through (Codex fails open)
         # 6.0.0: a busy PC is no verdict on the call. GitSilent: the base's own `git gave no answer`
-        if isinstance(error, subprocess.TimeoutExpired) or type(error).__name__ == "GitSilent":
+        busy = isinstance(error, subprocess.TimeoutExpired) or type(error).__name__ == "GitSilent"
+        if busy:
             error = "檢查沒回應（電腦太忙），還不知道能不能做，不是不准：請再跑一次同一個動作"
-        result = denial(str(error)) if event == "PreToolUse" else {"systemMessage": f"cdxdw: {error}"}
+        # 6.1.0 (KI-556): under the name the base counts them, and what only reads or saves goes on, as when the guard or the launcher runs out of time
+        result = cdx_hook.unchecked(data, "HOOK_BUSY", str(error), "照原樣再跑一次") if event == "PreToolUse" and busy else denial(str(error)) if event == "PreToolUse" else {"systemMessage": f"cdxdw: {error}"}
         if event != "PreToolUse":  # KI-405: the user sees that; the model hears it at its next step
             tell(data, args.director, "error", f"{event} 的檢查沒有做完：{error}")
     if event == "PreToolUse":

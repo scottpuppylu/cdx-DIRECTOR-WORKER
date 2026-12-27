@@ -89,8 +89,19 @@ def late(call):
             return judged
         text = "\n".join(filter(None, (given.get("additionalContext"), "cdxdw：電腦忙，這個動作檢查過了、可以做；上一步之後的提醒沒來得及看")))
         return dict(judged, hookSpecificOutput={"hookEventName": "PreToolUse", **given, "additionalContext": text})
-    return unchecked(call, "CDX_CANNOT_CHECK", f"cdxdw 的檢查 {LIMIT} 秒沒有做完：電腦忙，再跑一次。這不是不准",
+    return unchecked(call, "HOOK_BUSY", f"cdxdw 的檢查 {LIMIT} 秒沒有做完：電腦忙，再跑一次。這不是不准",
                      "照原樣再跑一次；一直這樣就請總監跑 cdxdw.py doctor")
+
+
+def record(call, result):
+    """The stop goes into the action log as HOOK_BUSY, the name the base counts them under (doctor.py --block-overrides: more than one call in a thousand
+    is a thing to look into, not the PC being busy). After the answer, and for 5 seconds at most: Codex waits for the process to end."""
+    checks = sys.modules.get("cdx_checks")
+    where = sys.argv[sys.argv.index("--director") + 1] if "--director" in sys.argv[:-1] else None
+    if where and hasattr(checks, "audit_denial"):
+        writer = threading.Thread(target=checks.audit_denial, args=(call, result, Path(where)), daemon=True)
+        writer.start()
+        writer.join(5)
 
 
 def main(spent=0):
@@ -105,7 +116,10 @@ def main(spent=0):
                 said.append(result)
 
     def give_up():
-        answer(late(call))
+        result = late(call)
+        answer(result)
+        if said[0] is result:
+            record(call, result)
         os._exit(0)  # the checks do not end by themselves
 
     timer = threading.Timer(max(1, LIMIT - spent), give_up)
