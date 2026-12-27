@@ -187,7 +187,7 @@ class AdapterTest(unittest.TestCase):
         language gets H-182 from the base hook_guard, C4S KI-260). A reminder never changes whether the call runs."""
         output = reply.get("hookSpecificOutput", {})
         lines = str(output.get("additionalContext", "")).splitlines()
-        if lines and "permissionDecision" not in output and all(line.startswith("HINT ") for line in lines):
+        if lines and "permissionDecision" not in output and all(line.startswith(("HINT ", "OTHER_YES ", "  G-", "（另外 ", "收回：python ", "他這句如果是要收回")) for line in lines):  # OTHER_YES: a fixture's file is not named by its id
             return {key: value for key, value in reply.items() if key != "hookSpecificOutput"}
         return reply
 
@@ -370,7 +370,7 @@ class AdapterTest(unittest.TestCase):
         change = {"command": "*** Begin Patch\n*** Add File: DIRECTOR/research.md\n+notes\n*** End Patch"}
         call = dict(self.event("apply_patch", change), session_id="director-test")
         self.assertIn("DIRECTOR_WRITE_BLOCKED", json.dumps(cdx_checks.respond(call, self.director)))
-        self.assertIn("DANGER_BLOCKED", json.dumps(self.hook("Bash", {"command": "git reset --hard"})))
+        self.assertIn("DANGER_BLOCKED", json.dumps(self.hook("Bash", {"command": "git reset --hard HEAD~1"})))
         write = ("Set-Content -Path ~/.codex/config.toml -Value fixture" if sys.platform == "win32"
                  else "touch ~/.codex/config.toml")
         self.assertIn("CDX_USER_SETTINGS", json.dumps(self.hook("Bash", {"command": write})))
@@ -855,8 +855,8 @@ class AdapterTest(unittest.TestCase):
         return path
 
     @staticmethod
-    def said_row(text):
-        return "event_msg", {"type": "item_completed", "item": {"type": "UserMessage", "id": "u", "client_id": "c", "content": [{"type": "text", "text": text}]}}
+    def said_row(text, ident="u"):
+        return "event_msg", {"type": "item_completed", "item": {"type": "UserMessage", "id": ident, "client_id": "c", "content": [{"type": "text", "text": text}]}}
 
     @staticmethod
     def call_rows(name, given, output, key, custom=False):
@@ -1223,7 +1223,8 @@ class AdapterTest(unittest.TestCase):
                                      "item": {"type": "AgentMessage", "phase": "final_answer",
                                               "content": [{"type": "Text", "text": agent}]}}})
         path = self.root / name
-        path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        ran = [line for line in path.read_text(encoding="utf-8").splitlines(True) if '"call_id": "ran-' in line] if path.is_file() else []  # the same conversation, written again
+        path.write_text("".join([*(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), *ran]), encoding="utf-8")
         return path
 
     def act(self, name, arg, rollout=None, session="sess-fixture"):
@@ -1243,11 +1244,21 @@ class AdapterTest(unittest.TestCase):
             return self.reason(self.main_hook(dict(self.event(name, arg), session_id="sess-fixture")))
 
     def consent(self, action, rollout, *options, words=(), expected=0):
-        """The command the agent runs (cdx_consent.py of the installed copy)."""
-        p = run(sys.executable, "-I", "-B", "-X", "utf8", self.director / "adapters" / "codex" / "cdx_consent.py", action,
-                "--transcript", rollout, "--cwd", self.repo, *options, *(["--", *words] if words else []))
+        """The command the agent runs (cdx_consent.py of the installed copy); a run that records something stands in the conversation then (KI-586)."""
+        line = [sys.executable, "-I", "-B", "-X", "utf8", self.director / "adapters" / "codex" / "cdx_consent.py", action,
+                "--transcript", rollout, "--cwd", self.repo, *options, *(["--", *words] if words else [])]
+        p = run(*line)
         self.assertEqual(p.returncode, expected, p.stdout + p.stderr)
+        self.leave_run(rollout, line, p.stdout)
         return p.stdout
+
+    def leave_run(self, rollout, line, said):
+        """A run of the consent program stands in the conversation it was run in, as Codex writes it; a yes without it counts nowhere (KI-586)."""
+        if "紀錄印" in said:
+            now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            rows = self.call_rows("exec_command", {"cmd": shlex.join(str(part).replace("\\", "/") for part in line), "workdir": str(self.repo)}, f"Process exited with code 0\nOutput:\n{said}", f"ran-{time.monotonic_ns()}")
+            with open(rollout, "a", encoding="utf-8") as handle:
+                handle.write("".join(json.dumps({"timestamp": now, "type": kind, "payload": payload}, ensure_ascii=False) + "\n" for kind, payload in rows))
 
     def say(self, text, rollout=None, session="sess-fixture"):
         call = {"hook_event_name": "UserPromptSubmit", "cwd": str(self.repo), "session_id": session,
@@ -1771,20 +1782,17 @@ class AdapterTest(unittest.TestCase):
         self.assertIn("第二件", self.context(start))
         self.assertIn("sess-new", notices.read_box(state)["fixture"]["given"])
         # the box is held by another program for a moment, when it is written or when it is read: tried once more, so it is not said again
-        box_module = cdx_lifecycle.Delivery(call, self.director).box[0]
-        for name, first in (("write_box", PermissionError(13, "held")), ("read_box", {})):
+        for name, owner in (("replace", os), ("read_text", Path)):  # by the base since 9b09c29 (KI-572): _common.py and notices.py try again
             for tries, marked in ((1, True), (9, False)):
                 notices.post(state, "fixture", f"提醒：{name} {tries}")
-                delivery, real, left = cdx_lifecycle.Delivery(call, self.director), getattr(box_module, name), [first] * tries
+                delivery, real, left = cdx_lifecycle.Delivery(call, self.director), getattr(owner, name), [1] * tries
 
-                def held(*args):
-                    if left:
+                def held(*args, **more):
+                    if left and any("notices.json" in str(arg) for arg in args):
                         left.pop()
-                        if isinstance(first, Exception):
-                            raise first
-                        return first
-                    return real(*args)
-                with patch.object(box_module, name, held):
+                        raise PermissionError(13, "held")
+                    return real(*args, **more)
+                with patch.object(owner, name, held):
                     delivery.sent({"hookSpecificOutput": {"additionalContext": f"提醒：{name} {tries}"}})
                 self.assertEqual(given(), marked, (name, tries))
         # mutation: with the marks of the base steps left in place a lost answer counts as given
@@ -2277,7 +2285,8 @@ class AdapterTest(unittest.TestCase):
         said = block.decode("utf-8")
         script = re.search(r"`python -I -B -X utf8 DIRECTOR/(\S+) dispatch ", said)
         self.assertTrue(script and (cdxdw.HERE.parents[1] / script[1]).is_file(), "no command for dispatch that can be run")
-        self.assertIn("使用者直接下令的事和小修自己做", said)
+        self.assertIn("PO 直接下令的和小修自己做", said)
+        self.assertIn("寫「我當成 X 做，不是的話說一聲」和還差什麼", said)  # KI-557: the sentence of the base, word for word
         self.install()  # the line that says what is there already really runs, before the brief too
         asked = re.search(r"`(python -I -B -X utf8 DIRECTOR/tools/dw\.py have) \"", said)
         self.assertTrue(asked, "no command that says what is there already")
@@ -2303,8 +2312,10 @@ class AdapterTest(unittest.TestCase):
             long = {name: path.stem for name, path in files.items()}
 
             def command(*args, script="adapters/codex/cdx_consent.py", words=()):
-                done = run(sys.executable, "-I", "-B", "-X", "utf8", self.director / script, args[0], "--cwd", self.repo,
-                           *args[1:], *(["--", *words] if words else []))
+                line = [sys.executable, "-I", "-B", "-X", "utf8", self.director / script, args[0], "--cwd", self.repo, *args[1:], *(["--", *words] if words else [])]
+                done = run(*line)
+                if args[0] == "grant":
+                    self.leave_run(next(path for name, path in files.items() if name in args[2]), line, done.stdout)
                 return done.stdout + done.stderr
 
             def push(name):
@@ -2370,8 +2381,13 @@ class AdapterTest(unittest.TestCase):
             self.approve()
             first = self.rollout(a, said("message-a", "可以，把目前的 main 推到 origin"))
             second = self.rollout(b, said("message-b", "剛剛同意的那件事收回"))
-            again = lambda: run(sys.executable, "-I", "-B", "-X", "utf8", self.director / "adapters" / "codex" / "cdx_consent.py", "grant",  # noqa: E731
-                                "--cwd", self.repo, "--session", a, "--message", "message-a", "--", "git", "push", "origin", "main")
+            grants = [sys.executable, "-I", "-B", "-X", "utf8", self.director / "adapters" / "codex" / "cdx_consent.py", "grant",
+                      "--cwd", self.repo, "--session", a, "--message", "message-a", "--", "git", "push", "origin", "main"]
+
+            def again():
+                done = run(*grants)
+                self.leave_run(first, grants, done.stdout)
+                return done
             self.assertIn("GRANTED G-1", again().stdout)
             self.assertNotIn("deny", json.dumps(self.act("Bash", {"command": "git push origin main"}, first, session=a)))  # used
             told = self.say("剛剛同意的那件事收回", second, session=b).get("hookSpecificOutput", {}).get("additionalContext", "")
@@ -2748,6 +2764,22 @@ class AdapterTest(unittest.TestCase):
                 self.call_hook({"cwd": str(self.repo), "session_id": "twice", "transcript_path": str(path), **event})
                 self.assertEqual(json.loads(book.read_text(encoding="utf-8")), other)
 
+    def test_ki_545_a_question_the_guard_asked_for_goes_to_him_at_once(self):
+        self.install()
+        self.approve()
+        stop = lambda words: [("response_item", {"type": "custom_tool_call", "call_id": "p1", "name": "exec", "input": 'await tools.exec_command({cmd:"git push origin main"})'}),  # noqa: E731
+                              ("response_item", {"type": "custom_tool_call_output", "call_id": "p1", "output": [{"type": "input_text", "text": f"Script failed\n{words}"}]})]
+        blocked = "Script error:\nCommand blocked by PreToolUse hook: [G01] ASK_FIRST 推送\n還沒問：先問他，不要換寫法"
+        ask = {"questions": [{"id": "q", "header": "推送", "question": "可以把 main 推上去嗎？", "options": [{"label": "可以", "description": "推"}, {"label": "先不要", "description": "等"}]}]}
+        for name, rows, held in (("sent", [self.said_row("把這版整理好"), *stop(blocked)], False),
+                                 ("own", [self.said_row("把這版整理好")], True),                                           # nobody asked for it: think first, once
+                                 ("other", [self.said_row("把這版整理好"), *stop("exit code 1: 還沒問：先問他")], True),          # a program printed the words
+                                 ("later", [self.said_row("把這版整理好"), *stop(blocked), self.said_row("先做別的", "u2")], True)):  # he spoke since
+            with self.subTest(name=name):
+                path = self.rollout(f"ask-{name}", *rows)
+                got = self.call_hook(dict(self.event("request_user_input", ask), session_id=f"ask-{name}", transcript_path=str(path)))
+                self.assertEqual("deny" in json.dumps(got), held, got)
+
     def test_a_patch_that_deletes_is_judged_as_a_delete(self):
         # 6.0.1 stopped `rm notes.txt` and let the same delete through when it came as a patch
         self.install()
@@ -2799,7 +2831,7 @@ class AdapterTest(unittest.TestCase):
             self.assertNotIn("不相符", box.read_text(encoding="utf-8") if box.is_file() else "")
             self.assertNotIn("Consolidate", "".join(p.read_text(encoding="utf-8", errors="replace") for p in (self.director / ".dw_state").rglob("*") if p.is_file()))
             (memory / "new.md").write_text("only here", encoding="utf-8")
-            for name, arg in (("Bash", {"command": "git push origin main"}), ("Bash", {"command": "rm new.md"}), ("Bash", {"command": "git reset --hard"}), ("Bash", {"command": "cat .env"}),
+            for name, arg in (("Bash", {"command": "git push origin main"}), ("Bash", {"command": "rm new.md"}), ("Bash", {"command": "git reset --hard HEAD~1"}), ("Bash", {"command": "cat .env"}),
                               ("Bash", {"command": "ls", "workdir": str(self.repo)}), ("apply_patch", {"command": self.patch_text((self.repo / "product.md").as_posix())}),
                               ("exec", {"code": f'await tools.apply_patch({json.dumps(self.patch_text((self.repo / "product.md").as_posix()))})'})):
                 with self.subTest(stops=arg):
@@ -3042,6 +3074,53 @@ for line in sys.stdin:
         for path, text in (back or {}).items():
             path.write_text(text, encoding="utf-8")
         return {path: path.read_text(encoding="utf-8") for path in (self.repo / ".git" / "dw-consents").glob("*.json")}
+
+    def test_ki_586_a_record_somebody_changed_counts_nowhere(self):
+        """The record of a yes lies in .git, where every command can write. It counts as the run that made it wrote it: that run stands in the conversation, packed or not."""
+        self.install()
+        self.approve()
+        git(self.repo, "remote", "add", "origin", "https://example.invalid/a.git")
+        room = self.codex_room(self.said("user-message-1", "以後 topic 都直接推，不用再問我"))
+        base, push, main = cdx_consent.book(), "git push origin topic", "git push origin main"
+        self.assertIn("GRANTED", room.records("grant", "--always", "--message", "user-message-1", "--", *push.split()))
+        plain, made = room.path.read_bytes(), self.books()
+
+        def change(**more):
+            books = {path: json.loads(text) for path, text in made.items()}
+            for book in books.values():
+                for grant in book["grants"]:
+                    grant.update(more)
+            self.books({path: json.dumps(book, ensure_ascii=False) for path, book in books.items()})
+        later = self.later(room)
+        self.assertTrue(later.go(push))  # shown first what he said here
+        self.assertNotIn("REFUSED", later.records("read", "--session", room.thread, "--upto", "user-message-9", "--verdict", "沒收回"))
+        made = self.books()
+        changed = [("action", {"action": base.resolve(main.split(), str(self.repo))}, main), ("until", {"always": None, "times": 50}, push)]
+        with patch.dict(os.environ, {"PATH": str(self.stand_in()) + os.pathsep + os.environ["PATH"]}):
+            for packed in (False, True):
+                if packed:
+                    self.pack(room.path)
+                for name, go in (("here", room.go), ("later", later.go)):
+                    if packed and name == "here":
+                        continue  # nobody talks in a conversation that is packed
+                    self.assertEqual(go(push), "", (name, packed))
+                    for what, more, command in changed:
+                        with self.subTest(what=what, where=name, packed=packed):
+                            change(**more)
+                            said = go(command)
+                            self.assertTrue(said)
+                            self.assertTrue(what != "action" or "對不上" in said, said)
+                            self.books(made)
+                    self.assertEqual(go(push), "", (name, packed))
+            # the run is not in the conversation, or its output is without the mark and the line GRANTED: refused, and it is the Director who records it again
+            packed = room.path.with_name(room.path.name + ".zst")
+            for what, text in (("no run", b"".join(line for line in plain.splitlines(True) if b'"r0"' not in line)), ("cut", plain.replace("紀錄印".encode(), "略".encode()).replace(b"GRANTED", b"..."))):
+                with self.subTest(what=what):
+                    self.assertNotEqual(text, plain)
+                    room.path.write_bytes(text)
+                    self.pack(room.path)
+                    self.assertIn("不用再問使用者", later.go(push))
+            self.assertTrue(packed.is_file())
 
     def test_ki_584_only_words_with_a_record_count_and_no_program_of_the_project_runs(self):
         self.install()
@@ -3775,7 +3854,7 @@ for line in sys.stdin:
         self.assertNotEqual(reply.get("hookSpecificOutput", {}).get("permissionDecision"), "deny", reply)
         self.assertFalse(logs.exists(), "an allowed call wrote to the action log")
         own = self.reason(ask("Bash", {"command": "git status ; npm install"})[0])
-        base = self.reason(ask("Bash", {"command": "git reset --hard"})[0])
+        base = self.reason(ask("Bash", {"command": "git reset --hard HEAD~1"})[0])
         rule = base.split("DANGER_BLOCKED [", 1)[1].split("]", 1)[0]
         self.assertTrue(base.startswith(f"[{rule}] "), base)
         self.assertNotIn("CDX_CANNOT_CHECK", base)
@@ -4508,7 +4587,9 @@ def main(registered=(
         "test_ki_565_a_yes_for_a_second_repository_is_found",
         "test_ki_584_a_lasting_yes_in_a_packed_conversation_counts",
         "test_ki_584_only_words_with_a_record_count_and_no_program_of_the_project_runs",
+        "test_ki_586_a_record_somebody_changed_counts_nowhere",
         "test_ki_538_a_picture_and_the_start_of_a_run_are_read",
+        "test_ki_545_a_question_the_guard_asked_for_goes_to_him_at_once",
         "test_a_patch_that_deletes_is_judged_as_a_delete",
         "test_ki_568_codex_tidies_its_own_memory_and_the_project_stays_guarded",
         )):

@@ -326,6 +326,18 @@ def rows(path, least=LEAST, most=MOST):
     return [{"type": "system", "subtype": "compact_boundary"}] * cut + talk_of(lines, meta).rows
 
 
+def sent_to_him(path, words):
+    """KI-545: did a guard stop something since the user last spoke, and say WORDS, that he is to be asked? The base looks for this in Claude Code's form."""
+    for row in reversed(rows(path, 1 << 18, 1 << 20) or []):
+        if row.get("said") and not row.get("isMeta"):
+            return False
+        parts = row["message"]["content"] if row["type"] == "user" and isinstance(row["message"]["content"], list) else []
+        for text in [row.get("output") or "", *(text_of(part.get("content")) for part in parts if part.get("type") == "tool_result")]:
+            if "Command blocked by PreToolUse hook" in text and words in text:
+                return True
+    return False
+
+
 def children(path, meta, since, most=8):
     """The rollouts of the subagents this conversation started, changed after SINCE (a time), newest first."""
     thread, top = meta.get("id"), next((p for p in Path(path).resolve().parents if p.name in ("sessions", "archived_sessions")), None)

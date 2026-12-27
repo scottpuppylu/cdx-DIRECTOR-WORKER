@@ -7,7 +7,7 @@ import re
 import shlex
 import subprocess
 import tempfile
-from time import localtime, monotonic, sleep, strftime
+from time import localtime, monotonic, strftime
 
 import cdx_talk
 from cdx_setup import director_config, language_settings
@@ -165,6 +165,8 @@ def pre_tool(call, director, usage=True):
     source, notes = cdx_consent.transcript(call), []
     if source:  # Codex may name no rollout, or one that is archived: the base reads the user's words on record there
         call = dict(call, transcript_path=source)
+        if call.get("tool_name") == "request_user_input" and cdx_talk.sent_to_him(source, getattr(base_module("rule_hints"), "ASK_HIM", "\0")):
+            return "", ""  # KI-545: the guard has just sent this question to him; a question runs nothing, and all there is to say about one is `think first`
     guard = "safe_hook_guard" if (TOOLS / "safe_hook_guard.py").is_file() else "hook_guard"  # the tools of 5.1.0 after a rollback
     options = ("--answer-by", str(GUARD_ANSWER_BY)) if guard == "safe_hook_guard" else ()  # hook_guard of 5.1.0 does not know it
     deadline = monotonic() + GUARD_BUDGET
@@ -289,18 +291,11 @@ class Delivery:
             return
         notices, state, session = self.box
         try:
-            for pause in (0, 0.2):  # a file another program holds for a moment (Windows) is tried once more: else the same words come again
-                sleep(pause)
-                rows = notices.read_box(state)
-                done = [source for source, row in rows.items() if session not in (row.get("given") or [])
-                        and row.get("session") in (None, session) and row.get("text") and row["text"] in text]
-                if done:
-                    notices.given(state, session, done)
-                    now = notices.read_box(state)
-                    done = [source for source in done if session not in ((now.get(source) or {}).get("given") or [])]
-                box = state / notices.BOX
-                if not done and (rows or not box.is_file() or box.stat().st_size < 5):  # written, or there was nothing to write
-                    break
+            done = [source for source, row in notices.read_box(state).items()
+                    if session not in (row.get("given") or []) and row.get("session") in (None, session)
+                    and row.get("text") and row["text"] in text]
+            if done:
+                notices.given(state, session, done)
         except Exception as error:  # noqa: BLE001 - the answer is out already; the reminder is not marked, so it comes again
             box_failed("寫不進去", error)
 
