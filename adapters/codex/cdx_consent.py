@@ -528,7 +528,7 @@ def tool_action(name, mark, cwd):
 
 
 def in_project(words, cwd):
-    """An action that no folder is part of (a tool, a file by its whole name): the same one anywhere in this working tree. KI-601: it was the folder the
+    """An action that no folder is part of (a tool, a file by its whole name): the same one anywhere in this working tree. KI-603: it was the folder the
     program itself was started in, so a yes recorded from a subfolder was not found by the hook, which Codex starts in the project folder."""
     top = guard().git_text(str(cwd), "rev-parse", "--show-toplevel") if guard().common_dir(str(cwd)) else None
     return dict(exact(words, top or cwd), folder=str(cwd))

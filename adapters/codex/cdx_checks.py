@@ -1327,7 +1327,7 @@ def false_block_probe(rule_id, negative):
     """5.0.0 KI-251 (C4V CDX1): True when check_tool would still stop the call of one BLOCK_RULES entry (a negative of
     `rule_id` that is stopped is a false block). The call runs in a throwaway project: `locked` stands for an approved
     brief (the spec gate answers as if approved, else as before approval), `said` is a message of the user in a rollout,
-    recorded for this call as the agent does it: cdx_consent.py grant is run, and that run stands in the rollout after the message, as Codex writes it (KI-601:
+    recorded for this call as the agent does it: cdx_consent.py grant is run, and that run stands in the rollout after the message, as Codex writes it (KI-603:
     a record without its run counts nowhere since KI-586). CODEX_HOME is an empty folder, so the host's Codex settings and rollouts are never read.
     Any stop counts (deny or ask), whichever rule gives it. rule_id is not needed to decide: each negative must pass.
     On a PC without git (the rules pack is checked there too) a git command cannot run at all, and the user's words for one

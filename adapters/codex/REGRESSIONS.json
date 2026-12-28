@@ -542,8 +542,8 @@
       "expect": "by doing: the four lines run in PowerShell and in bash and no file of the folder changes"
     },
     {
-      "name": "test_ki_601_a_yes_counts_from_any_folder_of_the_project",
-      "ki": "KI-601",
+      "name": "test_ki_603_a_yes_counts_from_any_folder_of_the_project",
+      "ki": "KI-603",
       "added": "6.1.0",
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",

@@ -4040,8 +4040,8 @@ for line in sys.stdin:
         self.consent("grant", rollout, "--message", "user-message-0", words=("edit", "AGENTS.md"))
         self.assertIn("[CDX_AGENTS_MD]", self.reason(self.act(*edit, rollout, session="director-test")))
 
-    def test_ki_601_a_yes_counts_from_any_folder_of_the_project(self):
-        """KI-601: the yes for a tool or for a rules file was kept under the folder the consent program was started in. Codex starts the hook in the project
+    def test_ki_603_a_yes_counts_from_any_folder_of_the_project(self):
+        """KI-603: the yes for a tool or for a rules file was kept under the folder the consent program was started in. Codex starts the hook in the project
         folder and the agent runs the program where it works, so a yes recorded from a subfolder let nothing through and the user was asked again."""
         self.install()
         self.approve()
@@ -4639,7 +4639,7 @@ def main(registered=(
         "test_ki_536_told_runs_alone",
         "test_ki_599_four_lines_of_a_real_codex_only_read",
         "test_ki_599_the_lines_that_run_change_no_file",
-        "test_ki_601_a_yes_counts_from_any_folder_of_the_project",
+        "test_ki_603_a_yes_counts_from_any_folder_of_the_project",
         "test_ki_523_a_line_that_only_reads_runs_whole",
         "test_ki_523_the_python_lines_that_run_change_no_file",
         "test_ki_523_python_that_reads_a_credential_file_is_stopped",
