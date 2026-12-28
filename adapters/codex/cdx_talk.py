@@ -291,7 +291,8 @@ class Talk:
             failed = end not in (0, None) or bad
             blocks = [{"type": "text", "text": text}] + ([{"type": "image"}] if picture or part["name"] == "Read" and part["input"].get("file_path") and not failed else [])
             if running and part["name"] in ("Bash", "PowerShell"):
-                part["input"]["run_in_background"] = True
+                # end_unknown (KI-638): Codex writes no line when it ends, only when the agent asks: the closing check does not wait for it, it asks to look
+                part["input"].update(run_in_background=True, end_unknown=True)
                 self.held[running] = part["id"]
             self.say(at, "user", [{"type": "tool_result", "tool_use_id": part["id"], "is_error": failed, "content": blocks}])
             self.done.append((part["name"], dict(part["input"]), folder or self.cwd, text, failed, part["id"], at))

@@ -973,6 +973,42 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("N13:", part)
         self.assertIn("NOT_CHECKED", part)
 
+    def test_ki_638_639_the_stop_hook(self):
+        # 6.1.1 through the installed hook. KI-638: Codex writes no line when a program that went on has ended, so work that was only begun to be tested is held as
+        # before; asked and told that it passed, it goes. KI-639: a warning of the project's own check is shown once in a conversation
+        self.install()
+        self.approve()
+        (self.director / "RESUME_STATE.md").write_text("## TODO\n- [x] 完成\n", encoding="utf-8")
+        wrote = self.call_rows("apply_patch", "*** Begin Patch\n*** Add File: fixture_638.py\n+x = 1\n*** End Patch", '{"output":"Success","metadata":{"exit_code":0}}', "p", custom=True)
+        (self.repo / "fixture_638.py").write_text("x = 1\n", encoding="utf-8")
+        for made in (p for p in self.repo.rglob("*") if p.is_file() and ".git" not in p.parts):
+            os.utime(made, (1_700_000_000, 1_700_000_000))  # nothing here (the installer too) was written while the made-up command ran
+        begun = self.call_rows("exec_command", {"cmd": "python -m pytest -q"}, "Process running with session ID 7\nOutput:\n", "r")
+        ended = self.call_rows("write_stdin", {"session_id": 7, "chars": ""}, "Process exited with code 0\nOutput:\n3 passed", "w")
+        number = iter(range(100))
+
+        def stop(*rows, session=None):
+            path = self.rollout(f"n638-{next(number)}", self.said_row("做"), *rows)
+            reply = self.until_done(dict(self.event(None, {}, "Stop"), session_id=session or path.stem, transcript_path=str(path), last_assistant_message="測試在背景跑。"), "[NOT_CHECKED]")[0]
+            return "N13" in reply.get("reason", ""), reply.get("systemMessage", "")
+        self.assertTrue(stop(*wrote, *begun)[0])
+        self.assertFalse(stop(*wrote, *begun, *ended)[0])
+        talk, gate = self.director / "adapters" / "codex" / "cdx_talk.py", self.director / "tools" / "stop_gate.py"
+        checks = self.director / "tools" / "local_checks"
+        checks.mkdir(exist_ok=True)
+
+        def shown(session):
+            return ["the lamp is old" in stop(session=session)[1] for _ in range(2)]
+        for path, old, new, wrong in ((talk, "end_unknown=True", "end_unknown=False", lambda: not stop(*wrote, *begun)[0]), (gate, "if mark not in heard]", "]", lambda: shown("lamp-two") == [True, True])):
+            if path == gate:
+                (checks / "lamp.py").write_text("def check(gate, context):\n    return [('WARN', 'the lamp is old')]\n", encoding="utf-8")
+                self.assertEqual(shown("lamp-one"), [True, False])
+            whole = path.read_text(encoding="utf-8")
+            self.assertEqual(whole.count(old), 1)
+            path.write_text(whole.replace(old, new), encoding="utf-8")
+            self.assertTrue(wrong(), old)
+            path.write_text(whole, encoding="utf-8")
+
     def test_patch_paths_are_relative_to_the_hook_cwd(self):
         # P2-6: a relative apply_patch path is taken from the hook's cwd; the checkout root only without one.
         self.install()
