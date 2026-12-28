@@ -4943,6 +4943,7 @@ def main(registered=(
         "test_610_620_a_slow_language_check_and_the_end_of_the_time",
         "test_610_618_a_reminder_about_time_is_no_busy_answer",
         "test_610_630_a_stop_check_of_seven_seconds_still_holds",
+        "test_ki_638_639_the_stop_hook",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]
