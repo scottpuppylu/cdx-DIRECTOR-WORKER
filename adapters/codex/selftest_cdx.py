@@ -2661,6 +2661,23 @@ class AdapterTest(unittest.TestCase):
             self.until_done(stop, "[NOT_CHECKED]")
             self.assertEqual(self.next_context("once-test").count("上一則回覆"), 1, round_)
             self.assertNotIn("上一則回覆", self.next_context("once-test"), round_)
+        # KI-637: the turn ends in a folder of no project: it is looked at as one of the project of --director, the reminder waits there, once, and nobody reads of git or of a box
+        away = self.root / "ki637_away"
+        away.mkdir()
+        shown = self.until_done(dict(stop, cwd=str(away), session_id="away-test"), "[NOT_CHECKED]")
+        for word in ("提醒信箱", "git repository", "不相符"):
+            self.assertNotIn(word, json.dumps(shown, ensure_ascii=False, default=str))
+        self.assertEqual(self.next_context("away-test").count("上一則回覆"), 1)
+        self.assertNotIn("上一則回覆", self.next_context("away-test"))
+        self.assertFalse((away / ".dw_state").exists())
+        # a tool call in that folder is stopped as before; and without the look at the folder the reminder is gone
+        self.assertDenied(self.call_hook(dict(self.event("Bash", {"command": "echo x > a.txt"}), cwd=str(away), session_id="away-test")))
+        checks = self.director / "adapters" / "codex" / "cdx_checks.py"
+        whole, line = checks.read_text(encoding="utf-8"), 'base_module("notices").home(call["cwd"]) is None'
+        self.assertEqual(whole.count(line), 1)
+        checks.write_text(whole.replace(line, "False"), encoding="utf-8")
+        self.until_done(dict(stop, cwd=str(away), session_id="away-old"), "[NOT_CHECKED]")
+        self.assertNotIn("上一則回覆", self.next_context("away-old"))
 
     def test_ki_475_the_guard_answers_before_codex_stops_waiting(self):
         self.install()

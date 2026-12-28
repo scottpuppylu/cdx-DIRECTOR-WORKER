@@ -1256,8 +1256,11 @@ def answer(call, director):
         return {}
     if own_memory(call):
         return memory_call(call, director) if hooks_enabled(director) else {}
-    work = checkout(call["cwd"], timeout=2)
-    if primary(work, timeout=2) != director.parent or director.name != "DIRECTOR":
+    # KI-637: a turn that ends in a folder of no project belongs to the project whose hook this is. It was an error of git there: open work was not looked at, no
+    # reminder was kept. Only a Stop, which looks and says; a tool call in such a folder is stopped as before
+    at_home = event == "Stop" and director.name == "DIRECTOR" and base_module("notices").home(call["cwd"]) is None
+    work = director.parent if at_home else checkout(call["cwd"], timeout=2)
+    if not at_home and primary(work, timeout=2) != director.parent or director.name != "DIRECTOR":
         raise Refused("這個 Hook 和目前專案的 DIRECTOR 不相符")
     if not hooks_enabled(director):
         return {}
