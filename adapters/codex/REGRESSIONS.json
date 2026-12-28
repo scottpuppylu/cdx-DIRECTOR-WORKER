@@ -668,6 +668,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "words nobody recorded are no yes; a branched conversation is opened with the one it came from; a program named codex in the project is never run"
+    },
+    {
+      "name": "test_ki_615_a_guard_that_needs_ten_seconds_gives_its_own_answer",
+      "ki": "KI-615",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a guard that is done after about ten seconds is waited for: a push is stopped with the reason of its rule, allowed work goes on, neither is HOOK_BUSY"
     }
   ]
 }

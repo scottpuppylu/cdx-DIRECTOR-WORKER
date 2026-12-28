@@ -1,5 +1,6 @@
 """Exercise the Codex boundary in synthetic checkouts; no account or network required."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stdout
 import datetime
 import importlib.util
@@ -187,7 +188,7 @@ class AdapterTest(unittest.TestCase):
         language gets H-182 from the base hook_guard, C4S KI-260). A reminder never changes whether the call runs."""
         output = reply.get("hookSpecificOutput", {})
         lines = str(output.get("additionalContext", "")).splitlines()
-        if lines and "permissionDecision" not in output and all(line.startswith(("HINT ", "OTHER_YES ", "  G-", "（另外 ", "收回：python ", "他這句如果是要收回")) for line in lines):  # OTHER_YES: a fixture's file is not named by its id
+        if lines and "permissionDecision" not in output and all(line.startswith(("HINT ", "cdxdw：電腦忙，這個動作檢查過了、可以做", "OTHER_YES ", "  G-", "（另外 ", "收回：python ", "他這句如果是要收回")) for line in lines):  # OTHER_YES: a fixture's file is not named by its id
             return {key: value for key, value in reply.items() if key != "hookSpecificOutput"}
         return reply
 
@@ -2542,6 +2543,20 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("deny", json.dumps(read))
         self.assertIn("HOOK_BUSY", self.context(read))
 
+    def test_ki_615_a_guard_that_needs_ten_seconds_gives_its_own_answer(self):
+        # on a busy PC the guard gave up after 7 of the 20 seconds the launcher has, and work that is allowed was stopped with "run it again"
+        self.install()
+        self.approve()
+        with (self.director / "tools" / "hook_guard.py").open("a", encoding="utf-8") as guard_file:  # it begins when its process is 9 s old, so it is done after about ten
+            guard_file.write("\n\nin_time = main\n\n\ndef main():\n    __import__('time').sleep(max(0, 9 - sys.modules['__main__'].under_way()))\n    return in_time()\n")
+        push, work = (self.event("Bash", {"command": line}) for line in ("git push origin topic", "pytest -q"))
+        with ThreadPoolExecutor(2) as both:
+            stopped, goes_on = both.map(self.call_hook, (push, work))
+        self.assertRegex(self.reason(stopped), "沒有記錄使用者同意|查不到紀錄")  # the rule's own reason
+        for reply in (stopped, goes_on):
+            self.assertNotIn("HOOK_BUSY", json.dumps(reply))
+        self.assertNotIn("deny", json.dumps(goes_on))
+
     def test_ki_405_what_the_base_says_after_a_call_reaches_the_model(self):
         # The base has reminders for the moment after a call. The PostToolUse hook runs for file edits only, and it cannot be
         # widened (Codex would call the hook `modified` and not run it). The next PreToolUse reads the calls that ended.
@@ -4640,6 +4655,7 @@ def main(registered=(
         "test_ki_599_four_lines_of_a_real_codex_only_read",
         "test_ki_599_the_lines_that_run_change_no_file",
         "test_ki_603_a_yes_counts_from_any_folder_of_the_project",
+        "test_ki_615_a_guard_that_needs_ten_seconds_gives_its_own_answer",
         "test_ki_523_a_line_that_only_reads_runs_whole",
         "test_ki_523_the_python_lines_that_run_change_no_file",
         "test_ki_523_python_that_reads_a_credential_file_is_stopped",

@@ -31,11 +31,13 @@ COMMAND_KEY = re.compile(r"""(?<![\w$])["']?(?:cmd|command)["']?\s*:""")
 COMMAND_LITERAL = re.compile(r"""(?<![\w$])["']?(?:cmd|command)["']?\s*:\s*"""
                              r"""(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)')""")
 STEP_TIMEOUT = 5   # one base check: hook_guard (per patch path), usage_line, stop_gate, lang_check, spec_gate
-GUARD_BUDGET = 10  # every hook_guard call of one tool call together (one per patch path)
-GUARD_STEP = 8     # one of them: a push that a standing yes covers asks the remote what is there (6.1.0, KI-535)
+# 6.1.0 (KI-615): the guard has the time the launcher has (cdx_hook.LIMIT, 20), less what comes before and after it. With 7 of the 20 seconds it gave up on
+# a busy PC while it still had 10, and work that is allowed was stopped. When it is done it answers at once: a PC that is not busy sees no difference.
+GUARD_BUDGET = 15  # every hook_guard call of one tool call together (one per patch path)
+GUARD_STEP = 15    # one of them: a push that a standing yes covers asks the remote what is there (6.1.0, KI-535)
 # 6.0.0 (KI-475): the guard answers for itself after this many seconds ([HOOK_BUSY]: reading and saving go on, the rest is run again). The
 # base waits 40, which never comes here: below GUARD_STEP, with a second left.
-GUARD_ANSWER_BY = 7
+GUARD_ANSWER_BY = 14
 
 
 def patch_targets(call, fallback):
@@ -183,7 +185,8 @@ def pre_tool(call, director, usage=True):
         if note and note not in notes:
             notes.append(note)
     if usage and call.get("tool_name") not in READ_TOOLS:
-        blocked, note = common_check("usage_line", ("--hook", "pre-tool"), call, director)
+        blocked, note = common_check("usage_line", ("--hook", "pre-tool"), call, director,
+                                     timeout=min(STEP_TIMEOUT, max(1, deadline + 1 - monotonic())))  # what the guard left; 5 when it was quick
         if blocked:
             return blocked, ""
         if note:
