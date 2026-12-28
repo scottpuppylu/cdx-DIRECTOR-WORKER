@@ -1,7 +1,6 @@
 """Exercise the Codex boundary in synthetic checkouts; no account or network required."""
 
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 import datetime
 import importlib.util
 import io
@@ -208,6 +207,33 @@ class AdapterTest(unittest.TestCase):
             if not any(mark in json.dumps(reply, ensure_ascii=False) for mark in (*self.BUSY, *marks)):
                 break
         return reply, "\n".join(filter(None, given))
+
+    @contextmanager
+    def programs_take(self, seconds):
+        """6.1.0: the programs of the base take SECONDS {name: seconds} on a clock of this test, and nothing else does: how fast this PC is decides nothing.
+        A program with less time than it takes is out of time at once, any other is waited for. The clock."""
+        clock, real = [0.0], runtime.run
+
+        def run(*args, timeout=45, **more):
+            args = [str(arg) for arg in args]
+            takes = next((seconds[Path(arg).stem] for arg in args if arg.endswith(".py") and Path(arg).stem in seconds), 0)
+            by = [n + 1 for n, arg in enumerate(args[:-1]) if arg == "--answer-by"]
+            given = min([timeout, *(int(args[n]) for n in by)])
+            clock[0] += min(takes, given)
+            if takes >= given:
+                raise subprocess.TimeoutExpired(args, given)
+            for n in by:
+                args[n] = "3600"
+            return real(*args, timeout=3600, **more)
+        with patch.object(runtime, "run", run), patch.object(cdx_lifecycle, "monotonic", lambda: clock[0]):
+            yield clock
+
+    def time_is_over_on_demand(self):
+        """The installed launcher gives up when a check calls sys.time_is_over(), not after so many seconds."""
+        launcher = self.director / "adapters" / "codex" / "cdx_hook.py"
+        text, line = launcher.read_text(encoding="utf-8"), "    timer = threading.Timer(max(1, LIMIT - spent), give_up)\n"
+        self.assertEqual(text.count(line), 1)
+        launcher.write_text(text.replace(line, "    timer = threading.Timer(3600, give_up)\n    sys.time_is_over = give_up\n"), encoding="utf-8")
 
     def next_context(self, session, kind="PreToolUse"):
         """What the model gets from the installed hook at its next step (KI-405)."""
@@ -2586,20 +2612,19 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("decision", again)
 
     def test_610_620_a_slow_language_check_and_the_end_of_the_time(self):
-        # KI-620 with the installed hook and its real times: a language check of 30 s; then a reminder of 40 s, when the launcher answers at 20
+        # KI-620: a language check of 30 s, which has less; then a reminder during which the time of the launcher ends
         self.open_work()
-        check = self.director / "tools" / "lang_check.py"
-        whole = check.read_text(encoding="utf-8")
-        check.write_text(whole.replace("\nimport ", "\n__import__('time').sleep(30)\nimport ", 1), encoding="utf-8")
-        shown, session = self.held("slow")
+        with self.programs_take({"lang_check": 30}) as clock:
+            shown, session = self.held("slow", self.main_hook)
+        self.assertLess(clock[0], cdx_hook.LIMIT)
         self.assertIn("語言檢查沒有做完（電腦忙", shown)
         self.assertIn("語言檢查沒有做完", self.next_context(session))
-        check.write_text(whole, encoding="utf-8")
+        self.time_is_over_on_demand()
         steps = self.director / "adapters" / "codex" / "cdx_lifecycle.py"
         start = "    import cdx_consent\n    source = cdx_consent.transcript(call)\n"
         whole = steps.read_text(encoding="utf-8")
         self.assertEqual(whole.count(start), 1)
-        steps.write_text(whole.replace(start, "    __import__('time').sleep(40)\n" + start), encoding="utf-8")
+        steps.write_text(whole.replace(start, "    __import__('sys').time_is_over()\n" + start), encoding="utf-8")
         rollout = self.user_rollout("好", agent="先暫停這個工作。", name="rollout-late.jsonl")
         shown, _ = self.held("late", transcript_path=str(rollout))
         self.assertIn("[REMINDERS_LATE]", shown)
@@ -2607,15 +2632,14 @@ class AdapterTest(unittest.TestCase):
     def test_610_630_a_stop_check_of_seven_seconds_still_holds(self):
         # KI-630: a busy PC. The check that can hold the stop had 5 seconds of the 20 the launcher has, and the turn ended unchecked
         self.open_work()
-        gate = self.director / "tools" / "stop_gate.py"
-        whole, start = gate.read_text(encoding="utf-8"), '\nif __name__ == "__main__":\n'
-        self.assertEqual(whole.count(start), 1)
-        slow = lambda seconds: gate.write_text(whole.replace(start, f"{start}    __import__('time').sleep({seconds})\n"), encoding="utf-8")  # noqa: E731
-        slow(7)
-        self.held("seven")
-        slow(60)  # longer than there is time: it is said that nothing was checked, to the user and to the model
-        reply = self.call_hook(dict(self.event(None, {}, "Stop"), last_assistant_message="先暫停這個工作。", stop_hook_active=False, session_id="sixty"))
-        self.assertIn("[HOOK_BUSY]", reply.get("systemMessage", ""))
+        stop = dict(self.event(None, {}, "Stop"), last_assistant_message="先暫停這個工作。", stop_hook_active=False)
+        with self.programs_take({"stop_gate": 7}) as clock:
+            self.assertEqual(self.main_hook(dict(stop, session_id="seven")).get("decision"), "block")
+            self.assertLess(clock[0], cdx_hook.LIMIT)
+            with patch.object(cdx_lifecycle, "STOP_STEP", 5):  # mutation: the time it had before
+                self.assertNotIn("decision", self.main_hook(dict(stop, session_id="five")))
+        with self.programs_take({"stop_gate": 60}):  # longer than there is time: it is said that nothing was checked, to the user and to the model
+            self.assertIn("[HOOK_BUSY]", self.main_hook(dict(stop, session_id="sixty")).get("systemMessage", ""))
         # the check, and what comes before it, fit into the time of the launcher; the launcher into that of Codex
         self.assertLessEqual(2 + 2 + cdx_lifecycle.STOP_STEP, cdx_hook.LIMIT - 1)
         self.assertLess(cdx_hook.LIMIT, cdx_setup.HOOK_TIMEOUT)
@@ -2662,11 +2686,15 @@ class AdapterTest(unittest.TestCase):
         # on a busy PC the guard gave up after 7 of the 20 seconds the launcher has, and work that is allowed was stopped with "run it again"
         self.install()
         self.approve()
-        with (self.director / "tools" / "hook_guard.py").open("a", encoding="utf-8") as guard_file:  # it begins when its process is 9 s old, so it is done after about ten
-            guard_file.write("\n\nin_time = main\n\n\ndef main():\n    __import__('time').sleep(max(0, 9 - sys.modules['__main__'].under_way()))\n    return in_time()\n")
         push, work = (self.event("Bash", {"command": line}) for line in ("git push origin topic", "pytest -q"))
-        with ThreadPoolExecutor(2) as both:
-            stopped, goes_on = both.map(self.call_hook, (push, work))
+        with self.programs_take({"safe_hook_guard": 10}) as clock:
+            stopped = self.main_hook(push)
+            self.assertLess(clock[0], cdx_hook.LIMIT)
+            clock[0] = 0.0
+            goes_on = self.main_hook(work)
+            self.assertLess(clock[0], cdx_hook.LIMIT)
+            with patch.object(cdx_lifecycle, "GUARD_ANSWER_BY", 7):  # mutation: the time it had before
+                self.assertIn("HOOK_BUSY", self.reason(self.main_hook(work)))
         self.assertRegex(self.reason(stopped), "沒有記錄使用者同意|查不到紀錄")  # the rule's own reason
         for reply in (stopped, goes_on):
             self.assertNotIn("HOOK_BUSY", json.dumps(reply))
@@ -2818,16 +2846,17 @@ class AdapterTest(unittest.TestCase):
         self.approve()
         folder = self.director / "adapters" / "codex"
         launcher, after, life = folder / "cdx_hook.py", folder / "cdx_after.py", folder / "cdx_lifecycle.py"
-        launcher.write_text(launcher.read_text(encoding="utf-8").replace(f"LIMIT = {cdx_hook.LIMIT}\n", "LIMIT = 9\n"), encoding="utf-8")
+        installed = launcher.read_text(encoding="utf-8")
+        self.time_is_over_on_demand()
         kept = after.read_text(encoding="utf-8")
-        after.write_text(kept + "\n\ndef look(*_):\n    __import__('time').sleep(60)\n", encoding="utf-8")
+        after.write_text(kept + "\n\ndef look(*_):\n    __import__('sys').time_is_over()\n", encoding="utf-8")
         going = self.call_hook(dict(call, session_id="busy-1"))
         self.assertNotIn("deny", json.dumps(going))
         self.assertIn("檢查過了", self.context(going))
         self.assertDenied(self.call_hook(dict(self.event("Bash", {"command": "git push origin topic"}), session_id="busy-1")))
         after.write_text(kept, encoding="utf-8")
         with life.open("a", encoding="utf-8") as more:
-            more.write("\n\ndef pre_tool(*_):\n    __import__('time').sleep(60)\n")
+            more.write("\n\ndef pre_tool(*_):\n    __import__('sys').time_is_over()\n")
         waits = self.reason(self.call_hook(dict(call, session_id="busy-1")))
         self.assertIn("[HOOK_BUSY]", waits)
         self.assertIn("電腦忙，再跑一次", waits)
@@ -2835,12 +2864,15 @@ class AdapterTest(unittest.TestCase):
         # counted where the base counts them, under the same name
         rows = [row for row in self.logged("busy-1") if row.get("rule") == "HOOK_BUSY"]
         self.assertEqual(len(rows), 1, rows)
-        # Python that comes late: 6 s are over when the launcher begins, and it still answers when 9 are over, not 15
-        slow = "import runpy, sys, time; time.sleep(6); sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
-        began = time.monotonic()
-        p = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-c", slow, str(launcher), "--director", str(self.director)], input=json.dumps(call), capture_output=True, encoding="utf-8")
-        self.assertIn("電腦忙，再跑一次", self.reason(json.loads(p.stdout)))
-        self.assertLess(time.monotonic() - began, 14)
+        # Python that comes late: 2 s are over when the launcher begins, and it gives itself so much less
+        slow = ("import runpy, sys, threading, time; time.sleep(2); sys.argv = sys.argv[1:]; real = threading.Timer; "
+                "threading.Timer = lambda seconds, end: (sys.stderr.write(f'SET {seconds}\\n'), real(3600, end))[1]; runpy.run_path(sys.argv[0], run_name='__main__')")
+        whole = "LIMIT - spent), give_up)"
+        for text, holds in ((installed, True), (installed.replace(whole, "LIMIT), give_up)"), False)):  # the second is the mutation: counted from here
+            launcher.write_text(text, encoding="utf-8")
+            p = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-c", slow, str(launcher), "--director", str(self.director)], input=json.dumps(call), capture_output=True, encoding="utf-8")
+            given = float(re.search(r"^SET (\S+)", p.stderr, re.M)[1])
+            self.assertEqual(1 <= given <= cdx_hook.LIMIT - 2, holds, given)
 
     def logged(self, session):
         """The rows of the action log of this conversation."""
