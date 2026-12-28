@@ -716,6 +716,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "the closing check needs 7 seconds: the stop with open work is held; it needs more than there is: it is said that nothing was checked"
+    },
+    {
+      "name": "test_ki_638_639_the_stop_hook",
+      "ki": "KI-638",
+      "added": "6.1.1",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "Codex does not tell when a background program has ended: work that was only begun to be tested is held as before. A warning of the project's own check is shown once"
     }
   ]
 }
