@@ -1327,7 +1327,8 @@ def false_block_probe(rule_id, negative):
     """5.0.0 KI-251 (C4V CDX1): True when check_tool would still stop the call of one BLOCK_RULES entry (a negative of
     `rule_id` that is stopped is a false block). The call runs in a throwaway project: `locked` stands for an approved
     brief (the spec gate answers as if approved, else as before approval), `said` is a message of the user in a rollout,
-    recorded for this call as the agent does it (cdx_consent.py grant), and CODEX_HOME is an empty folder, so the host's Codex settings and rollouts are never read.
+    recorded for this call as the agent does it: cdx_consent.py grant is run, and that run stands in the rollout after the message, as Codex writes it (KI-601:
+    a record without its run counts nowhere since KI-586). CODEX_HOME is an empty folder, so the host's Codex settings and rollouts are never read.
     Any stop counts (deny or ask), whichever rule gives it. rule_id is not needed to decide: each negative must pass.
     On a PC without git (the rules pack is checked there too) a git command cannot run at all, and the user's words for one
     cannot be kept (that takes its remote): there is no call that could be stopped wrongly, so that one negative is not asked.
@@ -1354,7 +1355,8 @@ def false_block_probe(rule_id, negative):
                     subprocess.run(["git", "-C", str(work), *args], capture_output=True, timeout=20, check=True)
                 day = work.parent / "codex-home" / "sessions" / "2026" / "01" / "01"
                 day.mkdir(parents=True)
-                (day / f"rollout-2026-01-01T00-00-00-{thread}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in (
+                talk = day / f"rollout-2026-01-01T00-00-00-{thread}.jsonl"
+                talk.write_text("".join(json.dumps(row) + "\n" for row in (
                     {"type": "session_meta", "payload": {"id": thread, "source": "vscode", "thread_source": "user"}},
                     {"type": "event_msg", "timestamp": cdx_approval.now(), "payload": {
                         "type": "item_completed", "thread_id": thread, "item": {
@@ -1362,7 +1364,14 @@ def false_block_probe(rule_id, negative):
                             "content": [{"type": "text", "text": call["said"]}]}}})), encoding="utf-8")
                 name, data = call.get("tool_name"), call.get("tool_input")
                 words = ["tool", name, cdx_consent.input_mark(data)] if name.startswith("mcp__") else cdx_consent.words_in(data["command"])
-                cdx_consent.book().grant("user-message-1", words, str(work), session=thread)
+                line = [sys.executable, "-I", "-B", "-X", "utf8", str(Path(cdx_consent.__file__)), "grant", "--session", thread, "--cwd", str(work),
+                        "--message", "user-message-1", "--", *words]
+                ran = subprocess.run(line, capture_output=True, timeout=60, check=True, cwd=work).stdout.decode("utf-8")
+                with talk.open("a", encoding="utf-8") as handle:
+                    for row in ({"type": "function_call", "name": "exec_command", "call_id": "grant-1", "arguments": json.dumps(
+                                    {"cmd": shlex.join(part.replace("\\", "/") for part in line), "workdir": str(work)})},
+                                {"type": "function_call_output", "call_id": "grant-1", "output": f"Process exited with code 0\nOutput:\n{ran}"}):
+                        handle.write(json.dumps({"timestamp": cdx_approval.now(), "type": "response_item", "payload": row}) + "\n")
             reply = check_tool({"hook_event_name": "PreToolUse", "tool_name": call.get("tool_name"),
                                 "tool_input": call.get("tool_input"), "cwd": str(work), "session_id": thread},
                                work / "DIRECTOR", work)

@@ -4040,6 +4040,59 @@ for line in sys.stdin:
         self.consent("grant", rollout, "--message", "user-message-0", words=("edit", "AGENTS.md"))
         self.assertIn("[CDX_AGENTS_MD]", self.reason(self.act(*edit, rollout, session="director-test")))
 
+    def test_ki_601_a_yes_counts_from_any_folder_of_the_project(self):
+        """KI-601: the yes for a tool or for a rules file was kept under the folder the consent program was started in. Codex starts the hook in the project
+        folder and the agent runs the program where it works, so a yes recorded from a subfolder let nothing through and the user was asked again."""
+        self.install()
+        self.approve()
+        self.set_roles(director_sessions=["director-test"], director_may_write=["**/AGENTS.md"])
+        sub, other = self.repo / "docs", self.root / "another project"
+        sub.mkdir(exist_ok=True)
+        other.mkdir()
+        run("git", "init", "-q", cwd=other)
+        program = [sys.executable, "-I", "-B", "-X", "utf8", self.director / "adapters" / "codex" / "cdx_consent.py"]
+
+        def record(rollout, folder, *words):
+            line = [*program, "grant", "--transcript", rollout, "--cwd", folder, "--message", "user-message-0", "--", *words]
+            done = run(*line, cwd=folder)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.leave_run(rollout, line, done.stdout)
+
+        def hook(name, arg, rollout, folder, session):
+            entry = self.director / "adapters" / "codex" / "cdx_hook.py"
+            call = dict(self.event(name, arg), session_id=session, transcript_path=str(rollout), cwd=str(folder))
+            done = run(sys.executable, "-I", "-B", "-X", "utf8", entry, "--director", self.director, cwd=folder, input_text=json.dumps(call))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return self.without_hints(json.loads(done.stdout) if done.stdout.strip() else {})
+        tool, sent = "mcp__github__push_files", {"id": "x"}
+        edit = ("apply_patch", {"command": "*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-a\n+b\n*** End Patch"})
+        for n, (kept, asked, counts) in enumerate(((sub, self.repo, True), (self.repo, sub, True), (other, self.repo, False))):
+            with self.subTest(recorded_in=kept.name, hook_in=asked.name):
+                rollout = self.user_rollout("內容沒問題，就這樣", name=f"rollout-tool-{n}.jsonl")
+                self.assertDenied(hook(tool, sent, rollout, asked, "sess-fixture"))
+                time.sleep(2.1)  # the base takes two calls within two seconds as sent together, before the question was read
+                record(rollout, kept, "tool", tool, cdx_consent.input_mark(sent))
+                self.assertDenied(hook(tool, {"id": "y"}, rollout, asked, "sess-fixture"))  # another content is another action
+                (self.assertEqual if counts else self.assertNotEqual)(hook(tool, sent, rollout, asked, "sess-fixture"), {})
+                self.assertDenied(hook(tool, sent, rollout, asked, "sess-fixture"))  # sent once
+        for n, (kept, words, counts) in enumerate(((sub, "../AGENTS.md", True), (sub, "AGENTS.md", False), (other, self.repo / "AGENTS.md", False))):
+            with self.subTest(recorded_in=kept.name, file=str(words)):
+                for old in (self.repo / ".git" / "dw-consents").glob("*.json"):
+                    old.unlink()
+                rollout = self.user_rollout("那份照你說的改", name=f"rollout-edit-{n}.jsonl")
+                record(rollout, kept, "edit", str(words))
+                (self.assertEqual if counts else self.assertNotEqual)(hook(*edit, rollout, self.repo, "director-test"), {})
+        # mutation: the folder the program was started in decides again
+        old = self.mutant("cdx_consent", [("dict(exact(words, top or cwd), folder=str(cwd))", 'dict(exact(words, ""), folder=str(cwd))')])
+        kinds, here = [], os.getcwd()
+        try:
+            for module, folder in ((cdx_consent, self.repo), (cdx_consent, sub), (old, self.repo), (old, sub)):
+                os.chdir(folder)
+                kinds.append(module.tool_action(tool, "input:1", str(folder))["kind"])
+        finally:
+            os.chdir(here)
+        self.assertEqual((kinds[0] == kinds[1], kinds[2] == kinds[3]), (True, False))
+
     def test_ki_218_fallback_rules_files_from_config_toml(self):
         # 5.0.0 KI-218: the names in project_doc_fallback_filenames (Codex home config.toml and the project's
         # .codex/config.toml) are rules files like AGENTS.md, at any depth; a .md name not listed passes, reading a
@@ -4586,6 +4639,7 @@ def main(registered=(
         "test_ki_536_told_runs_alone",
         "test_ki_599_four_lines_of_a_real_codex_only_read",
         "test_ki_599_the_lines_that_run_change_no_file",
+        "test_ki_601_a_yes_counts_from_any_folder_of_the_project",
         "test_ki_523_a_line_that_only_reads_runs_whole",
         "test_ki_523_the_python_lines_that_run_change_no_file",
         "test_ki_523_python_that_reads_a_credential_file_is_stopped",

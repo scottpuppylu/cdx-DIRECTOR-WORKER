@@ -542,6 +542,14 @@
       "expect": "by doing: the four lines run in PowerShell and in bash and no file of the folder changes"
     },
     {
+      "name": "test_ki_601_a_yes_counts_from_any_folder_of_the_project",
+      "ki": "KI-601",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a yes for a tool or a rules file, recorded by the real program from a subfolder, lets the installed hook in the project folder go on, and the other way round; one recorded in another repository, another content, another file and a second use still wait"
+    },
+    {
       "name": "test_ki_523_a_line_that_only_reads_runs_whole",
       "ki": "KI-523",
       "added": "6.1.0",
