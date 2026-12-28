@@ -2,7 +2,7 @@
 
 ## 6.1.1+cdx.22 — 2026-12-28
 
-跟到基板 DIRECTOR-WORK 6.1.1（commit `37efdc43f6c4044bea1cb1698b951fb35268b869`），接著 6.1.0+cdx.21。PATCH：收工檢查少打斷你，自測少跑重複的部分。守門、同意和刪檔的規則都沒有改。基板的改動見 `CHANGELOG-upstream.md` 的 6.1.1 段。
+跟到基板 DIRECTOR-WORK 6.1.1（commit `271d92ccf966cf5598ff6a38159c91dd94e6bd79`），接著 6.1.0+cdx.21。PATCH：收工檢查少打斷你，自測少跑重複的部分。守門、同意和刪檔的規則都沒有改。基板的改動見 `CHANGELOG-upstream.md` 的 6.1.1 段。
 
 | 上游項目 | 怎麼處理（沿用／改寫／不做） | 理由 |
 |---|---|---|
