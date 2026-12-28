@@ -13,15 +13,17 @@
  "p27_page": ["| **待決清單**<br>pending list | 等你決定的題目記在 `DIRECTOR/PO_PENDING.md`，在聊天裡問你 |", "| **Pending list**<br>待決清單 | The questions waiting for you, noted in `DIRECTOR/PO_PENDING.md` and asked in the chat |"],
  "p14_conf": ["| 改語言、工單強度 | `DIRECTOR/director_work.json` 的 `language`、`strength`；[範例](director_work.example.json) |", "| Language, how strict orders are | `language` and `strength` in `DIRECTOR/director_work.json`; [example](director_work.example.json) |"],
  "p4_setup": ["這些時機接在 Codex 的掛鉤上，寫在專案的 `.codex/hooks.json`，由 [`cdxdw.py`](adapters/codex/cdxdw.py) 裝好。動作做完之後的提醒，會在下一個動作之前送到。", "These are hooks of Codex, kept in the project's `.codex/hooks.json` and set up by [`cdxdw.py`](adapters/codex/cdxdw.py). A reminder about a finished action arrives before the next one."],
- "p5_modes": ["| 指令 | 在 Codex 上 |\n|---|---|\n| 花錢、公開、刪除、放寬安全、讀金鑰 | 停；前四種查到你的同意才放行 |\n| 其他有風險的指令 | 照跑，附一行提醒 |\n| 需求卡還沒確認就動手寫程式 | 停 |", "| Command | On Codex |\n|---|---|\n| Paying, publishing, deleting, loosening safety, reading keys | stops; the first four go through once your yes is found |\n| Other risky commands | run, with a one-line reminder |\n| Writing the program before the brief is agreed | stops |"],
+ "p5_modes": ["| 指令 | 在 Codex 上 |\n|---|---|\n| 花錢、公開、救不回來的刪除、放寬安全、讀金鑰 | 停；前四種查到你的同意才放行 |\n| 其他有風險的指令 | 照跑，附一行提醒 |\n| 需求卡還沒確認就動手寫程式 | 停 |", "| Command | On Codex |\n|---|---|\n| Paying, publishing, deletes that cannot be undone, loosening safety, reading keys | stops; the first four go through once your yes is found |\n| Other risky commands | run, with a one-line reminder |\n| Writing the program before the brief is agreed | stops |"],
  "p14_mode": ["| 看掛鉤有沒有開著 | `cdxdw.py --repo 專案 doctor --live` |", "| See whether the hooks are on | `cdxdw.py --repo PROJECT doctor --live` |"],
  "p14_back": ["升級重跑新版的 `cdxdw.py --repo 專案 install --execute`；退回那一行，升級時會印出來。", "To upgrade, run `cdxdw.py --repo PROJECT install --execute` of the new version; the line that goes back is printed then."],
  "p14_gone": ["從 `.codex/hooks.json` 拿掉 DW 的掛鉤、從 `AGENTS.md` 拿掉 DW 那一段、刪掉 `DIRECTOR/`。", "it takes DW's hooks out of `.codex/hooks.json`, takes the DW section out of `AGENTS.md`, and deletes `DIRECTOR/`."],
  "p26_alone": ["救不回來的事會停，其他不吵你", "What cannot be undone stops; the rest leaves you in peace"],
  "p26_look": ["「先跑一週，把提醒過的、停過的列給我看。」", "“After a week, list what it reminded you of and what it stopped.”"],
  "p26_hard": ["「工單強度用 strict，有風險的指令先列給我看再跑。」<br>重要的事，跑之前先看過", "“Make orders strict, and show me risky commands before you run them.”<br>You see what matters before it runs"],
+ "secrets": ["AI 想打開放密碼的檔案，也會被擋下來。", "An AI that tries to open a file with passwords is stopped too."],
+ "p5_undo": ["刪除另外有一條不用等你的路。專案裡的檔要刪，不管是用指令還是用補丁，守門印出一行現成的指令，改搬到專案的回收處 `.dw_trash/`，要用再用 `--restore` 搬回原位；一次丟掉好幾個檔沒存的修改，也先收進 `git stash`。AI 照那一行做就能繼續。清空回收處、動到個人資料夾、動到別的對話正在用的檔，照樣先問你。", "Deleting has a way on that does not wait for you. For files of the project, deleted by a command or by a patch, the guard prints a command that moves them to the project's recycle folder `.dw_trash/`; `--restore` puts them back where they were. Unsaved changes in several files are put into `git stash` first. The AI runs that line and goes on. Emptying the recycle folder, touching your personal folders or files another chat is using still needs your yes."],
  "measured": {
-  "read_bytes": "17,289",
+  "read_bytes": "17,296",
   "read_tokens": "8,600"
  },
  "words": {
