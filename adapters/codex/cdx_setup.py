@@ -26,7 +26,7 @@ SKILL = "skills/cdx-resume/SKILL.md"
 INSTALLED_SKILL = ".agents/" + SKILL
 # The host's limit for one hook run. It must stay above the worst case of the timeouts inside one run (PreToolUse:
 # checkout 2 + primary 2 + hook_guard and usage_line together 16 (KI-615) + spec_gate 5 = 25 s, and for a deny the action log line
-# (5.0.0 KI-198: git common dir 2 + lock wait 3) = 30 s; Stop: 2 + 2 + 5 + 5 = 14 s), with room for Python start-up;
+# (5.0.0 KI-198: git common dir 2 + lock wait 3) = 30 s; Stop: 2 + 2 + stop_gate 15 (KI-630) + lang_check 5 = 24 s), with room for Python start-up;
 # selftest_cdx locks this. Codex reads it as seconds. It is part of the definition the user trusted: another number would switch
 # the hooks off until he trusts them again, so the 60 / 90 s of the base (KI-432) are not taken over; cdx_hook.LIMIT (half of it, counted from the start of the process: KI-556) answers first.
 HOOK_TIMEOUT = 40

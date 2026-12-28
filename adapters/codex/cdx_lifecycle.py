@@ -31,7 +31,7 @@ NESTED_TOOL = re.compile(r"\btools\.([A-Za-z_]\w*)\s*\(")
 COMMAND_KEY = re.compile(r"""(?<![\w$])["']?(?:cmd|command)["']?\s*:""")
 COMMAND_LITERAL = re.compile(r"""(?<![\w$])["']?(?:cmd|command)["']?\s*:\s*"""
                              r"""(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)')""")
-STEP_TIMEOUT = 5   # one base check: hook_guard (per patch path), usage_line, stop_gate, lang_check, spec_gate
+STEP_TIMEOUT = 5   # one base check: usage_line, lang_check, spec_gate
 # 6.1.0 (KI-615): the guard has the time the launcher has (cdx_hook.LIMIT, 20), less what comes before and after it. With 7 of the 20 seconds it gave up on
 # a busy PC while it still had 10, and work that is allowed was stopped. When it is done it answers at once: a PC that is not busy sees no difference.
 GUARD_BUDGET = 15  # every hook_guard call of one tool call together (one per patch path)
@@ -39,6 +39,9 @@ GUARD_STEP = 15    # one of them: a push that a standing yes covers asks the rem
 # 6.0.0 (KI-475): the guard answers for itself after this many seconds ([HOOK_BUSY]: reading and saving go on, the rest is run again). The
 # base waits 40, which never comes here: below GUARD_STEP, with a second left.
 GUARD_ANSWER_BY = 14
+# 6.1.0 (KI-630): the check that can hold a stop has that time too: it is the first thing a stop does, and with 5 seconds a busy PC let the turn end unchecked.
+# The reminders after it keep STEP_TIMEOUT; when the launcher's time ends while they run, it gives the answer of this check.
+STOP_STEP = 15
 
 
 def patch_targets(call, fallback):
@@ -320,7 +323,7 @@ def heard_entry(call, director):
     return listener().load_state(director)["sessions"].get(call.get("session_id"))
 
 
-def on_copy(name, args, call, copy, director):
+def on_copy(name, args, call, copy, director, timeout=STEP_TIMEOUT):
     """A base step on a short copy of the rollout. It also notes how far it read in that file: that note belongs to the real
     one (hear), so it is put back."""
     session = call.get("session_id")
@@ -330,7 +333,7 @@ def on_copy(name, args, call, copy, director):
         module = before = None
         tell(call, director, "heard", f"使用者說過的話讀到哪裡查不到（{type(error).__name__}: {str(error)[:120]}），請自己看一次使用者最近說的話有沒有漏")
     try:
-        return common_check(name, args, dict(call, transcript_path=str(copy)), director)
+        return common_check(name, args, dict(call, transcript_path=str(copy)), director, timeout=timeout)
     finally:
         try:
             state = module.load_state(director) if module else {"sessions": {session: before}}
@@ -387,11 +390,11 @@ def stop_check(call, director):
         copy = None
     try:
         if copy:
-            return on_copy("stop_gate", ("--hook", "stop"), call, copy, director)
+            return on_copy("stop_gate", ("--hook", "stop"), call, copy, director, timeout=STOP_STEP)
     finally:
         if scratch:
             shutil.rmtree(scratch, ignore_errors=True)  # a file of it that is in use takes no answer away
-    blocked, note = common_check("stop_gate", ("--hook", "stop"), call, director)
+    blocked, note = common_check("stop_gate", ("--hook", "stop"), call, director, timeout=STOP_STEP)
     if base_module("stop_gate").done_claim(str(call.get("last_assistant_message") or "")):
         note = "\n".join(filter(None, (note, "~ N13 NOT_CHECKED 讀不到這段對話的紀錄，改了檔之後有沒有測過沒有核對：自己看一次再說完成")))
     return blocked, note

@@ -2604,6 +2604,22 @@ class AdapterTest(unittest.TestCase):
         shown, _ = self.held("late", transcript_path=str(rollout))
         self.assertIn("[REMINDERS_LATE]", shown)
 
+    def test_610_630_a_stop_check_of_seven_seconds_still_holds(self):
+        # KI-630: a busy PC. The check that can hold the stop had 5 seconds of the 20 the launcher has, and the turn ended unchecked
+        self.open_work()
+        gate = self.director / "tools" / "stop_gate.py"
+        whole, start = gate.read_text(encoding="utf-8"), '\nif __name__ == "__main__":\n'
+        self.assertEqual(whole.count(start), 1)
+        slow = lambda seconds: gate.write_text(whole.replace(start, f"{start}    __import__('time').sleep({seconds})\n"), encoding="utf-8")  # noqa: E731
+        slow(7)
+        self.held("seven")
+        slow(60)  # longer than there is time: it is said that nothing was checked, to the user and to the model
+        reply = self.call_hook(dict(self.event(None, {}, "Stop"), last_assistant_message="先暫停這個工作。", stop_hook_active=False, session_id="sixty"))
+        self.assertIn("[HOOK_BUSY]", reply.get("systemMessage", ""))
+        # the check, and what comes before it, fit into the time of the launcher; the launcher into that of Codex
+        self.assertLessEqual(2 + 2 + cdx_lifecycle.STOP_STEP, cdx_hook.LIMIT - 1)
+        self.assertLess(cdx_hook.LIMIT, cdx_setup.HOOK_TIMEOUT)
+
     def test_610_618_a_reminder_about_time_is_no_busy_answer(self):
         # the tests took a reminder with the words of a busy PC for an answer that was cut short, asked again, and it was gone
         self.install()
@@ -4702,7 +4718,7 @@ def registered_test(name):
 
 
 # 6.0.0 (KI-471): seconds of the groups in the cloud (the slowest system); one that is not here counts as 2
-SECONDS = {"test_610_620_a_slow_language_check_and_the_end_of_the_time": 45, "test_610_620_a_stop_is_held_whatever_fails_after_its_check": 12,
+SECONDS = {"test_610_630_a_stop_check_of_seven_seconds_still_holds": 40, "test_610_620_a_slow_language_check_and_the_end_of_the_time": 45, "test_610_620_a_stop_is_held_whatever_fails_after_its_check": 12,
         "test_a2_variant_hooks_found_by_doctor": 16, "test_a4_gitignore_lines_keep_bom_and_crlf": 5,
         "test_a5_history_writers_and_hashes_after_chat_approval": 5, "test_a6_chat_approval_names_its_items": 10,
         "test_a8_spawn_agent_language_hint": 5, "test_approval_does_not_grant_operator_actions": 11,
@@ -4841,6 +4857,7 @@ def main(registered=(
         "test_610_620_a_box_that_cannot_be_written_holds_the_stop_all_the_same",
         "test_610_620_a_slow_language_check_and_the_end_of_the_time",
         "test_610_618_a_reminder_about_time_is_no_busy_answer",
+        "test_610_630_a_stop_check_of_seven_seconds_still_holds",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]

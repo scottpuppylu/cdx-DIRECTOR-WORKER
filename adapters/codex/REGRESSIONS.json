@@ -708,6 +708,14 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "a reminder that holds the words of a busy PC reaches the model: an answer that was cut short is known by its mark"
+    },
+    {
+      "name": "test_610_630_a_stop_check_of_seven_seconds_still_holds",
+      "ki": "KI-630",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the closing check needs 7 seconds: the stop with open work is held; it needs more than there is: it is said that nothing was checked"
     }
   ]
 }
