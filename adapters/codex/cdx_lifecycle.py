@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 from time import localtime, monotonic, strftime
@@ -322,13 +323,17 @@ def heard_entry(call, director):
 def on_copy(name, args, call, copy, director):
     """A base step on a short copy of the rollout. It also notes how far it read in that file: that note belongs to the real
     one (hear), so it is put back."""
-    module, session = listener(), call.get("session_id")
-    before = heard_entry(call, director)
+    session = call.get("session_id")
+    try:
+        module, before = listener(), heard_entry(call, director)
+    except Exception as error:  # noqa: BLE001 - 6.1.0 (KI-620): a note that cannot be read costs no check
+        module = before = None
+        tell(call, director, "heard", f"使用者說過的話讀到哪裡查不到（{type(error).__name__}: {str(error)[:120]}），請自己看一次使用者最近說的話有沒有漏")
     try:
         return common_check(name, args, dict(call, transcript_path=str(copy)), director)
     finally:
         try:
-            state = module.load_state(director)
+            state = module.load_state(director) if module else {"sessions": {session: before}}
             if state["sessions"].get(session) != before:
                 state["sessions"].pop(session, None)
                 if before is not None:
@@ -374,10 +379,18 @@ def stop_check(call, director):
     files were changed and what ran after that, by this agent and by its subagents). Without a rollout the call goes through
     unchanged: the base then looks at the message and at the files it names; that the calls were not looked at is said."""
     transcript = call.get("transcript_path")
-    with tempfile.TemporaryDirectory(prefix="cdxdw-stop-") as scratch:
+    scratch = None
+    try:
+        scratch = tempfile.mkdtemp(prefix="cdxdw-stop-")
         copy = cdx_talk.write(transcript, scratch, agents=True) if isinstance(transcript, str) and transcript else None
+    except Exception:  # noqa: BLE001 - 6.1.0 (KI-620): without the copy the rest is still checked, and below it is said what was not
+        copy = None
+    try:
         if copy:
             return on_copy("stop_gate", ("--hook", "stop"), call, copy, director)
+    finally:
+        if scratch:
+            shutil.rmtree(scratch, ignore_errors=True)  # a file of it that is in use takes no answer away
     blocked, note = common_check("stop_gate", ("--hook", "stop"), call, director)
     if base_module("stop_gate").done_claim(str(call.get("last_assistant_message") or "")):
         note = "\n".join(filter(None, (note, "~ N13 NOT_CHECKED 讀不到這段對話的紀錄，改了檔之後有沒有測過沒有核對：自己看一次再說完成")))
@@ -397,16 +410,36 @@ def language(call, director, phase):
     return common_check("lang_check", args, call, director)[1]
 
 
-def stopping(call, director):
-    hear(call, director)
+def stopping(call, director, decided=None):
+    """(why the turn is held or "", what is only said). 6.1.0 (KI-620): the check that can hold it comes first and DECIDED(blocked, note) gets its answer at
+    once; what fails or takes too long after that is named in the note, and takes neither the answer nor the other reminders with it."""
     blocked, note = stop_check(call, director)
     note = "\n".join(line for line in note.splitlines() if not line.startswith("STOP_GATE: PASS"))
-    output = language(call, director, "stop")
-    result = json.loads(output) if output else {}  # 6.0.1 (KI-514): a language is a reminder, never a reason to stop
-    reminder = "\n".join(filter(None, (note, result.get("systemMessage"))))
+    if decided:
+        decided(blocked, note)
+    missed, result = [], {}
+
+    def not_done(what, error, way):
+        why = "電腦忙，時間內沒做完" if isinstance(error, subprocess.TimeoutExpired) else f"{type(error).__name__}: {str(error)[:120]}"
+        missed.append(f"cdxdw [NOT_CHECKED]：{what}沒有做完（{why}）：{way}")
+    try:
+        hear(call, director)
+    except Exception as error:  # noqa: BLE001 - said
+        not_done("使用者這一輪說的話", error, "自己看一次他最近說的有沒有漏")
+    try:
+        output = language(call, director, "stop")
+        result = json.loads(output) if output else {}  # 6.0.1 (KI-514): a language is a reminder, never a reason to stop
+    except Exception as error:  # noqa: BLE001 - said
+        not_done("語言檢查", error, "自己看一眼剛才說的話是不是專案的語言")
+    reminder = "\n".join(filter(None, (note, result.get("systemMessage"), *missed)))
     # KI-405: the user sees this, the model does not (Codex: a systemMessage is a UI warning). All of it waits for the next
     # step, in the place where the base keeps its own part of it (stop_gate.keep_for_agent).
-    if reminder and not keep(call, director, "stop", "上一次停下時的提醒（使用者看得到，你當時收不到）：\n" + reminder):
+    try:
+        kept = not reminder or keep(call, director, "stop", "上一次停下時的提醒（使用者看得到，你當時收不到）：\n" + reminder)
+    except Exception as error:  # noqa: BLE001 - said
+        box_failed("寫不進去", error)
+        kept = True  # said by the line before
+    if not kept:
         if not call.get("agent_id") and call.get("session_id"):
             UNSENT.append("cdxdw：停下時的提醒沒有存進提醒信箱")
     elif result.get("systemMessage"):

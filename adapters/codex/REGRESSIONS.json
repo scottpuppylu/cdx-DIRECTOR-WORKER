@@ -676,6 +676,38 @@
       "layer": "cdx",
       "suite": "adapters/codex/selftest_cdx.py",
       "expect": "a guard that is done after about ten seconds is waited for: a push is stopped with the reason of its rule, allowed work goes on, neither is HOOK_BUSY"
+    },
+    {
+      "name": "test_610_620_a_stop_is_held_whatever_fails_after_its_check",
+      "ki": "KI-620",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "the language check, the words of the user, the copy of the conversation or a reminder fails: the stop with open work is held all the same, and what was not done is said to the user and to the model"
+    },
+    {
+      "name": "test_610_620_a_box_that_cannot_be_written_holds_the_stop_all_the_same",
+      "ki": "KI-620",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "real folders stand in place of the notes: the stop is held and the box is named; when its own record cannot be written it is held once"
+    },
+    {
+      "name": "test_610_620_a_slow_language_check_and_the_end_of_the_time",
+      "ki": "KI-620",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a language check of 30 s, or a reminder of 40 s with the launcher answering at 20: the stop is held, with what was not looked at"
+    },
+    {
+      "name": "test_610_618_a_reminder_about_time_is_no_busy_answer",
+      "ki": "KI-618",
+      "added": "6.1.0",
+      "layer": "cdx",
+      "suite": "adapters/codex/selftest_cdx.py",
+      "expect": "a reminder that holds the words of a busy PC reaches the model: an answer that was cut short is known by its mark"
     }
   ]
 }

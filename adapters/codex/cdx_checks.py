@@ -19,7 +19,7 @@ import cdx_approval
 import cdx_consent
 import cdx_hook
 from cdx_setup import director_config, doctor_command, hooks_enabled
-from cdx_lifecycle import (UNSENT, Delivery, hear, keep, resume_failure, resume_told, tell, waiting_notices,
+from cdx_lifecycle import (UNSENT, Delivery, box_failed, hear, keep, resume_failure, resume_told, tell, waiting_notices,
                            CODE_TOOLS, PATCH_PATH, PATCH_TOOLS, PATH_FIELDS, READ_TOOLS, SHELL_TOOLS, STEP_TIMEOUT,
                            code_text, js_string, language, language_line, nested_tools, patch_in_code, patch_targets, pre_tool,
                            record_rules, shell_commands, shell_view, stopping)
@@ -1283,10 +1283,18 @@ def answer(call, director):
             tell(call, director, "rules", f"規則檔改動紀錄沒有寫入（{type(error).__name__}: {str(error)[:200]}）；請記進 DIRECTOR_LOG.md")
         return {}
     if event == "Stop":
-        last = after_calls(call, director, work)  # what ended since the last call has no PreToolUse after it: told at the next step
-        if last and not keep(call, director, "after", "\n".join(last)):
+        def decided(blocked, *notes):  # 6.1.0 (KI-620): what the launcher gives when the time ends while reminders are looked for
+            JUDGED["result"] = dict({"decision": "block", "reason": blocked} if blocked else {}, systemMessage="\n".join(filter(None, notes)))
+        late = "cdxdw [REMINDERS_LATE]：電腦忙，收工檢查做完了，其他提醒沒來得及看"
+        blocked, note = stopping(call, director, lambda blocked, note: decided(blocked, note, late))
+        decided(blocked, note, late)
+        try:
+            last = after_calls(call, director, work)  # what ended since the last call has no PreToolUse after it: told at the next step
+            if last and not keep(call, director, "after", "\n".join(last)):
+                COMMITS.clear()
+        except Exception as error:  # noqa: BLE001 - it is said; the reminder comes again
             COMMITS.clear()
-        blocked, note = stopping(call, director)
+            box_failed("寫不進去", error)
         result = {"decision": "block", "reason": blocked} if blocked else {}
         if note:
             result["systemMessage"] = note
@@ -1409,7 +1417,7 @@ def main(answer=show):
         # 6.0.0: a busy PC is no verdict on the call. GitSilent: the base's own `git gave no answer`
         busy = isinstance(error, subprocess.TimeoutExpired) or type(error).__name__ == "GitSilent"
         if busy:
-            error = "檢查沒回應（電腦太忙），還不知道能不能做，不是不准：請再跑一次同一個動作"
+            error = f"{'' if event == 'PreToolUse' else '[HOOK_BUSY] '}檢查沒回應（電腦太忙），還不知道能不能做，不是不准：請再跑一次同一個動作"
         # 6.1.0 (KI-556): under the name the base counts them, and what only reads or saves goes on, as when the guard or the launcher runs out of time
         result = cdx_hook.unchecked(data, "HOOK_BUSY", str(error), "照原樣再跑一次") if event == "PreToolUse" and busy else denial(str(error)) if event == "PreToolUse" else {"systemMessage": f"cdxdw: {error}"}
         if event != "PreToolUse":  # KI-405: the user sees that; the model hears it at its next step
@@ -1421,6 +1429,9 @@ def main(answer=show):
     if UNSENT and event in CONTEXT_EVENTS:  # the box did not take it: said here
         output = result.setdefault("hookSpecificOutput", {"hookEventName": event})
         output["additionalContext"] = "\n".join(filter(None, (output.get("additionalContext"), *UNSENT)))
+        UNSENT.clear()
+    if UNSENT and event == "Stop":  # KI-620: and here to the user
+        result["systemMessage"] = "\n".join(filter(None, (result.get("systemMessage"), *UNSENT)))
         UNSENT.clear()
     opening_text = (result.get("hookSpecificOutput") or {}).get("additionalContext")
     if opening_text and event in ("SessionStart", "SubagentStart", "UserPromptSubmit"):

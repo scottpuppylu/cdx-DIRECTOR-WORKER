@@ -63,13 +63,13 @@ def small_check(call):
 def unchecked(call, rule, said, way):
     """Nothing could be checked: what small_check() names goes on with a word about it, everything else waits."""
     if call.get("hook_event_name", "PreToolUse") != "PreToolUse":
-        return {"systemMessage": f"{said}：{way}"}
+        return {"systemMessage": f"[{rule}] {said}：{way}"}
     try:
         fine = small_check(call)
     except Exception:  # noqa: BLE001 - nothing can be checked: the call waits
         fine = False
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", **(
-        {"additionalContext": f"{said}：{way}"} if fine else
+        {"additionalContext": f"[{rule}] {said}：{way}"} if fine else
         {"permissionDecision": "deny", "permissionDecisionReason": f"[{rule}] {said}。Allowed: {way}"})}}
 
 
@@ -87,7 +87,7 @@ def late(call):
         given = judged.get("hookSpecificOutput") or {}
         if given.get("permissionDecision") == "deny" or call.get("hook_event_name", "PreToolUse") != "PreToolUse":
             return judged
-        text = "\n".join(filter(None, (given.get("additionalContext"), "cdxdw：電腦忙，這個動作檢查過了、可以做；上一步之後的提醒沒來得及看")))
+        text = "\n".join(filter(None, (given.get("additionalContext"), "cdxdw [REMINDERS_LATE]：電腦忙，這個動作檢查過了、可以做；上一步之後的提醒沒來得及看")))
         return dict(judged, hookSpecificOutput={"hookEventName": "PreToolUse", **given, "additionalContext": text})
     return unchecked(call, "HOOK_BUSY", f"cdxdw 的檢查 {LIMIT} 秒沒有做完：電腦忙，再跑一次。這不是不准",
                      "照原樣再跑一次；一直這樣就請總監跑 cdxdw.py doctor")

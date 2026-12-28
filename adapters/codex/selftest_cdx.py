@@ -188,7 +188,7 @@ class AdapterTest(unittest.TestCase):
         language gets H-182 from the base hook_guard, C4S KI-260). A reminder never changes whether the call runs."""
         output = reply.get("hookSpecificOutput", {})
         lines = str(output.get("additionalContext", "")).splitlines()
-        if lines and "permissionDecision" not in output and all(line.startswith(("HINT ", "cdxdw：電腦忙，這個動作檢查過了、可以做", "OTHER_YES ", "  G-", "（另外 ", "收回：python ", "他這句如果是要收回")) for line in lines):  # OTHER_YES: a fixture's file is not named by its id
+        if lines and "permissionDecision" not in output and all(line.startswith(("HINT ", "cdxdw [REMINDERS_LATE]", "OTHER_YES ", "  G-", "（另外 ", "收回：python ", "他這句如果是要收回")) for line in lines):  # OTHER_YES: a fixture's file is not named by its id
             return {key: value for key, value in reply.items() if key != "hookSpecificOutput"}
         return reply
 
@@ -197,13 +197,22 @@ class AdapterTest(unittest.TestCase):
         """What the model gets (6.0.0: additionalContext; a systemMessage is a warning in the UI)."""
         return reply.get("hookSpecificOutput", {}).get("additionalContext", "")
 
+    BUSY = ("[HOOK_BUSY]", "[REMINDERS_LATE]")  # KI-618: the marks of an answer a busy PC cut short, never its words: a reminder may hold those
+
+    def until_done(self, call, *marks):
+        """The answer of the installed hook to CALL, asked again while a busy PC cut it short (or it holds one of MARKS); what a round gave is kept."""
+        given = []
+        for _ in range(4):
+            reply = self.call_hook(call)
+            given.append(self.context(reply))
+            if not any(mark in json.dumps(reply, ensure_ascii=False) for mark in (*self.BUSY, *marks)):
+                break
+        return reply, "\n".join(filter(None, given))
+
     def next_context(self, session, kind="PreToolUse"):
         """What the model gets from the installed hook at its next step (KI-405)."""
-        for _ in range(4):  # a check that ran out of time on a busy PC asks for the same step again; the reminder still waits
-            self.answer = self.call_hook(dict(self.event("Bash", {"command": "git status"}, kind), session_id=session))
-            if not any(word in json.dumps(self.answer, ensure_ascii=False) for word in ("沒回應", "逾時")):
-                break
-        return self.context(self.answer)
+        self.answer, given = self.until_done(dict(self.event("Bash", {"command": "git status"}, kind), session_id=session))
+        return given
 
     def test_preview_writes_nothing(self):
         self.assertIn("CDX_INSTALL: PLAN", self.cli("install", "--mode", "beginner"))
@@ -388,7 +397,20 @@ class AdapterTest(unittest.TestCase):
         data = json.loads(config.read_text(encoding="utf-8"))
         data["language"] = dict(data.get("language") or {}, check="po_error")  # an older setting: it stopped a reply until 6.0.1 (KI-514)
         config.write_text(json.dumps(data), encoding="utf-8")
-        result = cdx_checks.respond(call, self.director)
+
+        def respond(given):
+            """In this process, asked again when a busy PC cut it short (KI-618)."""
+            for left in range(3, -1, -1):
+                try:
+                    reply = cdx_checks.respond(given, self.director)
+                except subprocess.TimeoutExpired:
+                    if left:
+                        continue
+                    raise
+                if "[NOT_CHECKED]" not in json.dumps(reply):
+                    break
+            return reply
+        result = respond(call)
         self.assertNotIn("decision", result)
         said = result["systemMessage"]  # what the user sees
         self.assertIn("上一則回覆", said)
@@ -398,8 +420,7 @@ class AdapterTest(unittest.TestCase):
         transcript.write_text(json.dumps({"type": "response_item", "payload": {"type": "message",
                               "role": "assistant", "content": [{"type": "output_text", "text": foreign}]}}),
                               encoding="utf-8")
-        prompt = cdx_checks.respond(dict(call, hook_event_name="UserPromptSubmit", transcript_path=str(transcript)),
-                                  self.director)
+        prompt = respond(dict(call, hook_event_name="UserPromptSubmit", transcript_path=str(transcript)))
         self.assertIn("LANG_DRIFT", prompt["hookSpecificOutput"]["additionalContext"])
         start = cdx_checks.respond(dict(call, hook_event_name="SubagentStart", agent_id="worker-test"), self.director)
         self.assertTrue(start["hookSpecificOutput"]["additionalContext"].startswith("LANG: zh-Hant-TW"))
@@ -1261,12 +1282,12 @@ class AdapterTest(unittest.TestCase):
             with open(rollout, "a", encoding="utf-8") as handle:
                 handle.write("".join(json.dumps({"timestamp": now, "type": kind, "payload": payload}, ensure_ascii=False) + "\n" for kind, payload in rows))
 
-    def say(self, text, rollout=None, session="sess-fixture"):
+    def say(self, text, rollout=None, session="sess-fixture", ask=None):
         call = {"hook_event_name": "UserPromptSubmit", "cwd": str(self.repo), "session_id": session,
                 "turn_id": "turn-said", "prompt": text}
         if rollout:
             call["transcript_path"] = str(rollout)
-        return self.call_hook(call)
+        return (ask or self.call_hook)(call)
 
     def reason(self, reply):
         self.assertDenied(reply)
@@ -2316,8 +2337,8 @@ class AdapterTest(unittest.TestCase):
         foreign = "Please review the project status and read the engineering evidence carefully before giving me your response. " * 3
         rollout = self.user_rollout("好", agent=foreign, name="rollout-lang.jsonl")
         stop = dict(call, session_id="sess-lang", last_assistant_message=foreign, stop_hook_active=True, transcript_path=str(rollout))
-        self.call_hook(stop)
-        self.assertEqual(self.context(self.say("再來", rollout, session="sess-lang")).count("上一則回覆"), 1)
+        self.until_done(stop, "[NOT_CHECKED]")
+        self.assertEqual(self.say("再來", rollout, session="sess-lang", ask=self.until_done)[1].count("上一則回覆"), 1)
 
     def test_the_commands_of_a_stop_name_the_conversation_they_were_printed_in(self):
         self.install()
@@ -2512,6 +2533,84 @@ class AdapterTest(unittest.TestCase):
                  "git -C t7 status; git -C t7 switch -c x", "git -C t7 status > out.txt"]
         self.assertEqual([c for c in waits if not stopped(c)], [])
 
+    def open_work(self):
+        """A project with work that is due: every stop of it is held."""
+        self.install()
+        self.approve()
+        (self.director / "RESUME_STATE.md").write_text("## TODO\n- [ ] write the file owner=Director due=2099-01-01\n", encoding="utf-8")
+
+    def held(self, session, ask=None, **more):
+        """The answer to a stop with that work, asked again (in a new conversation) while the check of the stop itself had no time on a busy PC."""
+        for n in range(4):
+            call = dict(self.event(None, {}, "Stop"), **{"last_assistant_message": "先暫停這個工作。", "stop_hook_active": False, "session_id": f"{session}-{n}", **more})
+            reply = (ask or self.call_hook)(call)
+            if "[HOOK_BUSY]" not in json.dumps(reply):
+                break
+        self.assertEqual(reply.get("decision"), "block", reply)
+        self.assertIn("N16", reply["reason"])
+        return reply["systemMessage"] if "systemMessage" in reply else "", call["session_id"]
+
+    def test_610_620_a_stop_is_held_whatever_fails_after_its_check(self):
+        # KI-620: the language check had no time, and the turn ended although stop_gate.py had held it
+        self.open_work()
+        late, refused = subprocess.TimeoutExpired("lang_check", 5), runtime.Refused("lang_check 未回覆有效的檢查結果")
+        for name, what, error, said in (("language", "language", late, "語言檢查沒有做完（電腦忙"), ("refused", "language", refused, "語言檢查沒有做完（Refused"),
+                                        ("value", "language", ValueError("bad"), "語言檢查沒有做完（ValueError"), ("hear", "hear", OSError("x"), "使用者這一輪說的話沒有做完（OSError")):
+            with self.subTest(name), patch.object(cdx_lifecycle, what, side_effect=error):
+                shown, session = self.held(name, self.main_hook)
+                self.assertIn(said, shown)
+                self.assertIn(said, self.next_context(session))  # and the model, although nothing asks the language again
+        rollout = self.user_rollout("好", agent="先暫停這個工作。", name="rollout-620.jsonl")
+        for name, where, what in (("copy", cdx_lifecycle.cdx_talk, "write"), ("heard", cdx_lifecycle, "listener"), ("after", cdx_checks, "after_calls"), ("keep", cdx_lifecycle, "keep")):
+            with self.subTest(name), patch.object(where, what, side_effect=OSError("disk full")):
+                self.held(name, self.main_hook, transcript_path=str(rollout))
+        with self.subTest("a stop that nothing holds"), patch.object(cdx_lifecycle, "language", side_effect=late), patch.object(cdx_lifecycle, "stop_check", return_value=("", "")):
+            reply = self.main_hook(dict(self.event(None, {}, "Stop"), last_assistant_message="好", session_id="free"))
+            self.assertNotIn("decision", reply)
+            self.assertIn("語言檢查沒有做完", reply["systemMessage"])
+
+    def test_610_620_a_box_that_cannot_be_written_holds_the_stop_all_the_same(self):
+        # KI-620: real folders stand where the notes are to go, as good for an administrator, on Windows and Linux
+        self.open_work()
+        state = self.director / ".dw_state"
+        for name in ("notices.json", "requests_heard.json"):
+            (state / name).unlink(missing_ok=True)
+            (state / name).mkdir(parents=True)
+        shown, _ = self.held("box", last_assistant_message="Please review the project status and read the evidence before giving me your response. " * 3)
+        self.assertIn("提醒信箱", shown)
+        # how often a stop is held when its own record cannot be written: once, then Codex says that it was
+        for n in range(4):
+            (state / f"stop_gate-count-{n}.json").mkdir()
+        self.held("count")
+        again = self.until_done(dict(self.event(None, {}, "Stop"), last_assistant_message="先暫停這個工作。", stop_hook_active=True, session_id="count-0"), "[NOT_CHECKED]")[0]
+        self.assertNotIn("decision", again)
+
+    def test_610_620_a_slow_language_check_and_the_end_of_the_time(self):
+        # KI-620 with the installed hook and its real times: a language check of 30 s; then a reminder of 40 s, when the launcher answers at 20
+        self.open_work()
+        check = self.director / "tools" / "lang_check.py"
+        whole = check.read_text(encoding="utf-8")
+        check.write_text(whole.replace("\nimport ", "\n__import__('time').sleep(30)\nimport ", 1), encoding="utf-8")
+        shown, session = self.held("slow")
+        self.assertIn("語言檢查沒有做完（電腦忙", shown)
+        self.assertIn("語言檢查沒有做完", self.next_context(session))
+        check.write_text(whole, encoding="utf-8")
+        steps = self.director / "adapters" / "codex" / "cdx_lifecycle.py"
+        start = "    import cdx_consent\n    source = cdx_consent.transcript(call)\n"
+        whole = steps.read_text(encoding="utf-8")
+        self.assertEqual(whole.count(start), 1)
+        steps.write_text(whole.replace(start, "    __import__('time').sleep(40)\n" + start), encoding="utf-8")
+        rollout = self.user_rollout("好", agent="先暫停這個工作。", name="rollout-late.jsonl")
+        shown, _ = self.held("late", transcript_path=str(rollout))
+        self.assertIn("[REMINDERS_LATE]", shown)
+
+    def test_610_618_a_reminder_about_time_is_no_busy_answer(self):
+        # the tests took a reminder with the words of a busy PC for an answer that was cut short, asked again, and it was gone
+        self.install()
+        self.approve()
+        cdx_lifecycle.tell({"session_id": "words", "cwd": str(self.repo)}, self.director, "error", "Stop 的檢查沒有做完：逾時、沒回應")
+        self.assertIn("沒有做完：逾時、沒回應", self.next_context("words"))
+
     def test_ki_486_the_language_reminder_of_a_stop_is_said_once(self):
         # 6.0.0: the stop keeps its reminders for the next step, and lang_check keeps its own line there too
         self.install()
@@ -2519,7 +2618,7 @@ class AdapterTest(unittest.TestCase):
         foreign = "Please review the project status and read the engineering evidence carefully before giving me your response. " * 3
         stop = dict(self.event(None, {}, "Stop"), last_assistant_message=foreign, stop_hook_active=True, session_id="once-test")
         for round_ in (1, 2):  # the same drift again is told again, once
-            self.call_hook(stop)
+            self.until_done(stop, "[NOT_CHECKED]")
             self.assertEqual(self.next_context("once-test").count("上一則回覆"), 1, round_)
             self.assertNotIn("上一則回覆", self.next_context("once-test"), round_)
 
@@ -4603,7 +4702,8 @@ def registered_test(name):
 
 
 # 6.0.0 (KI-471): seconds of the groups in the cloud (the slowest system); one that is not here counts as 2
-SECONDS = {"test_a2_variant_hooks_found_by_doctor": 16, "test_a4_gitignore_lines_keep_bom_and_crlf": 5,
+SECONDS = {"test_610_620_a_slow_language_check_and_the_end_of_the_time": 45, "test_610_620_a_stop_is_held_whatever_fails_after_its_check": 12,
+        "test_a2_variant_hooks_found_by_doctor": 16, "test_a4_gitignore_lines_keep_bom_and_crlf": 5,
         "test_a5_history_writers_and_hashes_after_chat_approval": 5, "test_a6_chat_approval_names_its_items": 10,
         "test_a8_spawn_agent_language_hint": 5, "test_approval_does_not_grant_operator_actions": 11,
         "test_asset_hashes_must_match_delivery_and_current_candidate": 5, "test_auto_trust_failure_falls_back_to_tool_gates": 17,
@@ -4737,6 +4837,10 @@ def main(registered=(
         "test_ki_545_a_question_the_guard_asked_for_goes_to_him_at_once",
         "test_a_patch_that_deletes_is_judged_as_a_delete",
         "test_ki_568_codex_tidies_its_own_memory_and_the_project_stays_guarded",
+        "test_610_620_a_stop_is_held_whatever_fails_after_its_check",
+        "test_610_620_a_box_that_cannot_be_written_holds_the_stop_all_the_same",
+        "test_610_620_a_slow_language_check_and_the_end_of_the_time",
+        "test_610_618_a_reminder_about_time_is_no_busy_answer",
         )):
     """The whole suite. `registered` are the tests listed in adapters/codex/REGRESSIONS.json; each must still be a test here."""
     missing = [name for name in registered if not callable(getattr(AdapterTest, name, None))]
