@@ -13,7 +13,7 @@ DIRECTOR-WORK for Codex. One AI acts as your director: it hands out the work, ch
 ```text
 Be the director of this project. Use this process: https://github.com/scottpuppylu/cdx-DIRECTOR-WORKER
 1. If DIRECTOR/tools/dw.py is here, run `python -I -X utf8 DIRECTOR/tools/dw.py start` first, in every chat.
-   If not, read START.md there; it picks the version. If you cannot, tell me; never install from memory. No git here? Run `git init` first.
+   If not, read START.md there; it picks the version. If you cannot, tell me; never install from memory.
 2. Ask me: general mode (一般模式) or beginner mode (小白模式)? Beginner: ask what I want in the same reply.
 3. You may write the minimum state files in DIRECTOR/; note what I must decide in DIRECTOR/PO_PENDING.md.
    You may trust the hooks this pack installs itself (only those; back up the settings first).
@@ -673,7 +673,7 @@ It makes a `DIRECTOR/` folder in the project, adds a section to `AGENTS.md` (the
 | Upgrade, or go back one version | To upgrade, run `cdxdw.py --repo PROJECT install --execute` of the new version; the line that goes back is printed then. Steps: [`docs/15`](docs/15_upgrading.md) |
 | A version for a new platform | Start from the [platform template](templates/VARIANT_README.md) and the [sync table](templates/VARIANT_SYNC.md) |
 
-**Remove it completely**: tell the director “take DW out of this project; first list the files you will touch”. In this order, `DIRECTOR/` last: (1) it lists every working folder with `git worktree list` and in each one takes the hooks that point into `DIRECTOR\` out of `.codex/hooks.json`, and keeps your own; (2) it takes the part from `cdxdw:begin` to `cdxdw:end` out of `AGENTS.md` and deletes `.agents/skills/cdx-resume/`; (3) only when no folder has a hook left that points into `DIRECTOR/`, it deletes `DIRECTOR/`. To keep the records, move `DIRECTOR/` away first.
+**Remove it completely**: tell the director “take DW out of this project; first list the files you will touch”. It does three things: (1) it lists every working folder with `git worktree list` and in each one takes the hooks that point into `DIRECTOR\` out of `.codex/hooks.json`, and keeps your own; (2) it takes the part from `cdxdw:begin` to `cdxdw:end` out of `AGENTS.md` and deletes `.agents/skills/cdx-resume/`; (3) only when no folder has a hook left that points into `DIRECTOR/`, it deletes `DIRECTOR/`. To keep the records, move `DIRECTOR/` away first.
 
 <a id="p15"></a>
 
@@ -1017,7 +1017,7 @@ Paste this into a new AI chat. It takes you through the rest.
 
 ```text
 Be the director of this project. Use this process: https://github.com/scottpuppylu/cdx-DIRECTOR-WORKER
-Read START.md there first and follow it. No git in this folder? Run `git init` here first. Reply in my language.
+Read START.md there first and follow it. Reply in my language.
 ```
 
 To take all the agreements along, [copy the full version from the top](#start).
