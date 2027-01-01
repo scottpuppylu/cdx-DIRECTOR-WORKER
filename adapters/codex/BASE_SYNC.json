@@ -1,19 +1,19 @@
 {
   "schema": "dw-base-sync/1",
   "adapter": "adapters/codex/",
-  "base_commit": "9492611103de0adf1fb24b1a209dc26e21becdc0",
+  "base_commit": "f097b8a57e35680fd3e1d1847b6254f4cb530771",
   "overrides": {
     "START.md": {
       "why": "the page an AI reads: section 1 (which version) is templates/readme/choose.md word for word, section 2 says how to read and set up on Codex, the file map has one more row (6.1.0, KI-527). README.md, README.en.md and assets/readme are made from the shared template and README_REPO.json, so they need no entry",
-      "base_sha256": "bfe7f0cff98b00a47220e255ce24b2fac0712ba37d1d1c4c6a73d2a1efd9cffc"
+      "base_sha256": "571c4cac9f013a4b79a87c80983cec0894287153b83e7fe91e917f51fd1cb6b4"
     },
     "CHANGELOG.md": {
       "why": "Variant release history and upstream handling table",
-      "base_sha256": "14d1b534ed553fde35272b5f0eedca1abcd9bafd4a25f223c5b201b63b80b353"
+      "base_sha256": "edf603aa8ed29201cf09b5e8a181511a810369b9eedf01915b019b0b4039dae3"
     },
     "VERSION": {
-      "why": "Codex variant version 6.1.1+cdx.22; the serial continues from 4.0.0+cdx.15 and never resets",
-      "base_sha256": "0baf36f9c3ef9d8b4833833e1d633707965c9850f69f04dd96712672b9e75cc0"
+      "why": "Codex variant version 6.2.0+cdx.23; the serial continues from 4.0.0+cdx.15 and never resets",
+      "base_sha256": "143d44a26fb0a34265b64a4b268daa11cd45a7200d8c4b23b844cc3028cff6db"
     },
     ".gitleaksignore": {
       "why": "8 lines more for the cdx commits 4658260, a4bc45f, 23cc5c3 (test fixtures, a file's checksum or a field name; no real value), seen when a scan reads the whole history; a line names a commit, and these are only in cdx",

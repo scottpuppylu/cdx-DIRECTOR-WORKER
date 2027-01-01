@@ -80,7 +80,7 @@ MCP_CONSENT = {"send": "send", "post": "send", "share": "send", "forward": "send
 TOLD_TO_RUN = {
     "stop_gate.py": ("check wake leftovers timers timer-add timer-done", "config= window= reset= from-usage write no-os-wake margin= id= at= what= by= message= strict"),
     "wake_os.py": ("wakes list", "config="), "pause_ctl.py": ("procs stop", "director= root= pause settle="), "_runtime.py": ("", "config= check"),
-    "dw.py": ("have list", "repo="), "have_it.py": ("find stopped siblings lessons decisions told again", "director= max= files+ about= foundation"), "notices.py": ("report answer", "text="), "rule_hints.py": ("approve", "action= message="),
+    "dw.py": ("start have list", "repo="), "safe_hook_guard.py": ("", "restore"), "have_it.py": ("find stopped siblings lessons decisions told again", "director= max= files+ about= foundation"), "notices.py": ("report answer", "text="), "rule_hints.py": ("approve", "action= message="),
     "loop_guard.py": ("scan", "audit= transcript= no-subagents session= json out="), "poll_hint.py": ("report", "log= since= days= window= times= json"),
     "worktree.py": ("status cwd same merged", ""), "audit_log.py": ("verify head cite", "log="), "handoff.py": ("export verify", "director="),
     "request_ledger.py": ("later waits mentions handover", "director= on= key= answer="), "spec_gate.py": ("check", "brief="),

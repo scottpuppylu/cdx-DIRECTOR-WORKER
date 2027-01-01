@@ -1,6 +1,7 @@
 {
  "schema": "dw-kept/1",
- "about": "6.1.1+cdx.22: where each thing 6.1.0+cdx.21 offered went, when it is not simply still there: the rows of this adapter only; those of the base are in tools/KEPT.json, which counts from 6.1.0 too. Check: python -I -X utf8 tools/regress_all.py --kept v6.1.0+cdx.21",
- "from": "6.1.0+cdx.21",
- "rows": []
+ "about": "6.2.0+cdx.23: where each thing 6.1.1+cdx.22 offered went, when it is not simply still there: the rows of this adapter only; those of the base are in tools/KEPT.json, which counts from 6.1.0 too. Check: python -I -X utf8 tools/regress_all.py --kept v6.1.1+cdx.22",
+ "from": "6.1.1+cdx.22",
+ "rows": [],
+ "calls": []
 }

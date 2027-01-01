@@ -1953,7 +1953,8 @@ class AdapterTest(unittest.TestCase):
         (self.repo / "src" / "have_it.py").write_text("print(1)\n", encoding="utf-8")
         decide = lambda command: cdx_checks.check_command(command, self.event("Bash", {"command": command}), self.director, self.repo)  # noqa: E731
         with patch.object(cdx_checks, "TOOLS", tools):
-            for command in (told, f"python -B -I -X utf8 {tool} told", f"{told} --director DIRECTOR", find, f"python {tool} again DD-1", keep, f'python {tool} find "a (b) c"', f'python {tool} lessons --about "顏色（藍）"'):
+            for command in (told, f"python -B -I -X utf8 {tool} told", f"{told} --director DIRECTOR", find, f"python {tool} again DD-1", keep, f'python {tool} find "a (b) c"', f'python {tool} lessons --about "顏色（藍）"',
+                            f'python "{(tools / "dw.py").as_posix()}" start', f'python "{(tools / "safe_hook_guard.py").as_posix()}" --restore'):  # 6.2.0 KI-682: its own start and repair line
                 with self.subTest(runs=command):
                     self.assertEqual(decide(command), {})
             for command in (f"{told} > product.txt", f"{told} >> product.txt", f"{told} 2>&1", f"{told} | tee product.txt", f"{told} | head -5", f"{told}; git status", f"{told} && git status", f"{told} || git status",
@@ -1961,7 +1962,7 @@ class AdapterTest(unittest.TestCase):
                             f"export PYTHONPATH=src; {told}", f"cd src; {told}", f"{told} (Remove-Item README.md)", f"{find} (Remove-Item README.md)", f"{find} @(Remove-Item README.md)", f"{find} {{Remove-Item README.md}}",
                             f"{told} $(rm README.md)", f'{told} "$(rm README.md)"', f"{told} `rm README.md`", f'{told} "a\\" (Remove-Item README.md) "b"', f"bash -c '{told}'", f"for i in 1 2; do {told}; done",
                             "python src/have_it.py told", "python have_it.py told", f'python "{(self.director / "have_it.py").as_posix()}" told', f"python -i {tool} told", f"python -Wignore::x.Y {tool} told",
-                            f'python "{(tools / "dw.py").as_posix()}" pretest', f'python "{(tools / "dw.py").as_posix()}" done a.md b.md', f"{keep} --words yes --scope all --source chat", f"{keep} --state-dir src",
+                            f'python "{(tools / "dw.py").as_posix()}" pretest', f'python "{(tools / "dw.py").as_posix()}" start --record src/a.py', f'python "{(tools / "dw.py").as_posix()}" done a.md b.md', f"{keep} --words yes --scope all --source chat", f"{keep} --state-dir src",
                             f"{told} --director src", f"{told} --repo src", f"python {tool} order DIRECTOR/orders/WO-1.md", f"python {tool} forget"):
                 with self.subTest(waits=command):
                     self.assertNotEqual(decide(command), {})
