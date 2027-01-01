@@ -920,6 +920,13 @@ class AdapterTest(unittest.TestCase):
         return (("response_item", {"type": kind, "name": name, "call_id": key, "input" if custom else "arguments": given if custom else json.dumps(given)}),
                 ("response_item", {"type": f"{kind}_output", "call_id": key, "output": output}))
 
+    def test_620_every_name_taken_from_a_base_tool_is_there(self):
+        # KI-679: the base took a function away, this adapter still called it, and the whole check of every stop without a rollout was lost
+        missing = [f"{path.name}: {tool}.{name}" for path in sorted(Path(cdx_lifecycle.__file__).parent.glob("cdx_*.py"))
+                   for tool, name in re.findall(r"""base_module\(["'](\w+)["']\)\.(\w+)""", path.read_text(encoding="utf-8"))
+                   if not hasattr(runtime.base_module(tool), name)]
+        self.assertEqual(missing, [])
+
     def test_n13_reads_codex_rollout_turn_start_and_tool_output(self):
         # cdx.14 (總監 1205 item 2): stop_gate gets the Codex rollout as rows it reads. 6.0.0, the premise changed: the base no
         # longer asks for a pasted output, it looks at facts (which file a call changed, what ran after that). The old form
@@ -965,10 +972,11 @@ class AdapterTest(unittest.TestCase):
         self.assertIn("N13", stop(*self.call_rows("spawn_agent", {"message": "go"}, '{"agent_id":"child"}', "s")))
         # no rollout: nothing was compared, and that is said
         bare = dict(self.event(None, {}, "Stop"), session_id="codex-n13-bare", last_assistant_message="完成了。")
-        self.assertIn("NOT_CHECKED", "\n".join(cdx_lifecycle.stopping(bare, self.director)))
+        self.assertIn("NOT_CHECKED", "\n".join(cdx_lifecycle.stopping(dict(bare, last_assistant_message="改了三個檔"), self.director)))  # not by the words (KI-679)
+        self.assertNotIn("N13 NOT_CHECKED", "\n".join(cdx_lifecycle.stopping(bare, self.director)))  # once in a conversation
         # mutations: the raw rollout goes to stop_gate; the calls are left out
         raw = self.mutant("cdx_lifecycle", [("        if copy:\n", "        if False:\n")])
-        self.assertNotIn("N13", stop(*wrote, module=raw, message="改好了，下一步等使用者看"))
+        self.assertTrue(stop(*wrote, module=raw, message="改好了，下一步等使用者看").startswith("\n"))  # nothing holds the stop
         with patch.object(cdx_talk.Talk, "call", lambda *_: None):
             self.assertNotIn("N13", stop(*wrote))
         # an output or an old file nobody saw here is no proof; in a conversation that is read in part only, that is not said

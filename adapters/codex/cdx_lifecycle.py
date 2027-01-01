@@ -395,8 +395,10 @@ def stop_check(call, director):
         if scratch:
             shutil.rmtree(scratch, ignore_errors=True)  # a file of it that is in use takes no answer away
     blocked, note = common_check("stop_gate", ("--hook", "stop"), call, director, timeout=STOP_STEP)
-    if base_module("stop_gate").done_claim(str(call.get("last_assistant_message") or "")):
-        note = "\n".join(filter(None, (note, "~ N13 NOT_CHECKED 讀不到這段對話的紀錄，改了檔之後有沒有測過沒有核對：自己看一次再說完成")))
+    # 6.2.0 (KI-679): said once in a conversation, whatever the message says
+    line = base_module("hints").hint("N13", "NOT_CHECKED 讀不到這段對話的紀錄，改了檔之後有沒有測過沒有核對：自己看一次再說完成",
+                                     round_key=f"{call.get('session_id') or '-'}:N13:no-record", state_dir=Path(director) / ".dw_state")
+    note = "\n".join(filter(None, (note, line)))
     return blocked, note
 
 
