@@ -138,7 +138,7 @@ SHOWN_MUTANTS = (("the option is not handed on", "          EVERYTHING: ${{ inpu
 class AdapterTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="dw-codex-test-")
-        self.addCleanup(temporary.cleanup)
+        self.addCleanup(self.cleaned, temporary)
         self.root = Path(temporary.name).resolve()
         self.repo = self.root / "project space"
         self.repo.mkdir()
@@ -205,6 +205,18 @@ class AdapterTest(unittest.TestCase):
 
     BUSY = ("[HOOK_BUSY]", "[REMINDERS_LATE]")  # KI-618: the marks of an answer a busy PC cut short, never its words: a reminder may hold those
 
+    @staticmethod
+    def cleaned(temporary):
+        """The folder is taken away when nothing is in it any more: the half-hour look (notices.py, a program of its own since 6.2.0) may still write there."""
+        ends = time.monotonic() + 60
+        while True:
+            try:
+                return temporary.cleanup()
+            except OSError:
+                if time.monotonic() > ends:
+                    raise
+                time.sleep(0.2)
+
     def until_done(self, call, *marks):
         """The answer of the installed hook to CALL, asked again while a busy PC cut it short (or it holds one of MARKS); what a round gave is kept."""
         given = []
@@ -243,9 +255,14 @@ class AdapterTest(unittest.TestCase):
         launcher.write_text(text.replace(line, "    timer = threading.Timer(3600, give_up)\n    sys.time_is_over = give_up\n"), encoding="utf-8")
 
     def next_context(self, session, kind="PreToolUse"):
-        """What the model gets from the installed hook at its next step (KI-405)."""
-        self.answer, given = self.until_done(dict(self.event("Bash", {"command": "git status"}, kind), session_id=session))
-        return given
+        """What the model gets from the installed hook at its next step (KI-405), and at the ones after it while more of it waits."""
+        said = []
+        for _ in range(6):
+            self.answer, given = self.until_done(dict(self.event("Bash", {"command": "git status"}, kind), session_id=session))
+            said.append(given)
+            if "（另外 " not in given:
+                break
+        return "\n".join(filter(None, said))
 
     def test_preview_writes_nothing(self):
         self.assertIn("CDX_INSTALL: PLAN", self.cli("install", "--mode", "beginner"))
@@ -1872,6 +1889,10 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("systemMessage", reply)
         self.assertTrue(given())
         self.assertNotIn("還沒生效", self.context(self.call_hook(call)))
+        # 6.2.0: one of more lines than a step takes: each line once, over the next steps, and then no more
+        notices.post(state, "fixture", "\n".join(f"長的提醒第 {n} 行" for n in range(1, 7)))
+        said = "\n".join(self.context(self.call_hook(call)) for _ in range(6))
+        self.assertEqual([said.count(f"長的提醒第 {n} 行") for n in range(1, 7)], [1] * 6, said)
         # a step that is stopped says it too, and a new conversation gets it at its start
         notices.post(state, "fixture", "提醒：第二件")
         denied = self.act("Bash", {"command": "git tag v1"})
@@ -1882,7 +1903,7 @@ class AdapterTest(unittest.TestCase):
         self.assertIn("sess-new", notices.read_box(state)["fixture"]["given"])
         # the box is held by another program for a moment, when it is written or when it is read: tried once more, so it is not said again
         for name, owner in (("replace", os), ("read_text", Path)):  # by the base since 9b09c29 (KI-572): _common.py and notices.py try again
-            for tries, marked in ((1, True), (9, False)):
+            for tries, marked in ((1, True), (99, False)):
                 notices.post(state, "fixture", f"提醒：{name} {tries}")
                 delivery, real, left = cdx_lifecycle.Delivery(call, self.director), getattr(owner, name), [1] * tries
 
@@ -3623,6 +3644,7 @@ for line in sys.stdin:
                 self.assertNotRegex(source.read_text(encoding="utf-8"), r"Path\(source\)\.read_(?:bytes|text)", source.name)
 
     def test_ki_405_the_stops_that_became_reminders_reach_the_model(self):
+        # 6.2.0 (KI-515): no words are judged any more, so a stop nobody can look behind (no rollout here) is not held for a sentence: the model is asked, once.
         # 5.1.0 blocked these stops. An early 6.0.0 base only reminded; the final one stops again where it can point at what is
         # missing (stops=True: the model reads the reason at once) and reminds in the rest: there, and after the one stop, the
         # next step of the same thread has to carry it in additionalContext. 6.1.0 (KI-515): relayed words are looked at only with po_source_strict.
@@ -3635,12 +3657,12 @@ for line in sys.stdin:
         plain = json.loads(path.read_text(encoding="utf-8"))
         relayed = "轉述使用者的指示，沒有寫出處"
         for n, (row, gate, text, wanted, kind, stops) in enumerate((
-                ("b8c po_source_strict", {"done_needs_output": False, "po_source_strict": True}, "PO 說今天先停。", relayed, "PreToolUse", True),
+                ("b8c po_source_strict", {"done_needs_output": False, "po_source_strict": True}, "PO 說今天先停。", None, "PreToolUse", False),
                 ("a table of the plan", {"done_needs_output": False, "plan": True}, "今天先停。", "PLAN (KI-152", "PreToolUse", False),
-                ("b9a P2-4 old file", {}, "全部完成，見 README.md。", "N13", "PreToolUse", True),
-                ("ki 289 no output", {}, "全部完成了。", "N13", "PreToolUse", True),
-                ("n13 no output", {}, "all done", "N13", "PreToolUse", True),
-                ("n13 again", {"again": True}, "all done", "N13", "SessionStart", True))):
+                ("b9a P2-4 old file", {}, "全部完成，見 README.md。", "N13", "PreToolUse", False),
+                ("ki 289 no output", {}, "全部完成了。", "N13", "PreToolUse", False),
+                ("n13 no output", {}, "all done", "N13", "PreToolUse", False),
+                ("n13 again", {"again": True}, "all done", "N13", "SessionStart", False))):
             with self.subTest(row=row):
                 again, plan, session = gate.pop("again", False), gate.pop("plan", False), f"sess-kept-{n}"
                 data = json.loads(json.dumps(plain))
@@ -3650,10 +3672,10 @@ for line in sys.stdin:
                 stop = {"hook_event_name": "Stop", "cwd": str(self.repo), "session_id": session, "last_assistant_message": text}
                 stopped = self.call_hook(stop)
                 self.assertEqual(stopped.get("decision") == "block", stops, stopped)
-                if stops:
-                    self.assertIn(wanted, stopped["reason"])
-                if stops and not again:
+                if wanted is None:
+                    self.assertNotIn(relayed, json.dumps(stopped, ensure_ascii=False) + self.next_context(session, kind))
                     continue
+                self.assertEqual(json.dumps(stopped, ensure_ascii=False).count("HINT N13"), 1, stopped)
                 if again:
                     self.call_hook(dict(stop, stop_hook_active=True))
                 self.assertNotIn(wanted, self.next_context("sess-other"))  # another thread does not get it

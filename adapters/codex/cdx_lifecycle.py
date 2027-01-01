@@ -291,16 +291,23 @@ class Delivery:
             box_failed("寫不進去", error)
 
     def sent(self, result):
-        """After the answer is out: mark the reminders whose text stands in what the agent gets."""
+        """After the answer is out: mark the reminders whose text stands in what the agent gets. 6.2.0: a step takes three lines (notices.few) and keeps the
+        rest for the next ones; a reminder of more lines stood nowhere whole, was never marked, and its first lines came again at every step."""
         output = result.get("hookSpecificOutput") if isinstance(result, dict) else None
         text = output.get("additionalContext") if isinstance(output, dict) else None
         if not self.box or not isinstance(text, str):
             return
         notices, state, session = self.box
         try:
+            now, later = text.splitlines(), notices.read_json(Path(state) / notices.REST).get(session) or []
+
+            def out(words):
+                lines = [line for line in words.splitlines() if line.strip()]
+                return words in text or any(line in now for line in lines) and all(line in now or line in later for line in lines)
+
             done = [source for source, row in notices.read_box(state).items()
                     if session not in (row.get("given") or []) and row.get("session") in (None, session)
-                    and row.get("text") and row["text"] in text]
+                    and row.get("text") and out(row["text"])]
             if done:
                 notices.given(state, session, done)
         except Exception as error:  # noqa: BLE001 - the answer is out already; the reminder is not marked, so it comes again
@@ -395,6 +402,8 @@ def stop_check(call, director):
         if scratch:
             shutil.rmtree(scratch, ignore_errors=True)  # a file of it that is in use takes no answer away
     blocked, note = common_check("stop_gate", ("--hook", "stop"), call, director, timeout=STOP_STEP)
+    if "HINT N13" in note:  # the base asked about it already, and named the files
+        return blocked, note
     # 6.2.0 (KI-679): said once in a conversation, whatever the message says
     line = base_module("hints").hint("N13", "NOT_CHECKED 讀不到這段對話的紀錄，改了檔之後有沒有測過沒有核對：自己看一次再說完成",
                                      round_key=f"{call.get('session_id') or '-'}:N13:no-record", state_dir=Path(director) / ".dw_state")
